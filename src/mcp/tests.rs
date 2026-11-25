@@ -8300,6 +8300,38 @@ fn a_diagnosis_lists_examples_of_the_damage_and_counts_the_rest() {
     );
 }
 
+/// The agent's diagnosis says what the search ran under, as the command line's
+/// does.
+///
+/// `DoctorOutput` copies the report field by field, so a new field on the
+/// report is a field the tool silently lacks until somebody adds it here. The
+/// benchmark reads whichever surface it is given, and two answers to "what was
+/// searched" is how a published table stops describing its own run.
+#[test]
+fn the_tool_reports_the_search_the_store_would_run() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let expected = server.lock_store().unwrap().doctor().unwrap().search;
+    let Json(answered) = server
+        .mem_doctor(Parameters(serde_json::from_value(json!({})).unwrap()))
+        .expect("the diagnosis answers");
+    assert_eq!(answered.search.semantic_search, expected.semantic_search);
+    assert_eq!(answered.search.language, expected.language);
+    assert_eq!(
+        answered.search.language_detected,
+        expected.language_detected
+    );
+    assert_eq!(answered.search.model, expected.model);
+    assert_eq!(
+        answered
+            .search
+            .vectors
+            .map(|coverage| (coverage.covered, coverage.total)),
+        expected
+            .vectors
+            .map(|coverage| (coverage.covered, coverage.total)),
+    );
+}
+
 #[test]
 fn the_refusal_that_cannot_be_retried_says_so() {
     let temp = tempfile::tempdir().unwrap();

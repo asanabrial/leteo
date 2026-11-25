@@ -60,6 +60,26 @@ class Counting(unittest.TestCase):
         self.assertTrue(unit.startswith("tokens") or "bytes/4" in unit)
 
 
+class Replies(unittest.TestCase):
+    def test_the_two_reply_forms_are_counted_apart(self):
+        text, structured = sc.call_parts(
+            {"result": {"content": [{"type": "text", "text": "hello"}], "structuredContent": {"a": 1}}}, "mem_search")
+        self.assertEqual(text, "hello")
+        self.assertEqual(structured, '{"a": 1}')
+
+    def test_a_reply_with_only_one_form_counts_the_other_as_nothing(self):
+        text, structured = sc.call_parts(
+            {"result": {"content": [], "structuredContent": {"x": 1}}}, "mem_context")
+        self.assertEqual(text, "")
+        self.assertTrue(structured)
+
+    def test_an_error_reply_has_no_measurement_to_take(self):
+        with self.assertRaises(sc.ReplyFailed):
+            sc.call_parts(
+                {"result": {"isError": True, "content": [{"type": "text", "text": "refused: no such project"}]}},
+                "mem_save")
+
+
 class Totals(unittest.TestCase):
     def raw(self, nudge=0):
         return {
@@ -74,6 +94,16 @@ class Totals(unittest.TestCase):
         self.assertEqual(r["total_deferred"], 521)
         self.assertEqual(r["total_upfront"], 521 + 1000 + 40)
         self.assertEqual(r["prompt_hook_injected"], 2)
+
+    def test_the_structured_half_is_in_the_total_and_reported_beside_it(self):
+        raw = self.raw()
+        raw["mcp"].update(mem_context_structured=10, mem_search_structured=[5, 5, 5], mem_save_structured=[1, 1, 1])
+        r = sc.session_row(raw, engram=False)
+        self.assertEqual(r["mem_context_structured"], 10)
+        self.assertEqual(r["mem_search_structured_mean"], 5)
+        self.assertEqual(r["mem_save_structured_median"], 1)
+        # 521 from the text forms, plus 10 + 6 * 5 + 3 * 1 from the structured ones.
+        self.assertEqual(r["total_deferred"], 564)
 
     def test_engram_pays_one_save_nudge_a_session_and_leteo_none(self):
         self.assertEqual(sc.session_row(self.raw(nudge=34), engram=True)["total_deferred"], 521 + 34)

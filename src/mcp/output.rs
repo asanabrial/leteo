@@ -758,6 +758,13 @@ pub(super) struct DoctorOutput {
     /// agent can say which of the two is behind when a binary refuses a store.
     pub(super) schema_version: i32,
     pub(super) schema_supported: i32,
+    /// The search this run's answers are searched under: whether the semantic
+    /// stage may run, the language a new memory is recorded in, where a
+    /// verified model was found and how much of the store it can see.
+    ///
+    /// The same object `leteo doctor` prints, because a benchmark that records
+    /// what it measured must not read one report and a person another.
+    pub(super) search: SearchConfigOutput,
     pub(super) checks: Vec<DoctorCheckOutput>,
     /// The whole-file check's verdict, absent when that check was not run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +810,7 @@ impl DoctorOutput {
             check,
             project_stats: project_stats.map(Into::into),
             healthy: report.healthy,
+            search: report.search.into(),
             version: report.version,
             schema_version: report.schema_version,
             schema_supported: report.schema_supported,
@@ -831,6 +839,44 @@ impl DoctorOutput {
             journal_mode: report.journal_mode,
             busy_timeout_ms: report.busy_timeout_ms,
             issues: report.issues,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct SearchConfigOutput {
+    /// Whether the semantic stage may run at all; on unless it was turned off.
+    pub(super) semantic_search: bool,
+    /// The language a new memory is recorded under, as an ISO 639-1 code.
+    pub(super) language: String,
+    /// Whether that language follows each memory's words instead of a setting.
+    pub(super) language_detected: bool,
+    /// Where a verified model was found. Absent when there is none, and search
+    /// is then by words only whatever `semantic_search` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) model: Option<String>,
+    /// Memories with a current vector out of the memories the stage can reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) vectors: Option<VectorCoverageOutput>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct VectorCoverageOutput {
+    pub(super) covered: i64,
+    pub(super) total: i64,
+}
+
+impl From<crate::memory::model::SearchConfig> for SearchConfigOutput {
+    fn from(value: crate::memory::model::SearchConfig) -> Self {
+        Self {
+            semantic_search: value.semantic_search,
+            language: value.language,
+            language_detected: value.language_detected,
+            model: value.model,
+            vectors: value.vectors.map(|coverage| VectorCoverageOutput {
+                covered: coverage.covered,
+                total: coverage.total,
+            }),
         }
     }
 }

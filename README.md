@@ -83,8 +83,9 @@ memory, Leteo at 5% fewer, which is no effect. Two sets of three Leteo runs on
 the same day differ from each other by more than most of those gaps.
 
 Where Leteo does lead is in finding the right memory on the first try, which is
-[a separate measurement](docs/comparison.md): 0.96 against 0.93 for the next
-engine and 0.64 for Engram.
+[a separate measurement](docs/comparison.md): 0.98 against 0.95 for the next
+engine and 0.64 for Engram, all of them searched with the semantic stage on and
+in English, which the page states beside the numbers.
 
 [*does memory save tokens?*](docs/does-memory-save-tokens.md) shows every run of
 both months and all six engines, both baselines, what a session costs before the

@@ -3551,3 +3551,74 @@ fn an_unusable_session_id_refuses_the_import_before_the_first_batch() {
     assert!(exported.sessions.is_empty(), "no session landed");
     assert!(exported.observations.is_empty(), "and no memory");
 }
+
+/// The report says what the search ran under, in fields and not only in prose.
+///
+/// `tools/memory-bench` publishes tables of what a search returned, and a run
+/// with the semantic stage off beside one with it on is two measurements under
+/// one heading: the page quoted a figure without saying which search produced
+/// it. The fields are read from the same values the two checks describe, so the
+/// configuration a page records cannot disagree with what `doctor` prints.
+#[test]
+fn the_doctor_reports_the_search_the_store_would_run() {
+    let (_temp, store) = store();
+
+    let report = store.doctor().unwrap();
+    assert_eq!(
+        report.search.semantic_search,
+        crate::settings::load(store.data_dir()).semantic_search(),
+        "the report says whether the stage may run, as the setting decides"
+    );
+    assert_eq!(report.search.language, store.memory_language().code());
+    assert_eq!(report.search.language_detected, store.detects_language());
+    assert_eq!(
+        report.search.model, None,
+        "a temporary directory holds no model, and a run without one searches by words only"
+    );
+
+    let mut chosen = StoreConfig::new(store.data_dir().join("spanish.db"));
+    chosen.memory_language = Some(crate::settings::Interface::Spanish);
+    let spanish = Store::open(chosen).unwrap();
+    let report = spanish.doctor().unwrap();
+    assert_eq!(report.search.language, "es");
+    assert!(
+        !report.search.language_detected,
+        "a language set by hand is not each memory's own words, and a run measured under it is a different search"
+    );
+}
+
+/// The count of what the stage can see is the one the check describes.
+///
+/// The two were computed separately while this was written, and a store whose
+/// vectors lagged said "40 of 91" in the check and something else in the field
+/// beside it. One gather, one answer.
+#[test]
+fn the_vector_coverage_in_the_report_is_the_one_the_check_describes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "A memory", "with a body"))
+        .unwrap();
+
+    let report = store.doctor().unwrap();
+    let coverage = report
+        .search
+        .vectors
+        .expect("a readable store has a coverage");
+    assert_eq!(coverage.total, 1, "one memory, and the stage can reach it");
+    assert_eq!(
+        coverage.covered, 0,
+        "nothing embedded it in a temporary store"
+    );
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|check| check.code == "semantic_vectors"
+                && check
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.starts_with("0 of 1"))),
+        "the check and the field describe the same store"
+    );
+}

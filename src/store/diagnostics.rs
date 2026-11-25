@@ -403,6 +403,15 @@ impl Store {
             });
         }
 
+        // The search configuration, gathered once and used twice: the two
+        // checks below describe it, and the report carries it as fields. Two
+        // gathers would let `doctor`'s prose and its `search` object disagree
+        // about the same run, which is the drift this object exists to end.
+        let settings = crate::settings::load(self.data_dir());
+        let semantic_search = settings.semantic_search();
+        let model_status = crate::semantic::status(self.data_dir(), self.model_dir());
+        let vector_coverage = self.vector_coverage();
+
         // Whether an index check gave a verdict or could not be made at all.
         //
         // SQLite's FTS5 integrity check is run by writing a magic row into the
@@ -850,7 +859,7 @@ impl Store {
             // model is a warning — the store works, one capability is gone —
             // and never an error, because an optional thing that is not there is
             // not a broken store.
-            record(semantic_model_check(&self.config));
+            record(semantic_model_check(semantic_search, &model_status));
         }
         if want("semantic_vectors") {
             // How much of the store the semantic stage can see.
@@ -861,40 +870,31 @@ impl Store {
             // a store with nothing to find. Turned off by the setting, nothing
             // embeds and nothing reads, so the count would name a repair that
             // does nothing and it says so instead.
-            record(
-                if !self
-                    .config
-                    .database_path
-                    .parent()
-                    .map(crate::settings::load)
-                    .unwrap_or_default()
-                    .semantic_search()
-                {
-                    DoctorCheck::noted(
+            record(if !semantic_search {
+                DoctorCheck::noted(
+                    "semantic_vectors",
+                    "semantic search is turned off by the semantic_search setting, so no vector is made or read",
+                )
+            } else {
+                match &vector_coverage {
+                    Ok((covered, total)) if covered == total => DoctorCheck::noted(
                         "semantic_vectors",
-                        "semantic search is turned off by the semantic_search setting, so no vector is made or read",
-                    )
-                } else {
-                    match self.vector_coverage() {
-                        Ok((covered, total)) if covered == total => DoctorCheck::noted(
-                            "semantic_vectors",
-                            format!(
-                                "every one of the {total} memories the stage can reach has a current vector"
-                            ),
+                        format!(
+                            "every one of the {total} memories the stage can reach has a current vector"
                         ),
-                        Ok((covered, total)) => DoctorCheck::warned(
-                            "semantic_vectors",
-                            format!(
-                                "{covered} of {total} memories the stage can reach have a current vector; the rest are found by their words only until the background backfill or `leteo doctor --repair` embeds them"
-                            ),
+                    ),
+                    Ok((covered, total)) => DoctorCheck::warned(
+                        "semantic_vectors",
+                        format!(
+                            "{covered} of {total} memories the stage can reach have a current vector; the rest are found by their words only until the background backfill or `leteo doctor --repair` embeds them"
                         ),
-                        Err(error) => DoctorCheck::failed(
-                            "semantic_vectors",
-                            format!("the vector coverage could not be read: {error}"),
-                        ),
-                    }
-                },
-            );
+                    ),
+                    Err(error) => DoctorCheck::failed(
+                        "semantic_vectors",
+                        format!("the vector coverage could not be read: {error}"),
+                    ),
+                }
+            });
         }
         if want("topic_key_uniqueness") {
             // One live memory per key, per project, per scope — which is what
@@ -1096,6 +1096,12 @@ impl Store {
             healthy: !checks
                 .iter()
                 .any(|check| !check.ok && check.severity == DoctorSeverity::Error),
+            search: search_config(
+                &self.config,
+                semantic_search,
+                &model_status,
+                vector_coverage.ok(),
+            ),
             version: crate::build_info::version().to_owned(),
             schema_version: schema_version(&self.connection)?,
             schema_supported: SCHEMA_VERSION,
@@ -1230,6 +1236,15 @@ impl Store {
             checks,
             issues,
             integrity_check,
+            // What the store would have searched under. The coverage is absent
+            // because the query behind it is what just failed, and a zero would
+            // read as a store whose vectors are all missing.
+            search_config(
+                &self.config,
+                crate::settings::load(self.data_dir()).semantic_search(),
+                &crate::semantic::status(self.data_dir(), self.model_dir()),
+                None,
+            ),
         )
     }
 
@@ -1944,11 +1959,13 @@ fn unreadable_store(
     checks: Vec<DoctorCheck>,
     issues: Vec<String>,
     integrity_check: Option<Vec<String>>,
+    search: crate::memory::model::SearchConfig,
 ) -> DoctorReport {
     DoctorReport {
         healthy: !checks
             .iter()
             .any(|check| !check.ok && check.severity == DoctorSeverity::Error),
+        search,
         version: crate::build_info::version().to_owned(),
         schema_version,
         schema_supported: SCHEMA_VERSION,
@@ -1968,8 +1985,8 @@ fn unreadable_store(
     }
 }
 
-/// What `doctor` says about the model, from the settings and the directories it
-/// looks in.
+/// What `doctor` says about the model, from the setting and the status gathered
+/// for it.
 ///
 /// Split out of the pass because it is the one check an installation can answer
 /// before anybody has saved a memory: whether the model this build pins is
@@ -1977,23 +1994,51 @@ fn unreadable_store(
 /// The install scripts ask `doctor` exactly that on a fresh prefix — a cold
 /// install has no database yet — and it is also what a report without a store
 /// carries.
-fn semantic_model_check(config: &StoreConfig) -> DoctorCheck {
-    let data_dir = config
-        .database_path
-        .parent()
-        .unwrap_or(Path::new("."))
-        .to_path_buf();
-    if !crate::settings::load(&data_dir).semantic_search() {
+///
+/// The setting and the status are arguments rather than a `StoreConfig` because
+/// the report carries both as fields: read a second time here, the check could
+/// describe a different run than the `search` object beside it.
+fn semantic_model_check(semantic_search: bool, status: &crate::semantic::Status) -> DoctorCheck {
+    if !semantic_search {
         return DoctorCheck::noted(
             "semantic_model",
             "semantic search is turned off by the semantic_search setting, so the model is not looked for",
         );
     }
-    match crate::semantic::status(&data_dir, config.model_dir.as_deref()) {
+    match status {
         status @ crate::semantic::Status::Verified(_) => {
             DoctorCheck::noted("semantic_model", status.explain())
         }
         status => DoctorCheck::warned("semantic_model", status.explain()),
+    }
+}
+
+/// The search a store at `config` would run under, as the facts a report and a
+/// benchmark both need.
+///
+/// `status` and `vectors` are passed in rather than read here: `doctor_run` has
+/// already gathered them for the checks that describe them, and a second read
+/// would let the report's fields and its prose describe two different runs —
+/// which is the drift this object exists to end. A path with no store behind it
+/// passes `None` for the coverage, and it is then absent rather than a zero
+/// nobody counted.
+fn search_config(
+    config: &StoreConfig,
+    semantic_search: bool,
+    status: &crate::semantic::Status,
+    vectors: Option<(i64, i64)>,
+) -> crate::memory::model::SearchConfig {
+    let (language, language_detected) = language_of(memory_language_for(config));
+    crate::memory::model::SearchConfig {
+        semantic_search,
+        language: language.code().to_owned(),
+        language_detected,
+        model: match status {
+            crate::semantic::Status::Verified(directory) => Some(directory.display().to_string()),
+            _ => None,
+        },
+        vectors: vectors
+            .map(|(covered, total)| crate::memory::model::VectorCoverage { covered, total }),
     }
 }
 
@@ -2039,13 +2084,31 @@ pub fn report_without_store(
     if !checks[0].ok && checks[0].severity == DoctorSeverity::Error {
         issues.push(detail);
     }
+    // Gathered whether or not `--check` asked for them: the report's `search`
+    // object is there for every run, and the benchmark reads it to know what a
+    // store it could not open would have searched under.
+    let data_dir = config
+        .database_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    let semantic_search = crate::settings::load(&data_dir).semantic_search();
+    let status = crate::semantic::status(&data_dir, config.model_dir.as_deref());
     if want("semantic_model") {
-        checks.push(semantic_model_check(config));
+        checks.push(semantic_model_check(semantic_search, &status));
     }
     if let Some(code) = only.filter(|code| !matches!(*code, "store_readable" | "semantic_model")) {
         checks.push(could_not_run(code, "the store", error));
     }
-    unreadable_store(String::new(), 0, 0, checks, issues, None)
+    unreadable_store(
+        String::new(),
+        0,
+        0,
+        checks,
+        issues,
+        None,
+        search_config(config, semantic_search, &status, None),
+    )
 }
 
 /// Bytes as the unit somebody compares against a file size.

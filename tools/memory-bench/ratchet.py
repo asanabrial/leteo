@@ -8,9 +8,10 @@ STATE = tempfile.mkdtemp(prefix="leteo-ratchet-")
 os.environ["BENCH_STATE"] = STATE
 
 from corpus import corpus, no_answer, absent_words, queries
-from mcpclient import MCP, PROJECTS, call_json, rank, save_corpus
+from mcpclient import MCP, LETEO, PROJECTS, call_json, leteo_store, rank, save_corpus
 from quality import PUBLISHED_LIMIT
 import inflection
+import search_config
 
 # The language the corpus's memories are written in, as the product reads it from
 # settings. Without it a store indexes every memory as English and the Spanish
@@ -93,7 +94,10 @@ def measure():
                 continue
             answered += 1
             no_answer_bytes.append(len(text.encode()))
-            if not reply.get("hint"):
+            # A caveat is the reply saying its rows are not to be relied on.
+            # Any hint counted as one, so a full page — "more matched than were
+            # returned" — read as a cautioned answer and flattered this number.
+            if search_config.caveat(reply, "leteo") is False:
                 confident += 1
         no_answer_stats = dict(
             total=len(asked),
@@ -241,6 +245,12 @@ def main():
     if not binary:
         raise CannotRun("LETEO_BIN is not set; name the binary under test")
     print(f"binary under test: {binary}", file=sys.stderr)
+    search = search_config.read(LETEO, *leteo_store())
+    # The corpus is stemmed as Spanish on purpose, which is not the shipped
+    # search: measured as if it were, every floor here would be a floor for a
+    # language nothing is configured with.
+    search_config.require_shipped(search, "--allow-non-default" in sys.argv, "ratchet.py")
+    print(f"search measured: {search_config.describe(search)}", file=sys.stderr)
     if "--propose" in sys.argv:
         print(json.dumps(propose(measure()), indent=2))
         return 0

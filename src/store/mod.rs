@@ -857,6 +857,19 @@ fn memory_language_for(config: &StoreConfig) -> Option<crate::settings::Interfac
     })
 }
 
+/// The language a new memory is recorded under, and whether it follows each
+/// memory's words because the setting named none.
+///
+/// The store stems its writes with this and `doctor` reports it as two fields,
+/// so it is written once: a second projection of the same `Option` is how a
+/// report came to name a language the next save would not use.
+fn language_of(named: Option<crate::settings::Interface>) -> (crate::settings::Interface, bool) {
+    match named {
+        Some(named) => (named, false),
+        None => (crate::settings::Interface::default(), true),
+    }
+}
+
 impl Store {
     /// The most results a search will return, whatever it was asked for.
     ///
@@ -994,12 +1007,13 @@ impl Store {
             }
             Creation::Diagnose => {}
         }
+        let (memory_language, detects_language) = language_of(named);
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         connection.busy_timeout(left)?;
         Ok(Self {
             connection,
-            memory_language: named.unwrap_or_default(),
-            detects_language: named.is_none(),
+            memory_language,
+            detects_language,
             process_deadline: config.single_busy_budget.then_some(deadline),
             config,
             budget_left_after_opening: left,

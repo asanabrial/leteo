@@ -563,7 +563,7 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo build --release --locked
-      - run: python3 tools/memory-bench/ratchet.py
+      - run: python3 tools/memory-bench/ratchet.py --allow-non-default
         env:
           LETEO_BIN: ${{ github.workspace }}/target/release/leteo
           LETEO_MODEL_DIR: ${{ github.workspace }}/assets/model

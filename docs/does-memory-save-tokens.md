@@ -177,6 +177,18 @@ The same session that morning, before the changes between then and this page, wa
 
 **2026-11-24**, Leteo 0.5.0 (`0235ac4`) and Engram 3.7.2, the same harness and the same mix. The store is not the one above: it is the 479 live memories of one project, exported from a Leteo store and imported into an empty store of each engine, so both hold exactly the same memories. The twenty prompts, six queries and three saves are again from that project and not published. Different store, different prompts and different queries, so these columns are read against each other and not against the October table.
 
+Neither table states which search produced it, and the harness cannot recover
+that afterwards: the stage is on by default, so the published figures may have
+been measured with the semantic search working or with it silently off for want
+of a model. `session_cost.py` now prints and records the configuration — the
+stage, the model it found, the memory language and the vector coverage — and
+refuses a run that differs from the shipped one unless `--allow-non-default`
+says the difference was meant. It also counts a reply's `structuredContent`
+beside its text from this change on; the Leteo rows below are the text half
+alone, so a re-run today is larger by the structured half and the two are not
+comparable. The tables keep their dates rather than being recomputed into
+agreement with a ruler they were not measured under.
+
 ```
                                    Leteo    Engram     Leteo vs Engram
   session start                    1,987     1,630     +21.9%
@@ -272,7 +284,7 @@ python3 tools/memory-bench/session_cost.py \
     --project the-project --workdir /tmp
 ```
 
-Run it with a Python that has `tiktoken` for the figures above; without it the output says `~tokens (bytes/4)` and must not be compared with them. The stores are copied with SQLite's backup API into a temporary directory and each engine runs there with its own `HOME`, data directory and port, so neither the originals nor a store in use are written. `--prompts`, `--queries` and `--saves` take your own inputs. To replay the per-prompt hook over a labelled sample instead, add `--labels labels.tsv`; the committed `session_cost_data/labels.example.tsv` shows the columns and is run against `--build-fixture`'s synthetic store. `tools/memory-bench/bench_cost.py` prints the same hook costs beside its byte counts.
+Run it with a Python that has `tiktoken` for the figures above; without it the output says `~tokens (bytes/4)` and must not be compared with them. The output names the search it measured and refuses a configuration other than the shipped one unless `--allow-non-default` says the difference was meant; a reply that carries structured content is counted on rows of its own beside the text, and the session totals include both. The stores are copied with SQLite's backup API into a temporary directory and each engine runs there with its own `HOME`, data directory and port, so neither the originals nor a store in use are written. `--prompts`, `--queries` and `--saves` take your own inputs. To replay the per-prompt hook over a labelled sample instead, add `--labels labels.tsv`; the committed `session_cost_data/labels.example.tsv` shows the columns and is run against `--build-fixture`'s synthetic store. `tools/memory-bench/bench_cost.py` prints the same hook costs beside its byte counts.
 
 ## Why the saving is small here, and where it would not be
 

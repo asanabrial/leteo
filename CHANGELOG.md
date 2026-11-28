@@ -28,6 +28,18 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A killed hook no longer leaves debris, half a capture, or a payload it
+  read as empty.** The sweep asked for a `nudge` extension, so the
+  `.K2.nudge.tmp.99158.0` files a SIGKILL leaves between a state file's create
+  and its rename were never removed; the test it now applies is the one the
+  writer states, `files::is_temporary_for`. A `subagent-stop` capture is written
+  to the spool before the store is asked to keep it and the entry is settled
+  once the capture lands, so a kill between two learnings leaves the whole text
+  for the next drain instead of the part it committed. And a payload that starts
+  with a UTF-8 byte-order mark — which PowerShell writes on some Windows
+  configurations — parses, where every hook used to run as an empty payload and
+  lose the prompt (#501).
+
 - **`mem_update` keeps the memory it was asked to change.** An unknown `type`
   used to fold onto `discovery` silently, so a decision lost the review date
   that brings it back; an update names a memory that already exists, so the

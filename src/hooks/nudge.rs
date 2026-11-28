@@ -101,11 +101,19 @@ pub(super) fn sweep_stale_nudges(store: &Store) {
     };
     let cutoff = std::time::Duration::from_secs(NUDGE_STATE_MAX_AGE_DAYS * 24 * 60 * 60);
     for entry in entries.flatten() {
-        if entry
-            .path()
-            .extension()
-            .is_none_or(|suffix| suffix != "nudge")
-        {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        // State files, and the temporary a `SessionState::write` leaves behind
+        // when the hook is killed between the create and the rename. The
+        // temporary used to be skipped — its extension is the sequence number,
+        // not `nudge` — so thirty SIGKILLs of the prompt hook left twelve of
+        // them in this directory for good (#501). `is_temporary_for` reads the
+        // same shape `create_temporary_file` writes, so the two cannot drift.
+        let ours = path.extension().is_some_and(|suffix| suffix == "nudge")
+            || crate::files::is_temporary_for(name, ".nudge");
+        if !ours {
             continue;
         }
         let stale = entry
@@ -115,7 +123,7 @@ pub(super) fn sweep_stale_nudges(store: &Store) {
             .and_then(|modified| modified.elapsed().ok())
             .is_some_and(|age| age > cutoff);
         if stale {
-            let _ = std::fs::remove_file(entry.path());
+            let _ = std::fs::remove_file(path);
         }
     }
 }

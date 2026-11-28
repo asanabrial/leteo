@@ -1227,6 +1227,8 @@ impl DoctorCheck {
     /// Every code the doctor can report, so an unknown `--check` can say what
     /// it accepts instead of silently matching nothing.
     pub const CODES: &'static [&'static str] = &[
+        "store_readable",
+        "store_writable",
         "sqlite_integrity",
         "foreign_keys",
         "observation_fts_integrity",

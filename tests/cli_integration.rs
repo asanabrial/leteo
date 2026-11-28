@@ -39,6 +39,21 @@ fn run_json(command: &mut Command) -> Value {
     serde_json::from_slice(&output).expect("CLI stdout is JSON")
 }
 
+/// Makes a store at `database`, the way a first save does.
+///
+/// A read used to bring the store into being as a side effect of opening it,
+/// and #513 took that away: `doctor` and `search` now refuse a path with no
+/// store and create nothing. So a fixture that wants one has to ask for it, and
+/// this is what asking looks like.
+fn create_store(database: &Path) {
+    run_json(
+        leteo(database)
+            .arg("save")
+            .arg("The store exists")
+            .arg("A fixture memory, so that the store it was saved into is a store"),
+    );
+}
+
 /// The JSON a command printed even though it exited non-zero.
 ///
 /// `doctor` exits non-zero when it found an error, and it still prints the
@@ -1396,6 +1411,21 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert!(env_database.is_file());
 
+    // A read no longer brings the store it names into being (#513), so each
+    // store the flags name is made by a write and then read: what the test
+    // holds is that the flag, in either position, names the store both of them
+    // use.
+    run_json(
+        bare_leteo()
+            .env("LETEO_DATABASE", &env_database)
+            .arg("--data-dir")
+            .arg(&from_flag)
+            .arg("save")
+            .arg("In the flag's store")
+            .arg("The store the flag names, and no other, holds this"),
+    );
+    assert!(from_flag.join("leteo.db").is_file());
+
     let stats = run_json(
         bare_leteo()
             .env("LETEO_DATABASE", &env_database)
@@ -1405,12 +1435,21 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert_eq!(
         stats["total_observations"],
-        json!(0),
+        json!(1),
         "`--data-dir` must not be overruled by LETEO_DATABASE"
     );
-    assert!(from_flag.join("leteo.db").is_file());
 
     let after_subcommand = temp.path().join("after-subcommand");
+    run_json(
+        bare_leteo()
+            .env("LETEO_DATA_DIR", &from_env)
+            .env("LETEO_DATABASE", &env_database)
+            .arg("save")
+            .arg("Named after the subcommand")
+            .arg("The flag that follows the subcommand names this store")
+            .arg("--data-dir")
+            .arg(&after_subcommand),
+    );
     let stats = run_json(
         bare_leteo()
             .env("LETEO_DATA_DIR", &from_env)
@@ -1421,7 +1460,7 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert_eq!(
         stats["total_observations"],
-        json!(0),
+        json!(1),
         "the flag also wins when it follows the subcommand"
     );
     assert!(
@@ -1448,11 +1487,15 @@ fn an_empty_database_variable_names_no_store() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let data_dir = temp.path().join("named-by-data-dir");
 
+    // `stats` read a store and used to make one (#513), so the store this
+    // test is about is made by a write.
     run_json(
         bare_leteo()
             .env("LETEO_DATABASE", "")
             .env("LETEO_DATA_DIR", &data_dir)
-            .arg("stats"),
+            .arg("save")
+            .arg("Named by the directory")
+            .arg("The empty database variable left the data directory in charge"),
     );
 
     assert!(
@@ -2882,11 +2925,130 @@ fn version_names_the_build_and_the_schema_it_supports() {
     );
 }
 
+/// A read says there is no store, and creates nothing.
+///
+/// `leteo search x --data-dir <mistyped>` answered `[]` against a store it had
+/// just made, and `doctor` on the same path reported `"healthy": true` — the
+/// two commands somebody runs when something is wrong, agreeing that the store
+/// they invented is fine (#513).
+#[test]
+fn a_read_says_there_is_no_store_and_creates_nothing() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let data_dir = temp.path().join("mistyped-data-dir");
+    let database = data_dir.join("leteo.db");
+
+    let searched = leteo(&database)
+        .arg("search")
+        .arg("anything")
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&searched.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("no Leteo store at") && stderr.contains(&database.display().to_string()),
+        "the refusal has to name the store that is not there: {stderr}"
+    );
+    assert!(
+        !database.exists(),
+        "a read created the store it was asked about"
+    );
+    assert!(
+        !data_dir.exists(),
+        "a read created the directory the mistyped path named"
+    );
+
+    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(false), "{report}");
+    assert_eq!(report["checks"][0]["code"], json!("store_readable"));
+    assert_eq!(
+        report["observations"],
+        json!(-1),
+        "a store nobody could count is not a store with none"
+    );
+    assert!(
+        report["checks"][0]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nothing was created"),
+        "{report}"
+    );
+    assert!(
+        !database.exists(),
+        "doctor created the store it was asked to report on"
+    );
+}
+
+/// `doctor` prints its report for a store whose pages are damaged.
+///
+/// This is the one command that has to keep failing loudly, and it used to
+/// fail silently: `open` ran the schema pass, the malformed page stopped it,
+/// and the command exited with an empty stdout and a line of SQLite's text
+/// (#513).
+#[test]
+fn doctor_reports_a_store_whose_pages_are_damaged() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo-damaged.db");
+    create_store(&database);
+    // The header stays, so SQLite opens the file, and everything after the
+    // first page is rubble. The sidecars go first: a copy that lost a sector
+    // has no uncommitted WAL to replay.
+    for name in ["leteo-damaged.db-wal", "leteo-damaged.db-shm"] {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    let mut bytes = std::fs::read(&database).expect("read the store");
+    for byte in &mut bytes[4096..] {
+        *byte = 0xff;
+    }
+    std::fs::write(&database, &bytes).expect("write the damaged store");
+    let before = std::fs::metadata(&database).expect("stat the store").len();
+
+    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(false), "{report}");
+    let details: Vec<String> = report["checks"]
+        .as_array()
+        .expect("the report carries checks")
+        .iter()
+        .filter_map(|check| check["detail"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        details.iter().any(|line| line.contains("malformed")),
+        "the report has to name the damage: {details:?}"
+    );
+    // The whole-file check has to have *run*, which the fallback that only
+    // names the open error cannot do: without it this passes for a report that
+    // says nothing about the damage beyond SQLite's own sentence.
+    let integrity: Vec<&Value> = report["checks"]
+        .as_array()
+        .expect("the report carries checks")
+        .iter()
+        .filter(|check| check["code"] == json!("sqlite_integrity"))
+        .collect();
+    assert_eq!(
+        integrity.len(),
+        1,
+        "the integrity check has to answer: {report}"
+    );
+    assert_eq!(integrity[0]["ok"], json!(false), "{report}");
+    assert!(
+        integrity[0]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("malformed"),
+        "{report}"
+    );
+    assert_eq!(
+        std::fs::metadata(&database).expect("stat the store").len(),
+        before,
+        "the report was written by a connection that changed the store"
+    );
+}
+
 /// `doctor` names the build it ran from, as `--version` does.
 #[test]
 fn doctor_reports_the_build_identity() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
-    let report = run_json(leteo(&temp.path().join("identity.db")).arg("doctor"));
+    let database = temp.path().join("identity.db");
+    create_store(&database);
+    let report = run_json(leteo(&database).arg("doctor"));
     assert_eq!(
         report["version"],
         json!(leteo::build_info::version()),
@@ -3009,6 +3171,8 @@ fn the_search_command_refuses_a_query_over_the_byte_cap() {
     let cap = leteo::store::MAX_QUERY_BYTES;
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("leteo-query-cap.db");
+    // A search reads a store, and a read no longer makes one (#513).
+    create_store(&database);
 
     let over = format!("{}b", "a ".repeat(cap / 2));
     assert_eq!(over.len(), cap + 1);
@@ -3413,6 +3577,8 @@ fn doctor_says_whether_the_model_is_missing_wrong_or_verified() {
     };
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("data/leteo.db");
+    // `doctor` no longer makes the store it reports on (#513).
+    create_store(&database);
 
     let missing = model_check(&database);
     assert_eq!(
@@ -3493,6 +3659,9 @@ fn model_install_from_a_copy_installs_what_verifies_and_refuses_what_does_not() 
     let database = temp.path().join("data/leteo.db");
     let copy = temp.path().join("copy");
     copy_model(&copy);
+    // The model checks run against a store, and `doctor` no longer makes one
+    // (#513).
+    create_store(&database);
 
     let broken = copy.join("model.safetensors");
     let good = std::fs::read(&broken).unwrap();
@@ -4029,6 +4198,8 @@ fn a_verbose_hook_times_its_phases_on_standard_error() {
 fn a_since_date_that_cannot_be_read_is_refused_with_the_formats() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("leteo-since.db");
+    // `conflicts list` reads, and a read no longer makes the store (#513).
+    create_store(&database);
 
     for command in ["list", "scan"] {
         let refusal = leteo(&database)

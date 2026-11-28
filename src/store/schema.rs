@@ -299,6 +299,33 @@ pub(super) fn prepare(
     }
 }
 
+/// [`prepare`] for a store that was already there before this open.
+///
+/// The one case `prepare` cannot tell apart from a fresh install is a file
+/// SQLite accepts which holds no Leteo schema: an emptied `leteo.db`, an empty
+/// file somebody made, a path that was never a store. `prepare` migrates that
+/// from stamp 0 — the baseline runs and a 344 KB database appears — which is
+/// how a diagnostic "cured" the store it was asked about and a read created
+/// one in a mistyped data directory (#513). A store at any real stamp is
+/// brought forward exactly as before.
+///
+/// Stamped 0 with the `observations` table present is not treated as absent:
+/// that is what a store looks like part-way through its first migration, and
+/// refusing it would take a half-built store away from the repair that can
+/// finish it.
+pub(super) fn prepare_existing(
+    connection: &Connection,
+    wait: Duration,
+    path: &Path,
+) -> Result<(), StoreError> {
+    if schema_version(connection)? == 0 && !table_exists(connection, "observations")? {
+        return Err(StoreError::NoStore {
+            path: path.to_path_buf(),
+        });
+    }
+    prepare(connection, wait, path)
+}
+
 fn prepare_once(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     // The pragmas stay outside: `journal_mode` cannot run inside a transaction,
     // and `foreign_keys` is ignored within one.

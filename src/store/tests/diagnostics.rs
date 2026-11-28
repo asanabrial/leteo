@@ -304,6 +304,170 @@ fn a_doctor_check_selects_one_diagnostic_and_refuses_a_typo() {
     );
 }
 
+/// A store whose pages are damaged is reported on rather than refused.
+///
+/// The old order opened the store — which runs the schema pass — before the
+/// report, so a malformed page ended the command with an empty stdout and a
+/// line of SQLite's text: the one command that exists to say what is wrong said
+/// nothing (#513).
+#[test]
+fn doctor_reports_a_malformed_store_instead_of_failing_to_open_it() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    let mut store = Store::open(StoreConfig::new(path.clone())).unwrap();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "Backups", "how to take a backup"))
+        .unwrap();
+    drop(store);
+    // A copy that went through a bad sector or a half-finished copy: the header
+    // is intact, so SQLite opens the file, and every page after it is rubble.
+    let sidecars = ["leteo.db-wal", "leteo.db-shm"];
+    for name in sidecars {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    for byte in &mut bytes[4096..] {
+        *byte = 0xff;
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let before = std::fs::metadata(&path).unwrap().len();
+
+    let store = Store::open_diagnostic(StoreConfig::new(path.clone())).unwrap();
+    let report = store.doctor().unwrap();
+    assert!(!report.healthy, "{report:?}");
+    let detail = |code: &str| {
+        report
+            .checks
+            .iter()
+            .find(|check| check.code == code)
+            .unwrap_or_else(|| panic!("no {code} in {:?}", report.checks))
+            .detail
+            .clone()
+            .unwrap_or_default()
+    };
+    assert!(
+        detail("store_readable").contains("malformed"),
+        "the report has to name the damage: {}",
+        detail("store_readable")
+    );
+    assert!(
+        detail("sqlite_integrity").contains("malformed"),
+        "the whole-file check has to answer, not stop the report: {}",
+        detail("sqlite_integrity")
+    );
+    assert_eq!(
+        report.observations, -1,
+        "a store whose rows nobody could count is not a store with none"
+    );
+    drop(store);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        before,
+        "the diagnostic wrote to the store it was asked about"
+    );
+}
+
+/// A file with no Leteo schema is not a store, and no open builds one in it.
+#[test]
+fn opening_without_creating_refuses_an_absent_store_and_a_file_with_no_schema() {
+    let temp = TempDir::new().unwrap();
+    let absent = temp.path().join("mistyped").join("leteo.db");
+    for error in [
+        Store::open_existing(StoreConfig::new(absent.clone())).err(),
+        Store::open_diagnostic(StoreConfig::new(absent.clone())).err(),
+    ] {
+        let error = error.expect("an absent store has to be refused");
+        assert!(matches!(error, StoreError::NoStore { .. }), "{error}");
+    }
+    assert!(
+        !absent.parent().unwrap().exists(),
+        "opening a path created the directory the path named"
+    );
+
+    // An emptied store: SQLite accepts the file, and nothing in it is Leteo's.
+    let empty = temp.path().join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+    let error = Store::open_existing(StoreConfig::new(empty.clone()))
+        .err()
+        .expect("a file with no schema has to be refused");
+    assert!(matches!(error, StoreError::NoStore { .. }), "{error}");
+
+    let store = Store::open_diagnostic(StoreConfig::new(empty.clone())).unwrap();
+    let report = store.doctor().unwrap();
+    let readable = report
+        .checks
+        .iter()
+        .find(|check| check.code == "store_readable")
+        .expect("the report says the store could not be read");
+    assert!(!readable.ok);
+    assert!(
+        readable
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("holds no Leteo schema"),
+        "{readable:?}"
+    );
+    drop(store);
+    assert_eq!(
+        std::fs::metadata(&empty).unwrap().len(),
+        0,
+        "the diagnostic wrote a schema into an empty file"
+    );
+}
+
+/// A read-only file is reported as that, not as four broken indexes.
+#[cfg(unix)]
+#[test]
+fn doctor_names_a_read_only_file_as_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    let mut store = Store::open(StoreConfig::new(path.clone())).unwrap();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    drop(store);
+    for name in ["leteo.db-wal", "leteo.db-shm"] {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let store = Store::open_diagnostic(StoreConfig::new(path.clone())).unwrap();
+    let (report, _) = store.doctor_scoped(Some("store_writable"), None).unwrap();
+    let check = &report.checks[0];
+    assert!(!check.ok, "{check:?}");
+    let detail = check.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("read-only") && detail.contains(&path.display().to_string()),
+        "the sentence has to name the file and what is wrong with it: {detail}"
+    );
+    drop(store);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// The report a missing store gets names the path and claims no counts.
+#[test]
+fn a_report_without_a_store_names_the_path_and_claims_no_counts() {
+    let path = PathBuf::from("/nowhere/leteo/leteo.db");
+    let report = report_without_store(&path, &StoreError::NoStore { path: path.clone() });
+    assert!(!report.healthy);
+    assert_eq!(report.observations, -1);
+    assert_eq!(report.checks.len(), 1);
+    let check = &report.checks[0];
+    assert_eq!(check.code, "store_readable");
+    assert!(!check.ok);
+    assert!(
+        check
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains(&path.display().to_string()),
+        "{check:?}"
+    );
+    assert_eq!(report.issues.len(), 1, "{report:?}");
+}
+
 #[test]
 fn an_export_never_captures_half_of_a_concurrent_write() {
     use std::sync::Arc;

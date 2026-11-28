@@ -28,6 +28,25 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **`doctor` reports on a store it cannot open, and no read creates one.**
+  A malformed store made the schema pass fail, so `doctor` exited non-zero with
+  an empty standard output and a line of SQLite's text — the one command that
+  has to keep failing loudly said nothing — while `search` answered from the
+  same file. When the ordinary open refuses the store it now diagnoses over a
+  connection that writes nothing: `PRAGMA integrity_check` runs as one check,
+  the file and its damage are named, and the checks that could not run are
+  absent rather than passed. Two checks are new and answer the questions the
+  others depend on: `store_readable` (the file would not be read) and
+  `store_writable` (the file is read-only, named as that rather than as four
+  broken full-text indexes). A path with no store, or a file emptied of its
+  schema, is reported as that instead of being created and called healthy, and
+  `--repair` on a store it cannot open still returns the diagnosis and says the
+  repair did not run. Reads (`search`, `recent`, `timeline`, `context`,
+  `export`, `obsidian-export`, `stats`, `projects list` and the conflict
+  listings) open what is there and refuse when nothing is, so a mistyped
+  `--data-dir` says so instead of answering `[]` against a store it just made
+  (#513).
+
 - **The MCP surface stops answering cases its siblings answer differently.**
   `mem_session_start` on an existing id naming another project now answers
   `session_project_mismatch`, as the write door already did, instead of

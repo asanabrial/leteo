@@ -864,6 +864,19 @@ pub struct PromptTombstone {
     pub deleted_at: String,
 }
 
+/// One memory a hard delete removed, as an export carries it.
+///
+/// The row itself is gone — that is what a hard delete is — so the only thing
+/// left to write down is the identity `observation_deletions` keeps. Without it
+/// an import of a file taken before the delete brings the memory back, and its
+/// versions with it, which is how a secret somebody removed on purpose returns
+/// from the backup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObservationTombstone {
+    pub sync_id: String,
+    pub deleted_at: String,
+}
+
 /// The prompts a harness wrote and an older build stored as if a person had.
 ///
 /// Both numbers, because the count says how many rows nothing shows and the
@@ -911,16 +924,28 @@ pub struct ExportData {
     pub observation_versions: Vec<ExportObservationVersion>,
     /// Prompt tombstones, which Engram 0.2.0 added.
     ///
-    /// Leteo writes `0.1.0`, which has no tombstones, so this is
-    /// deserialization-only and never serialized: the field is here so an
-    /// Engram 0.2.0 backup's deletions are read rather than ignored. See
-    /// [`PromptTombstone`].
+    /// `prompt_deletions` is where Leteo keeps a deleted prompt, and a backup
+    /// that dropped it brought every deleted prompt back. The field is
+    /// `default`, so an export written before this reads back with none.
     #[serde(
         default,
         deserialize_with = "nullable_sequence",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub prompt_tombstones: Vec<PromptTombstone>,
+    /// Memory tombstones, which Leteo added after a backup restored one.
+    ///
+    /// A hard delete removes the row and keeps the identity in
+    /// `observation_deletions`; an export that carried only the surviving rows
+    /// could not tell an import that the memory was removed on purpose, so a
+    /// restore brought back the text the delete was meant to erase. `default`
+    /// covers every export written before the section existed.
+    #[serde(
+        default,
+        deserialize_with = "nullable_sequence",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub observation_tombstones: Vec<ObservationTombstone>,
 }
 
 /// Reads a list that may arrive as `null` instead of `[]`.
@@ -949,9 +974,10 @@ pub struct ImportResult {
     /// hold a relation reaching a memory that lives in another, and somebody
     /// restoring it deserves to know the graph came back with holes.
     pub relations_skipped: i64,
-    /// Prompt tombstones carried into `prompt_deletions` from an Engram 0.2.0
-    /// backup. Zero for a 0.1.0 export, which has none.
+    /// Prompt tombstones carried into `prompt_deletions` from an export.
     pub prompt_tombstones_imported: i64,
+    /// Memory tombstones carried into `observation_deletions` from an export.
+    pub observation_tombstones_imported: i64,
     /// Superseded revisions restored into `observation_versions`. Zero for an
     /// export written before the table existed.
     pub observation_versions_imported: i64,

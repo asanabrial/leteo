@@ -2907,6 +2907,7 @@ fn export_with_observations(count: usize) -> ExportData {
         relations: Vec::new(),
         observation_versions: Vec::new(),
         prompt_tombstones: Vec::new(),
+        observation_tombstones: Vec::new(),
     }
 }
 

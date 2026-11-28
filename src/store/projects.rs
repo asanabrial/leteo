@@ -165,9 +165,8 @@ impl Store {
             prompts: Vec::new(),
             relations: Vec::new(),
             observation_versions: Vec::new(),
-            // Leteo writes `0.1.0`, which has no tombstones. The field exists
-            // to read Engram 0.2.0's; producing them is not this build's job.
             prompt_tombstones: Vec::new(),
+            observation_tombstones: Vec::new(),
         };
 
         let session_sql = match project {
@@ -290,6 +289,48 @@ impl Store {
         };
         data.observation_versions = version_rows.collect::<Result<Vec<_>, _>>()?;
         drop(version_statement);
+        // Both tombstone tables. A backup is the store written down, and a
+        // deletion is part of the store: a file that carried only the surviving
+        // rows restored a hard-deleted memory the moment it was imported, with
+        // its versions, which is how a secret removed on purpose came back from
+        // the copy taken before the delete (#514). A prompt tombstone is scoped
+        // like the prompts it belongs to. A memory tombstone has no project to
+        // be scoped by — the row that held it is gone — so a project export
+        // carries all of them; a tombstone says "this id was deleted" and
+        // nothing about the memory, so a neighbouring project learns nothing
+        // more than that an id it does not hold is not there.
+        let prompt_tombstone_sql = match project {
+            Some(_) => {
+                "SELECT sync_id, ifnull(session_id, '') AS session_id, project, deleted_at
+                   FROM prompt_deletions
+                  WHERE ifnull(project, '') = ?1 OR
+                        (ifnull(project, '') = '' AND session_id IN
+                            (SELECT id FROM sessions WHERE project = ?1))
+                  ORDER BY deleted_at, sync_id"
+            }
+            None => {
+                "SELECT sync_id, ifnull(session_id, '') AS session_id, project, deleted_at
+                   FROM prompt_deletions ORDER BY deleted_at, sync_id"
+            }
+        };
+        let mut prompt_tombstone_statement = self.connection.prepare(prompt_tombstone_sql)?;
+        let prompt_tombstone_rows = match project {
+            Some(project) => {
+                prompt_tombstone_statement.query_map([project], map_prompt_tombstone)?
+            }
+            None => prompt_tombstone_statement.query_map([], map_prompt_tombstone)?,
+        };
+        data.prompt_tombstones = prompt_tombstone_rows.collect::<Result<Vec<_>, _>>()?;
+        drop(prompt_tombstone_statement);
+
+        let mut observation_tombstone_statement = self.connection.prepare(
+            "SELECT sync_id, deleted_at FROM observation_deletions
+              ORDER BY deleted_at, sync_id",
+        )?;
+        let observation_tombstone_rows =
+            observation_tombstone_statement.query_map([], map_observation_tombstone)?;
+        data.observation_tombstones = observation_tombstone_rows.collect::<Result<Vec<_>, _>>()?;
+        drop(observation_tombstone_statement);
         // Nothing was written, so ending the snapshot either way is equivalent;
         // committing states the intent.
         snapshot.commit()?;

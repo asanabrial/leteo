@@ -90,6 +90,18 @@
     "new": "        for tombstone in data.prompt_tombstones.iter().take(0) {"
   },
   {
+    "name": "import: a hard-deleted memory is restored again",
+    "file": "src/store/diagnostics.rs",
+    "old": "               AND NOT EXISTS (SELECT 1 FROM observation_deletions WHERE sync_id = ?1)\",",
+    "new": "               AND 1 = 1\","
+  },
+  {
+    "name": "import: a hard-deleted memory's versions are restored again",
+    "file": "src/store/diagnostics.rs",
+    "old": "            \"SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1)\",",
+    "new": "            \"SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1 AND 0)\","
+  },
+  {
     "name": "opencode: the plugin stops serving 2.x",
     "file": "plugin/opencode/leteo.ts",
     "old": "export default { id: \"leteo\", server: Leteo, setup: setupLeteoV2 }",

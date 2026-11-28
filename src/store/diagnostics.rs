@@ -120,6 +120,7 @@ impl Store {
                 )?;
                 import_prompts(tx, &data.prompts, 0, max_length, &mut result)?;
                 import_prompt_tombstones(tx, &data.prompt_tombstones, &mut result)?;
+                import_observation_tombstones(tx, &data.observation_tombstones, &mut result)?;
                 import_relations(tx, &data.relations, max_length, &mut result)
             })?;
             return Ok(result);
@@ -177,6 +178,17 @@ impl Store {
         // with the rest of the fields Leteo does not hold.
         for batch in data.prompt_tombstones.chunks(IMPORT_BATCH_ROWS) {
             self.import_batch(false, |tx| import_prompt_tombstones(tx, batch, &mut result))?;
+            yield_after_batch(batch.len());
+        }
+
+        // A memory a hard delete removed. Written before the relations and
+        // after the observations, in the same place as the prompt tombstones;
+        // what it changes is the next import, which reads the table the same
+        // way the prompt path does (#514).
+        for batch in data.observation_tombstones.chunks(IMPORT_BATCH_ROWS) {
+            self.import_batch(false, |tx| {
+                import_observation_tombstones(tx, batch, &mut result)
+            })?;
             yield_after_batch(batch.len());
         }
 
@@ -2067,7 +2079,8 @@ fn import_observations(
               prompt_sync_id, directory, pinned, created_at, updated_at, deleted_at)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                     ?19, ?20, ?15, ?16, ?17, ?18
-             WHERE NOT EXISTS (SELECT 1 FROM observations WHERE sync_id = ?1)",
+             WHERE NOT EXISTS (SELECT 1 FROM observations WHERE sync_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM observation_deletions WHERE sync_id = ?1)",
             params![
                 sync_id,
                 observation.session_id,
@@ -2104,6 +2117,20 @@ fn import_observation_versions(
 ) -> Result<(), StoreError> {
     for version in versions {
         if version.observation_sync_id.trim().is_empty() || version.revision <= 0 {
+            continue;
+        }
+        // The history of a memory a hard delete removed. The row itself is
+        // refused by the insert below, but its earlier titles and bodies are
+        // what a secret-filled revision lives in, and they would land here with
+        // nothing to reach them — and become reachable the moment the memory
+        // was saved again under the same id. The replication path asks the same
+        // question of the same table; an import is a door like any other (#514).
+        let deleted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1)",
+            [version.observation_sync_id.trim()],
+            |row| row.get(0),
+        )?;
+        if deleted {
             continue;
         }
         let title = normalize::title(&version.title);
@@ -2185,6 +2212,32 @@ fn import_prompt_tombstones(
                 project,
                 nonempty_or_now(&tombstone.deleted_at)
             ],
+        )? as i64;
+    }
+    Ok(())
+}
+
+/// The export's memory tombstones, written in one batch.
+///
+/// The row a hard delete removed is not in the file, so the tombstone is the
+/// only thing that can say the memory was deleted on purpose. Importing it is
+/// what makes a restore of an older file refuse the row instead of bringing it
+/// back; `import_observations` and `import_observation_versions` are the two
+/// readers of the table.
+fn import_observation_tombstones(
+    tx: &Transaction<'_>,
+    tombstones: &[crate::memory::model::ObservationTombstone],
+    result: &mut ImportResult,
+) -> Result<(), StoreError> {
+    for tombstone in tombstones {
+        let sync_id = tombstone.sync_id.trim();
+        if sync_id.is_empty() {
+            continue;
+        }
+        result.observation_tombstones_imported += tx.execute(
+            "INSERT OR IGNORE INTO observation_deletions (sync_id, deleted_at)
+             VALUES (?1, ?2)",
+            params![sync_id, nonempty_or_now(&tombstone.deleted_at)],
         )? as i64;
     }
     Ok(())

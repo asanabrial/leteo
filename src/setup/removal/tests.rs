@@ -118,16 +118,29 @@ fn a_store_that_cannot_be_counted_does_not_stop_the_uninstall() {
     assert!(removed.data_dir_removed, "and it still goes");
 }
 
+/// A machine nobody saved a memory on uninstalls cleanly.
+///
+/// There is no data directory to read, which is not a failure: nothing was left
+/// half-done because there was nothing there. The sentence was fixed once —
+/// "could not be read" became silence — but `data_removed` was left at its
+/// initial `false`, so `complete()` said the removal was partial and the
+/// command exited non-zero. `leteo doctor` used to create the directory as a
+/// side effect of opening the store, so the install check never reached the
+/// state; the diagnostic no longer writes, and it reaches it every run (#513).
 #[test]
 fn an_absent_data_directory_is_not_a_failure() {
     let temp = TempDir::new().unwrap();
-    let removed = uninstall_everything_for(
-        &probe_in(temp.path()),
-        &temp.path().join("gone"),
-        fake_exe(temp.path()),
-    );
+    let data = temp.path().join("gone");
+    let removed = uninstall_everything_for(&probe_in(temp.path()), &data, fake_exe(temp.path()));
+
     assert_eq!(removed.memories, None);
-    assert!(removed.remaining.iter().all(|line| !line.contains("gone")));
+    assert!(
+        removed.remaining.is_empty(),
+        "nothing was there to be left behind: {removed:?}"
+    );
+    assert!(removed.data_removed, "{removed:?}");
+    assert!(removed.complete(), "{removed:?}");
+    assert!(!data.exists());
 }
 
 #[cfg(windows)]

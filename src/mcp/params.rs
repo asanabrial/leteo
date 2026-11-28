@@ -80,7 +80,7 @@ pub(super) struct UpdateParams {
     /// memory filed under a different one is refused with `project_mismatch`
     /// and left untouched.
     pub(super) expected_project: String,
-    /// New observation category. One of: bugfix, decision, policy, architecture, discovery, pattern, config, preference.
+    /// New observation category. One of: bugfix, decision, policy, architecture, discovery, pattern, config, preference. A documented synonym folds; a word outside that vocabulary is refused and nothing is changed, because an update keeps a memory that already exists.
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,
     /// New title, stored at up to 1024 bytes; a longer one is cut and reported
@@ -100,7 +100,7 @@ pub(super) struct UpdateParams {
     /// Project to move this memory into. `expected_project` names where it is
     /// now, and this names where it goes.
     pub(super) project: Option<String>,
-    /// New scope: project, personal, or global.
+    /// New scope: project, personal, or global. An unknown value is filed as project and reported in `hint`, as a save does.
     pub(super) scope: Option<String>,
     /// New topic key, at most 120 bytes: a longer one is cut. Two live
     /// memories may not share one, so a key another memory holds is refused

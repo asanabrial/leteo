@@ -28,6 +28,18 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **`mem_update` keeps the memory it was asked to change.** An unknown `type`
+  used to fold onto `discovery` silently, so a decision lost the review date
+  that brings it back; an update names a memory that already exists, so the
+  word is refused and nothing moves, while the documented synonyms (`bug`,
+  `design`, …) still fold as they do on a save. An unknown `scope` folds onto
+  `project` and is now reported in `hint`, as `mem_save` already did. An update
+  that asks for exactly what is stored writes nothing: `revision_count` and
+  `updated_at` stay put, no version is recorded, and the reply says so instead
+  of counting a revision nobody performed. The unnamed-summary hint now names
+  the rule that rejected its first line — not a heading, not a bare date, at
+  least four words — and the server instructions say the same (#496).
+
 - **A merge refuses the state `doctor` rejects, and the other quiet losses
   beside it.** Merging two projects that each hold a memory under one topic key
   used to count the collision, commit anyway and leave a store `doctor` calls

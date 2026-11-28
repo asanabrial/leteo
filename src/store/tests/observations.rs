@@ -102,6 +102,98 @@ fn an_update_cannot_reintroduce_a_synonym_or_blank_a_title() {
 }
 
 #[test]
+fn an_update_that_asks_for_what_is_stored_writes_nothing() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut input = observation("s1", "A decision worth keeping", "the pool leaked once");
+    input.kind = "decision".to_owned();
+    let saved = store.add_observation(input).unwrap().observation;
+    let before = store.get_observation(saved.id).unwrap();
+    assert!(before.review_after.is_some(), "{before:?}");
+
+    // Every field, at the value it already holds. A save that named the same
+    // words would be a revision; an update that names them asks for nothing.
+    let outcome = store
+        .update_observation_with_replaced(
+            saved.id,
+            None,
+            UpdateObservation {
+                kind: Some("decision".to_owned()),
+                title: Some("A decision worth keeping".to_owned()),
+                content: Some("the pool leaked once".to_owned()),
+                project: Some("leteo".to_owned()),
+                scope: Some("project".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(outcome.unchanged, "{outcome:?}");
+    assert!(outcome.replaced.is_none(), "nothing was replaced");
+    let after = store.get_observation(saved.id).unwrap();
+    assert_eq!(
+        after.revision_count, before.revision_count,
+        "a no-op update counted a revision: {after:?}"
+    );
+    assert_eq!(after.updated_at, before.updated_at, "and moved its date");
+    assert_eq!(
+        after.review_after, before.review_after,
+        "a decision keeps the review date it had"
+    );
+    assert!(
+        store
+            .observation_versions(&saved.sync_id)
+            .unwrap()
+            .is_empty(),
+        "a no-op leaves no version behind"
+    );
+    assert!(
+        store
+            .find_candidates(saved.id, Default::default())
+            .unwrap()
+            .is_empty(),
+        "and nothing to judge"
+    );
+
+    // A synonym that folds onto the stored kind is the same answer. The save
+    // path writes this word as `bugfix`; asking for it again is not a change.
+    let mut input = observation("s1", "Fixed the leak", "the pool leaked");
+    input.kind = "bugfix".to_owned();
+    let folded = store.add_observation(input).unwrap().observation;
+    let outcome = store
+        .update_observation_with_replaced(
+            folded.id,
+            None,
+            UpdateObservation {
+                kind: Some("bug".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(outcome.unchanged, "{outcome:?}");
+    assert_eq!(
+        store.get_observation(folded.id).unwrap().revision_count,
+        folded.revision_count
+    );
+
+    // And a real edit still is one.
+    let outcome = store
+        .update_observation_with_replaced(
+            saved.id,
+            None,
+            UpdateObservation {
+                title: Some("A decision worth keeping, revised".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(!outcome.unchanged, "{outcome:?}");
+    assert_eq!(
+        store.get_observation(saved.id).unwrap().revision_count,
+        before.revision_count + 1
+    );
+}
+
+#[test]
 fn a_type_synonym_is_folded_so_the_documented_filter_finds_it() {
     let (_temp, mut store) = store();
     store.create_session("s1", "Leteo", "C:/repo").unwrap();

@@ -179,8 +179,12 @@ pub(crate) struct Unsettled {
 
 /// Writes one capture beside the database.
 ///
-/// Only for a capture the store refused as busy: a replay of any other failure
-/// would fail the same way, which is what the message beside this already says.
+/// The live `subagent-stop` path calls this before it asks the store to keep
+/// the capture, so a hook killed between learnings leaves the whole text for
+/// the next drain rather than the part it committed; the caller settles the
+/// entry once the capture lands. The busy-open path and the busy-store path
+/// call it too, and there the entry is meant to outlive the process.
+///
 /// The content is redacted before it reaches the disk, so the `<private>`
 /// promise holds for a file that outlives the process that wrote it.
 ///
@@ -196,7 +200,7 @@ pub(crate) fn spool(
     event: &str,
     capture: &PassiveCapture,
     session_directory: &str,
-) -> std::io::Result<()> {
+) -> std::io::Result<PathBuf> {
     spool_unsettled(
         data_dir,
         event,
@@ -212,7 +216,7 @@ pub(crate) fn spool_unsettled(
     capture: &PassiveCapture,
     session_directory: &str,
     unsettled: Unsettled,
-) -> std::io::Result<()> {
+) -> std::io::Result<PathBuf> {
     write_entry(
         data_dir,
         Entry {
@@ -245,7 +249,7 @@ pub(crate) fn spool_prompt(
     content: &str,
     session_directory: &str,
     unsettled: Unsettled,
-) -> std::io::Result<()> {
+) -> std::io::Result<PathBuf> {
     write_entry(
         data_dir,
         Entry {
@@ -264,7 +268,7 @@ pub(crate) fn spool_prompt(
 }
 
 /// The one place an entry reaches the directory.
-fn write_entry(data_dir: &Path, entry: Entry) -> std::io::Result<()> {
+fn write_entry(data_dir: &Path, entry: Entry) -> std::io::Result<PathBuf> {
     let dir = directory(data_dir);
     fs::create_dir_all(&dir)?;
     sweep(&dir, now_millis());
@@ -276,7 +280,19 @@ fn write_entry(data_dir: &Path, entry: Entry) -> std::io::Result<()> {
     fs::rename(&temporary, dir.join(&name))?;
 
     enforce_cap(&dir);
-    Ok(())
+    Ok(dir.join(name))
+}
+
+/// Removes an entry the live path already stored.
+///
+/// A capture is written here before the store is asked to keep it, so a hook
+/// killed between two learnings leaves the whole text for the next drain
+/// instead of the part it managed to commit. On success the entry is this
+/// caller's to take back; if a drain claimed it first, the remove fails and the
+/// replay is harmless — the store keeps a learning once by its hash, not by
+/// which writer arrived first.
+pub(crate) fn settle(path: &Path) {
+    let _ = fs::remove_file(path);
 }
 
 /// The name `spool` writes before renaming it into place.

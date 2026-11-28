@@ -118,6 +118,27 @@ fn write_then_rename(path: &Path, data: &[u8], visibility: Visibility) -> io::Re
 /// same file at once — a hook and a `setup`, say — cannot land on the same
 /// temporary path. `create_new` is what makes that a guarantee rather than a
 /// hope: it fails instead of opening a file somebody else made.
+///
+/// A process killed between [`create_temporary_file`] and the rename leaves one
+/// behind, and nothing in this module sweeps them: the directory's owner is the
+/// only one who knows which names beside it are worth removing. [`is_temporary_for`]
+/// is the test they ask, so the shape is stated once, here, beside the writer.
+pub fn is_temporary_for(name: &str, target_suffix: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let Some((target, tail)) = rest.rsplit_once(".tmp.") else {
+        return false;
+    };
+    if !target.ends_with(target_suffix) {
+        return false;
+    }
+    let fields: Vec<&str> = tail.split('.').collect();
+    fields.len() == 2
+        && fields
+            .iter()
+            .all(|field| !field.is_empty() && field.chars().all(|digit| digit.is_ascii_digit()))
+}
 fn create_temporary_file(target: &Path) -> io::Result<(PathBuf, File)> {
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(

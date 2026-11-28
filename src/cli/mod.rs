@@ -1271,7 +1271,8 @@ fn run_doctor(
             // No store is an answer rather than a failed command: the report
             // names the path and says that nothing was created.
             Err(error) => serde_json::to_value(crate::store::report_without_store(
-                &config.database_path,
+                &config,
+                check.as_deref(),
                 &error,
             ))?,
         },

@@ -38,8 +38,10 @@ All notable changes to Leteo are documented in this file.
   absent rather than passed. Two checks are new and answer the questions the
   others depend on: `store_readable` (the file would not be read) and
   `store_writable` (the file is read-only, named as that rather than as four
-  broken full-text indexes). A path with no store, or a file emptied of its
-  schema, is reported as that instead of being created and called healthy, and
+  broken full-text indexes). A path with no store is reported as that — a note,
+  because a fresh install has no memories yet and the report still answers the
+  model check the install scripts ask of it — instead of being created and
+  called healthy; a file emptied of its schema is reported as damage, and
   `--repair` on a store it cannot open still returns the diagnosis and says the
   repair did not run. Reads (`search`, `recent`, `timeline`, `context`,
   `export`, `obsidian-export`, `stats`, `projects list` and the conflict

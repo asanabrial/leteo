@@ -449,23 +449,29 @@ fn doctor_names_a_read_only_file_as_read_only() {
 /// The report a missing store gets names the path and claims no counts.
 #[test]
 fn a_report_without_a_store_names_the_path_and_claims_no_counts() {
-    let path = PathBuf::from("/nowhere/leteo/leteo.db");
-    let report = report_without_store(&path, &StoreError::NoStore { path: path.clone() });
-    assert!(!report.healthy);
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("not-there").join("leteo.db");
+    let config = StoreConfig::new(path.clone());
+    let report = report_without_store(&config, None, &StoreError::NoStore { path: path.clone() });
+    // A machine nobody has saved a memory on is a fresh install, not a broken
+    // one: the absence is a note, and the checks that need no store answer.
+    assert!(report.healthy, "{report:?}");
     assert_eq!(report.observations, -1);
-    assert_eq!(report.checks.len(), 1);
     let check = &report.checks[0];
     assert_eq!(check.code, "store_readable");
-    assert!(!check.ok);
+    assert!(check.ok, "{check:?}");
+    let detail = check.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains(&path.display().to_string()), "{detail}");
+    assert!(detail.contains("nothing was created"), "{detail}");
     assert!(
-        check
-            .detail
-            .as_deref()
-            .unwrap_or_default()
-            .contains(&path.display().to_string()),
-        "{check:?}"
+        report
+            .checks
+            .iter()
+            .any(|check| check.code == "semantic_model"),
+        "the model is a fact about the installation, not about the store: {:?}",
+        report.checks
     );
-    assert_eq!(report.issues.len(), 1, "{report:?}");
+    assert!(report.issues.is_empty(), "{report:?}");
 }
 
 #[test]

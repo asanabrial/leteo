@@ -2956,13 +2956,16 @@ fn a_read_says_there_is_no_store_and_creates_nothing() {
         "a read created the directory the mistyped path named"
     );
 
-    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
-    assert_eq!(report["healthy"], json!(false), "{report}");
+    // No store is a fresh install rather than damage: the report says so, the
+    // model it can check without a store is answered, and nothing is made.
+    let report = run_json(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(true), "{report}");
     assert_eq!(report["checks"][0]["code"], json!("store_readable"));
+    assert_eq!(report["checks"][0]["ok"], json!(true));
     assert_eq!(
         report["observations"],
         json!(-1),
-        "a store nobody could count is not a store with none"
+        "a store that is not there is not a store holding nothing"
     );
     assert!(
         report["checks"][0]["detail"]
@@ -2970,6 +2973,14 @@ fn a_read_says_there_is_no_store_and_creates_nothing() {
             .unwrap_or_default()
             .contains("nothing was created"),
         "{report}"
+    );
+    assert!(
+        report["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["code"] == json!("semantic_model")),
+        "the install scripts ask doctor about the model on a fresh prefix: {report}"
     );
     assert!(
         !database.exists(),

@@ -774,28 +774,7 @@ impl Store {
             // model is a warning — the store works, one capability is gone —
             // and never an error, because an optional thing that is not there is
             // not a broken store.
-            record(
-                if !self
-                    .config
-                    .database_path
-                    .parent()
-                    .map(crate::settings::load)
-                    .unwrap_or_default()
-                    .semantic_search()
-                {
-                    DoctorCheck::noted(
-                        "semantic_model",
-                        "semantic search is turned off by the semantic_search setting, so the model is not looked for",
-                    )
-                } else {
-                    match crate::semantic::status(self.data_dir(), self.model_dir()) {
-                        status @ crate::semantic::Status::Verified(_) => {
-                            DoctorCheck::noted("semantic_model", status.explain())
-                        }
-                        status => DoctorCheck::warned("semantic_model", status.explain()),
-                    }
-                },
-            );
+            record(semantic_model_check(&self.config));
         }
         if want("semantic_vectors") {
             // How much of the store the semantic stage can see.
@@ -1849,28 +1828,84 @@ fn unreadable_store(
     }
 }
 
+/// What `doctor` says about the model, from the settings and the directories it
+/// looks in.
+///
+/// Split out of the pass because it is the one check an installation can answer
+/// before anybody has saved a memory: whether the model this build pins is
+/// installed and verified is a fact about the installation, not about a store.
+/// The install scripts ask `doctor` exactly that on a fresh prefix — a cold
+/// install has no database yet — and it is also what a report without a store
+/// carries.
+fn semantic_model_check(config: &StoreConfig) -> DoctorCheck {
+    let data_dir = config
+        .database_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    if !crate::settings::load(&data_dir).semantic_search() {
+        return DoctorCheck::noted(
+            "semantic_model",
+            "semantic search is turned off by the semantic_search setting, so the model is not looked for",
+        );
+    }
+    match crate::semantic::status(&data_dir, config.model_dir.as_deref()) {
+        status @ crate::semantic::Status::Verified(_) => {
+            DoctorCheck::noted("semantic_model", status.explain())
+        }
+        status => DoctorCheck::warned("semantic_model", status.explain()),
+    }
+}
+
 /// The report `doctor` prints when there is no store to open at all.
 ///
-/// A missing path is an answer, not a failed command: the report names it,
-/// says that nothing was created, and carries no checks that would have needed
-/// a store. Before this, `doctor` created the store it was asked about and
-/// called the result healthy (#513).
-pub fn report_without_store(path: &Path, error: &StoreError) -> DoctorReport {
-    let detail = match error {
-        StoreError::NoStore { .. } => error.to_string(),
-        other => format!(
-            "{} could not be opened: {other}; nothing was read and nothing was created",
+/// A missing path is an answer, not a failed command, and it is not damage
+/// either: an installation nobody has saved a memory in yet is what a fresh
+/// install looks like, and the question the install scripts ask it — is this
+/// binary's model the one it pins? — is answerable without a store. So the
+/// store's absence is a note and `healthy` stays true, while a file that exists
+/// and will not open, or holds no Leteo schema, is an error and reaches
+/// `unreadable_report` instead, because those open.
+///
+/// Nothing is created, and the counts are `-1` rather than `0`: a store that is
+/// not there is not a store holding nothing. Before this, `doctor` made the
+/// store it was asked about and called the result healthy (#513).
+pub fn report_without_store(
+    config: &StoreConfig,
+    only: Option<&str>,
+    error: &StoreError,
+) -> DoctorReport {
+    let path = &config.database_path;
+    let want = |code: &str| only.is_none_or(|only| only == code);
+    let missing = matches!(error, StoreError::NoStore { .. });
+    let detail = if missing {
+        format!(
+            "there is no Leteo store at {}: nothing was read and nothing was created; the \
+             first save makes one, and --data-dir names where an existing one is",
             path.display()
-        ),
+        )
+    } else {
+        format!(
+            "{} could not be opened: {error}; nothing was read and nothing was created",
+            path.display()
+        )
     };
-    unreadable_store(
-        String::new(),
-        0,
-        0,
-        vec![DoctorCheck::failed("store_readable", detail.clone())],
-        vec![detail],
-        None,
-    )
+    let mut checks = vec![if missing {
+        DoctorCheck::noted("store_readable", detail.clone())
+    } else {
+        DoctorCheck::failed("store_readable", detail.clone())
+    }];
+    let mut issues = Vec::new();
+    if !checks[0].ok && checks[0].severity == DoctorSeverity::Error {
+        issues.push(detail);
+    }
+    if want("semantic_model") {
+        checks.push(semantic_model_check(config));
+    }
+    if let Some(code) = only.filter(|code| !matches!(*code, "store_readable" | "semantic_model")) {
+        checks.push(could_not_run(code, "the store", error));
+    }
+    unreadable_store(String::new(), 0, 0, checks, issues, None)
 }
 
 /// Bytes as the unit somebody compares against a file size.

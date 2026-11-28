@@ -28,6 +28,14 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **An uninstall with nothing to remove is complete.** `leteo uninstall --yes`
+  on a machine where the data directory does not exist reported the removal as
+  partial and exited 1 — `"data_removed": false` beside `"remaining": []` —
+  because the call that removes the directory is guarded by `exists()` and
+  `data_removed` kept its initial value when there was nothing to remove. The
+  install scripts end in `uninstall --yes`, so a person who installed Leteo and
+  uninstalled it before saving a memory was told it had failed (#654).
+
 - **The MCP surface stops answering cases its siblings answer differently.**
   `mem_session_start` on an existing id naming another project now answers
   `session_project_mismatch`, as the write door already did, instead of

@@ -658,6 +658,15 @@ pub struct DeleteProjectResult {
     /// delete that quietly left something is worse than one that says it did.
     #[serde(default)]
     pub sessions_kept: i64,
+    /// Whether prompts went for good while the memories only went soft.
+    ///
+    /// A prompt has no tombstone that could restore it — `prompt_deletions`
+    /// records that one was deleted, not what it said — so a delete without
+    /// `--hard` removes the project's prompts permanently and tombstones only
+    /// its memories. Said in the reply, because "soft" is the word that makes
+    /// somebody expect the opposite (#515).
+    #[serde(default)]
+    pub prompts_removed_permanently: bool,
     pub hard_delete: bool,
 }
 
@@ -1093,21 +1102,21 @@ pub struct MergeResult {
     /// memories.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enrolment_moved: bool,
-    /// Topic keys that now name more than one live memory in the canonical
+    /// Topic keys that name more than one live memory in the canonical
     /// project.
     ///
     /// A topic key holds one memory per project and scope, and revising one
     /// finds it by that triple. Two projects may each have a memory under
     /// `architecture/wizard-split` — legitimately, they were different
-    /// projects — and merging them puts both under the same triple. Nothing is
-    /// lost, but the revision path takes the most recently updated of the two,
-    /// so the other stops being reachable by its own key for good.
+    /// projects — and merging them would put both under the same triple, which
+    /// is the state `doctor` reports as `topic_key_uniqueness` failing.
     ///
-    /// Reported rather than resolved. Which of the two is the memory and which
-    /// is the twin is a judgment about their contents, and a merge that
-    /// silently threw one away would be a worse answer than a merge that says
-    /// what it left behind. Zero on a real store of 2,117 keyed memories; it
-    /// takes a merge to make one.
+    /// So the merge refuses in that case (`StoreError::MergeTopicKeys`, naming
+    /// the keys) and nothing is moved; a successful merge therefore always
+    /// answers zero here. The field stays in the shape because callers read
+    /// it, and because zero is the honest answer: this merge left no key
+    /// shared. The one field it used to report a count through is the refusal
+    /// now.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub topic_key_collisions: i64,
     /// Whether the name everything moved into held nothing before the merge.

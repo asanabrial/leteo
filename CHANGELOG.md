@@ -28,6 +28,21 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A merge refuses the state `doctor` rejects, and the other quiet losses
+  beside it.** Merging two projects that each hold a memory under one topic key
+  used to count the collision, commit anyway and leave a store `doctor` calls
+  unhealthy, with one of the pair unreachable by its own key for good; the merge
+  now refuses before it commits and names the keys, and nothing moves. A merge
+  from a name the store has never held answered success with an empty
+  `sources_merged`, which reads as a fold with nothing to do; it answers
+  `project not found`, as every other door does. Consolidating a pinned memory
+  left the replacement unpinned while the hidden source kept the pin, so the
+  opening block lost its Pinned section; a pin now follows the replacement. And
+  a soft project delete removes the project's prompts permanently — prompts have
+  no tombstone to be restored from — which the reply
+  (`prompts_removed_permanently`) and the help now say instead of leaving it to
+  be discovered (#515).
+
 - **A backup no longer restores a memory that was hard-deleted.** An export
   taken before the delete still held the memory, and importing it brought the
   memory back — with its earlier revisions — under a new id, while

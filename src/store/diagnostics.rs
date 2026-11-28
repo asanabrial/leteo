@@ -1655,6 +1655,38 @@ pub(super) fn shared_topic_keys(
     )
 }
 
+/// The topic keys that hold more than one live memory, for the refusal that
+/// names them.
+///
+/// `shared_topic_keys` answers how many; a merge that refuses has to say which,
+/// or the caller is told a count and set to guessing. Bounded, because a store
+/// can hold many and the sentence has to stay readable; the count in the error
+/// says how many there are when the list was cut.
+pub(super) fn shared_topic_key_names(
+    connection: &Connection,
+    project: &str,
+    limit: usize,
+) -> Result<String, rusqlite::Error> {
+    let not_superseded = super::relations::not_superseded();
+    let mut statement = connection.prepare(&format!(
+        "SELECT o.topic_key FROM observations o
+          WHERE o.topic_key IS NOT NULL AND trim(o.topic_key) <> ''
+            AND o.deleted_at IS NULL
+            AND ifnull(o.project, '') = ?1
+            AND {not_superseded}
+          GROUP BY o.topic_key, o.project, o.scope
+         HAVING COUNT(*) > 1
+          ORDER BY o.topic_key
+          LIMIT ?2"
+    ))?;
+    let keys = statement
+        .query_map(params![project, limit as i64], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(keys.join(", "))
+}
+
 /// The relations that join a memory to itself, and the memories a chain of
 /// judged `supersedes` makes supersede themselves.
 ///

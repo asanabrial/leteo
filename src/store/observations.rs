@@ -815,7 +815,7 @@ impl Store {
         if let Some(refusal) = crate::memory::rules::refuse(fields.title(), fields.content()) {
             return Err(invalid_parameter(refusal.message()));
         }
-        let observation = insert_observation_tx(
+        let mut observation = insert_observation_tx(
             &tx,
             &input.session_id,
             input.tool_name.as_deref(),
@@ -823,6 +823,19 @@ impl Store {
             directory,
             fields,
         )?;
+        // A pin is a person's decision about a memory, and after this the
+        // replacement is the memory: the sources are hidden by the supersedes
+        // relations below, so a pin left only on them disappears from the
+        // opening block and every list that shows one. Copied rather than
+        // moved, because a pin on a hidden row costs nothing and comes back if
+        // the relation is later removed (#515).
+        if sources.iter().any(|source| source.pinned) {
+            tx.execute(
+                "UPDATE observations SET pinned = 1 WHERE id = ?1",
+                [observation.id],
+            )?;
+            observation = get_observation_row(&tx, observation.id)?;
+        }
         // One judged `supersedes` per source, through the same path every other
         // judged relation takes: the cross-project guard, the provenance and the
         // replication journal are not re-decided here.

@@ -740,6 +740,7 @@ impl Store {
             "DELETE FROM prompts WHERE ifnull(project, '') = ?1",
             [&project],
         )? as i64;
+        result.prompts_removed_permanently = !hard_delete && result.prompts_deleted > 0;
 
         if hard_delete {
             // Only the sessions that are now empty. A session belongs to one
@@ -1127,12 +1128,24 @@ impl Store {
             result.sources_merged = names.into_iter().collect();
         }
 
-        // What the merge left sharing a name.
+        // What the merge would leave sharing a name.
         //
-        // Counted after every source has moved rather than once per source: two
-        // sources can each bring a memory under the same key, and the collision
-        // only exists once both are in. See `MergeResult::topic_key_collisions`.
-        result.topic_key_collisions = super::diagnostics::shared_topic_keys(&tx, Some(&canonical))?;
+        // Asked after every source has moved, in the same transaction, rather
+        // than once per source: two sources can each bring a memory under the
+        // same key, and the collision only exists once both are in. A merge that
+        // leaves one is refused here and the transaction rolls back — the store
+        // `doctor` would call unhealthy is not one this command may produce, and
+        // which of the two memories is the real one is a judgment about their
+        // contents that a merge cannot make (#515).
+        let collisions = super::diagnostics::shared_topic_keys(&tx, Some(&canonical))?;
+        if collisions > 0 {
+            return Err(StoreError::MergeTopicKeys {
+                project: canonical.clone(),
+                collisions,
+                keys: super::diagnostics::shared_topic_key_names(&tx, &canonical, 5)?,
+            });
+        }
+        result.topic_key_collisions = 0;
 
         // Only when something actually moved: asking to merge a name nothing
         // holds into another name nothing holds changes nothing, and saying a
@@ -1246,7 +1259,16 @@ fn merge_scope(
                 moved.insert(name.clone());
             }
         }
-        if !moved.is_empty() {
+        if moved.is_empty() {
+            // A name the store has never held. The merge used to answer success
+            // with `sources_merged: []`, which reads as "the fold ran and had
+            // nothing to do" while `leteo delete project` answers `project not
+            // found` for the same name. Enrolment without rows is a name the
+            // store does hold, so it is not refused (#515).
+            if !is_enrolled(connection, &source)? {
+                return Err(StoreError::ProjectNotFound(source));
+            }
+        } else {
             moved.insert(source.clone());
             names.extend(moved);
         }

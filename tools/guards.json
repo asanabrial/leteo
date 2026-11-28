@@ -102,6 +102,30 @@
     "new": "            \"SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1 AND 0)\","
   },
   {
+    "name": "consolidate: the pin is dropped again",
+    "file": "src/store/observations.rs",
+    "old": "        if sources.iter().any(|source| source.pinned) {",
+    "new": "        if false {"
+  },
+  {
+    "name": "merge: an unknown source is a success again",
+    "file": "src/store/projects.rs",
+    "old": "            if !is_enrolled(connection, &source)? {",
+    "new": "            if false {"
+  },
+  {
+    "name": "merge: a shared topic key is committed again",
+    "file": "src/store/projects.rs",
+    "old": "        if collisions > 0 {",
+    "new": "        if false {"
+  },
+  {
+    "name": "projects: a soft delete hides that it took the prompts",
+    "file": "src/store/projects.rs",
+    "old": "        result.prompts_removed_permanently = !hard_delete && result.prompts_deleted > 0;",
+    "new": "        result.prompts_removed_permanently = false;"
+  },
+  {
     "name": "opencode: the plugin stops serving 2.x",
     "file": "plugin/opencode/leteo.ts",
     "old": "export default { id: \"leteo\", server: Leteo, setup: setupLeteoV2 }",

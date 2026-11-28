@@ -1297,6 +1297,7 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::EditNotFound => error_code::EDIT_NOT_FOUND,
         StoreError::EditAmbiguous { .. } => error_code::EDIT_AMBIGUOUS,
         StoreError::ConsolidationSources { .. } => error_code::CONSOLIDATION_SOURCES,
+        StoreError::MergeTopicKeys { .. } => error_code::MERGE_TOPIC_KEYS,
         StoreError::RelationNotFound(_) => "relation_not_found",
         StoreError::InvalidRelationVerb { .. } => "invalid_relation",
         StoreError::CrossProjectRelation { .. } => "cross_project_relation",
@@ -1336,6 +1337,7 @@ mod error_code {
     pub const EDIT_AMBIGUOUS: &str = "edit_ambiguous";
     pub const CONSOLIDATION_SOURCES: &str = "consolidation_sources";
     pub const TOPIC_KEY_HELD: &str = "topic_key_held";
+    pub const MERGE_TOPIC_KEYS: &str = "merge_topic_keys";
 }
 
 fn structured_error(code: &str, message: impl Into<String>) -> CallToolResult {

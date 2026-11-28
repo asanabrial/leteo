@@ -332,7 +332,16 @@ engine's measured version, the run date, the Leteo commit and the per-kind
 numbers. Beside it, in the same call, it records the digest of each block it
 wrote in [`docs/comparison.generated.json`](../docs/comparison.generated.json);
 `cargo test` fails when a block stops matching, so a number typed into the page
-by hand is caught and only a regeneration, which writes both, passes. The
+by hand is caught and only a regeneration passes. The digest is over the bytes
+the block holds on disk, on every platform: both writes take the bytes they were
+given rather than letting the text writer turn `\n` into the platform separator.
+
+The page and that file are **two writes, not one**. An interrupted run leaves
+the page regenerated beside the previous digest, which the guard reports as a
+block that is not the bytes the generator wrote; running the command again is
+the fix. Every `<!-- BEGIN GENERATED: … -->` marker the page carries has to be
+named by an entry in that file, so a block cannot stop being watched by
+deleting its entry. The
 numbers live there rather than here, where they were dated prose and
 drifted; the individual scripts (`bench_engines.py` for the head-to-head,
 `load_engram.py`, `load_leteo.sh`, `bench_search.py`, `bench_any.py`,

@@ -70,6 +70,18 @@ All notable changes to Leteo are documented in this file.
   given; `not_conflict` answers without an empty `sync_id`; and a verdict
   citing a session this store does not hold is refused with
   `session_not_found` (#507).
+- **The generated-block guard compares the bytes the page holds, and watches
+  every block it carries.** The digest was taken over LF text and the page was
+  written with `write_text`, which turns every `\n` into the platform separator
+  on Windows: a faithful regeneration there recorded a digest its own guard
+  could not match. Both writes now take the bytes they were given. The guard
+  also required only that the list of blocks was non-empty, so deleting an entry
+  stopped that block being watched and the suite still passed; it now requires
+  every `BEGIN GENERATED` marker on the page to be named by an entry, and its
+  comparison is a function with a test that tampers with a block, takes an end
+  marker away and leaves one unwatched — each must be reported. The
+  `write_generated` docstring and `tools/README.md` no longer claim an atomicity
+  two writes do not have (#521).
 - **A `find` whose occurrences overlap is refused as ambiguous.** `mem_update`
   counts the spans a `find` names so that one naming more than one changes
   nothing, and it counted with `str::matches`, which does not overlap: `111` in
@@ -254,7 +266,7 @@ All notable changes to Leteo are documented in this file.
   it is schemas and instructions, 7,910 with the session start), the August
   finding that the agent without memory answers confidently was stated as
   November's, when it said it could not find it, and "Engram and two other
-  engines" faced a table holding four. The MCP badge said 22 tools where the
+  engines" faced a table holding four measured rows. The MCP badge said 22 tools where the
   router serves 23, and a test now reads both halves of it against
   `list_all()`. `compare.py` records the digest of each block it writes in
   `docs/comparison.generated.json`, and a guard refuses a page whose block is

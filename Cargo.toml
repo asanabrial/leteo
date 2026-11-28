@@ -54,9 +54,10 @@ include = [
     "/NOTICE",
     # The hashes the binary pins are held to this file by a test.
     "/tools/semantic/checksums.json",
-    # The digest of each generated block on the comparison page, read by the
-    # guard that refuses a block edited by hand.
+    # The digest of each generated block on the comparison page, and the page the
+    # guard reads to compare them.
     "/docs/comparison.generated.json",
+    "/docs/comparison.md",
 ]
 
 # Where `cargo binstall` finds the release binary, said rather than guessed.

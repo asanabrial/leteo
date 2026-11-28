@@ -1692,10 +1692,65 @@ fn every_ranking_input_is_watched() {
 /// the generator wrote, never that the run was faithful — this repository has no
 /// way to know that second thing, and saying so here is the difference between a
 /// guard and a claim.
-#[test]
-fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
+/// What is wrong with the generated blocks on one page, given what is recorded.
+///
+/// Split out of the guard so its own failure can be shown: what it protects is
+/// a number typed into a generated block between two runs of a generator no CI
+/// machine can repeat, and a comparison that could only run against the real
+/// page could never be watched failing.
+fn generated_block_offenders(page: &Path, blocks: &[serde_json::Value]) -> Vec<String> {
     use sha2::{Digest, Sha256};
 
+    let shown = page.display();
+    let text = std::fs::read_to_string(page).unwrap_or_else(|error| panic!("{shown}: {error}"));
+    let mut offenders = Vec::new();
+    for block in blocks {
+        let field = |key: &str| -> &str {
+            block[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{shown} has an entry with no `{key}`"))
+        };
+        let (file, begin, end, expected) =
+            (field("file"), field("begin"), field("end"), field("sha256"));
+        let Some(after_begin) = text.find(begin).map(|at| at + begin.len()) else {
+            offenders.push(format!("{file} carries no `{begin}`"));
+            continue;
+        };
+        let rest = &text[after_begin..];
+        let Some(length) = rest.find(end) else {
+            offenders.push(format!("{file} opens `{begin}` and never closes it"));
+            continue;
+        };
+        // The digest covers the bytes between the markers, which is what
+        // `write_generated` hashes: the newline it puts above and below the
+        // block are part of it.
+        let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
+        if digest != expected {
+            offenders.push(format!("{file} between `{begin}` and `{end}`"));
+        }
+    }
+    // A block the page carries and the digest file does not name is a block
+    // nothing compares: deleting one entry is enough to stop watching it, and
+    // asserting the list is non-empty still passes.
+    for line in text.lines() {
+        let line = line.trim_end();
+        if !line.contains("BEGIN GENERATED") {
+            continue;
+        }
+        if !blocks
+            .iter()
+            .any(|block| block["begin"].as_str() == Some(line))
+        {
+            offenders.push(format!(
+                "{shown} carries `{line}` and nothing records its bytes"
+            ));
+        }
+    }
+    offenders
+}
+
+#[test]
+fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let recorded_path = root.join("docs").join("comparison.generated.json");
     let shown = recorded_path.display();
@@ -1710,37 +1765,85 @@ fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
         !blocks.is_empty(),
         "{shown} names no block, so this guard is watching nothing"
     );
+    let page = root.join("docs").join("comparison.md");
+    let for_this_page: Vec<serde_json::Value> = blocks
+        .iter()
+        .filter(|block| block["file"] == "docs/comparison.md")
+        .cloned()
+        .collect();
+    assert!(
+        !for_this_page.is_empty(),
+        "{shown} names no block on {}",
+        page.display()
+    );
 
-    let mut offenders = Vec::new();
-    for block in blocks {
-        let field = |key: &str| -> &str {
-            block[key]
-                .as_str()
-                .unwrap_or_else(|| panic!("{shown} has a block with no `{key}`"))
-        };
-        let (file, begin, end, expected) =
-            (field("file"), field("begin"), field("end"), field("sha256"));
-        let text = std::fs::read_to_string(root.join(file))
-            .unwrap_or_else(|error| panic!("{file}: {error}"));
-        let after_begin = text.find(begin).unwrap_or_else(|| {
-            panic!("{file} carries no `{begin}`, and {shown} names it as a generated block")
-        }) + begin.len();
-        let rest = &text[after_begin..];
-        let length = rest
-            .find(end)
-            .unwrap_or_else(|| panic!("{file} opens `{begin}` and never closes it"));
-        let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
-        if digest != expected {
-            offenders.push(format!("{file} between `{begin}` and `{end}`"));
-        }
-    }
-
+    let offenders = generated_block_offenders(&page, &for_this_page);
     assert!(
         offenders.is_empty(),
-        "these generated blocks are not the bytes the generator wrote: {offenders:?}. \
-         Edit the prose around a block freely; a number inside one is regenerated with \
-         `tools/memory-bench/compare.py`, which writes the page and its digest in \
-         `docs/comparison.generated.json` together."
+        "these generated blocks are not the bytes the generator wrote: {offenders:?}. 
+         Edit the prose around a block freely; a number inside one is regenerated with 
+         `tools/memory-bench/compare.py`, which writes the page and then the digest in 
+         `docs/comparison.generated.json`. An interrupted run leaves the two disagreeing, 
+         and running it again is the fix."
+    );
+}
+
+/// The guard's own failure path, on a page it builds itself.
+///
+/// The real page is regenerated by a run no CI machine can repeat, so a guard
+/// whose comparison was never watched failing could be comparing the wrong
+/// slice of the file and reporting a pass for ever.
+#[test]
+fn the_generated_block_guard_names_a_tampered_block_an_unclosed_one_and_an_unwatched_one() {
+    use sha2::{Digest, Sha256};
+    use tempfile::TempDir;
+
+    let temp = TempDir::new().unwrap();
+    let page = temp.path().join("page.md");
+    let begin = "<!-- BEGIN GENERATED: compare.py -->";
+    let end = "<!-- END GENERATED: compare.py -->";
+    let body = "\n| a | 1 |\n";
+    let digest = hex::encode(Sha256::digest(body.as_bytes()));
+    let entry = serde_json::json!([{
+        "file": "page.md",
+        "begin": begin,
+        "end": end,
+        "sha256": digest,
+    }]);
+    let blocks = entry.as_array().unwrap();
+    let clean = format!("prose\n{begin}{body}{end}\nmore prose\n");
+
+    std::fs::write(&page, &clean).unwrap();
+    assert!(
+        generated_block_offenders(&page, blocks).is_empty(),
+        "a faithful page must pass"
+    );
+
+    let tampered = clean.replace("| a | 1 |", "| a | 2 |");
+    std::fs::write(&page, &tampered).unwrap();
+    assert_eq!(
+        generated_block_offenders(&page, blocks),
+        vec![format!("page.md between `{begin}` and `{end}`")],
+        "one digit typed into the block has to name the block"
+    );
+
+    let unclosed = format!("prose\n{begin}{body}");
+    std::fs::write(&page, &unclosed).unwrap();
+    assert_eq!(
+        generated_block_offenders(&page, blocks),
+        vec![format!("page.md opens `{begin}` and never closes it")],
+        "an end marker taken away has to be its own sentence"
+    );
+
+    let extra = format!("{clean}<!-- BEGIN GENERATED: nothing.py -->\nbody\n");
+    std::fs::write(&page, &extra).unwrap();
+    assert_eq!(
+        generated_block_offenders(&page, blocks),
+        vec![format!(
+            "{} carries `<!-- BEGIN GENERATED: nothing.py -->` and nothing records its bytes",
+            page.display()
+        )],
+        "a block no entry names has to be reported, or deleting the entry is enough to stop watching it"
     );
 }
 

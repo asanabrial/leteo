@@ -1307,6 +1307,7 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::EmptySearch => "invalid_search",
         StoreError::QueryTooLong { .. } => error_code::QUERY_TOO_LONG,
         StoreError::RelativeDatabasePath(_) => "invalid_database_path",
+        StoreError::NoStore { .. } => "store_not_found",
         StoreError::PromptNotFound(_) => "prompt_not_found",
         StoreError::SchemaTooNew { .. } => "schema_too_new",
         StoreError::SchemaFromPreRelease { .. } => "schema_from_pre_release",

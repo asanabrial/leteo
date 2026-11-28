@@ -396,6 +396,18 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
+        // The store is what `doctor` reports on, so it opens its own: the
+        // shared open below creates a missing one and fails on a malformed one,
+        // and both of those are reports to write rather than reasons to exit
+        // (#513).
+        Command::Doctor {
+            check,
+            project,
+            repair,
+            citations,
+        } => {
+            return run_doctor(&cli, check.clone(), project.clone(), *repair, *citations);
+        }
         _ => {}
     }
     // Inside Pi the hook has nothing to do, and must not open the store to find
@@ -463,7 +475,11 @@ pub async fn run(cli: Cli) -> Result<()> {
     // Taken before the open, not after it: `open` is the phase this measures,
     // and a timer started below would always read zero.
     let opening = std::time::Instant::now();
-    let store = Store::open(config.clone());
+    let store = if reads_only(&cli.command) {
+        Store::open_existing(config.clone())
+    } else {
+        Store::open(config.clone())
+    };
     if let (Command::Hook { event, verbose }, Err(error)) = (&cli.command, &store) {
         eprintln!("leteo hook: the store could not be opened: {error:#}");
         // A busy store is the one open failure that is not a reason to give up
@@ -847,268 +863,14 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             print_json(&serde_json::json!({ "context": context }))?;
         }
-        Command::Doctor {
-            check,
-            project,
-            repair,
-            citations,
-        } => {
-            // Before the report, so what comes back describes the store as it
-            // is now rather than as it was when somebody asked for help.
-            //
-            // The triggers go back first and the rebuild follows, in that
-            // order: the rebuild is what recovers the edits that happened
-            // while a trigger was missing, and doing it first would leave the
-            // index correct for a moment and stale again by the next write.
-            //
-            // A `--check` beside `--repair` selects the check's own repairs and
-            // none other, so asking about the spool does not rebuild three
-            // indexes to answer.
-            let repairs = if repair {
-                match check.as_deref().map(str::trim) {
-                    Some(code) => Repairs::for_check(code).unwrap_or_default(),
-                    None => Repairs::ALL,
-                }
-            } else {
-                Repairs::default()
-            };
-            // A repair that cannot run is not a reason to take the report with
-            // it. One odd row — a title that is not text, which the language
-            // functions cannot read — made `?` exit before anything else ran,
-            // and the report that says which check could not run never
-            // printed. The failure is named in `repair_failed` instead, and the
-            // command still exits non-zero: a repair that did not run is not a
-            // success.
-            let mut repair_failed: Vec<String> = Vec::new();
-            let restored = repairs
-                .triggers
-                .then(|| store.restore_full_text_triggers())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("restoring the full-text triggers: {error}"));
-                    None
-                });
-            // Before the rebuild, so the index it builds is of the stems the
-            // rows should have and not of the ones they were recorded with.
-            let restemmed = repairs
-                .language
-                .then(|| store.restem_to_detected_language())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("re-stemming in the memory language: {error}"));
-                    None
-                });
-            let rebuilt = repairs
-                .indexes
-                .then(|| store.rebuild_full_text_indexes())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("rebuilding the full-text indexes: {error}"));
-                    None
-                });
-            let rehashed = repairs
-                .hashes
-                .then(|| store.recompute_stale_hashes())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("recomputing stale hashes: {error}"));
-                    None
-                });
-            let folded = repairs
-                .types
-                .then(|| store.fold_observation_types())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("folding observation types: {error}"));
-                    None
-                });
-            let swept_versions = repairs
-                .orphans
-                .then(|| store.remove_orphan_versions())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("removing orphan versions: {error}"));
-                    None
-                });
-            // The prompts older builds stored from messages the harness wrote.
-            // Through the same delete path as a prompt somebody removes, so the
-            // tombstones and journal entries a peer applies are written; the
-            // report below then describes the store without them.
-            let removed_harness = repairs
-                .harness_prompts
-                .then(|| store.remove_harness_prompts())
-                .transpose()
-                .unwrap_or_else(|error| {
-                    repair_failed.push(format!("removing stored harness prompts: {error}"));
-                    None
-                });
-            // The vectors the stage is missing. `doctor --repair` is the one
-            // command that says "do it now": the background backfill drains a
-            // store on its own schedule, and a one-shot import or a store nobody
-            // has searched since the vectors stopped being built during a search
-            // has nobody else to ask. It loads the model, and steps through the
-            // store a bounded chunk at a time rather than all at once.
-            //
-            // The whole pass is kept and reported, not just its count: without
-            // the model every memory is left without a vector, and a report
-            // that says `0` and nothing else reads like a store that needed
-            // none.
-            let vectors = repairs.vectors.then(|| store.embed_pending());
-            // And the captures a busy hook left beside the database. Before the
-            // report, so the `hook_spool` check describes the spool as it is
-            // after the repair rather than as it was when somebody asked.
-            let spool_deadline = store.wait_deadline();
-            let spool = repairs
-                .spool
-                .then(|| crate::hooks::spool::drain(&mut store, spool_deadline));
-            // Naming the check is asking for it, so the flag and `--check` are
-            // the same opt-in. It is the only check that needs to know where
-            // the command was run, and the store has no working directory.
-            let asked_for_citations = citations
-                || check.as_deref().map(str::trim)
-                    == Some(crate::memory::model::DoctorCheck::STALE_CITATIONS);
-            let scope = if asked_for_citations {
-                Some(crate::citations::Scope {
-                    directory: std::env::current_dir()
-                        .context("read the working directory the citations are checked from")?,
-                    project: project.clone(),
-                })
-            } else {
-                None
-            };
-            let (report, stats) =
-                store.doctor_scoped_citing(check.as_deref(), project.as_deref(), scope.as_ref())?;
-            // The report stays at the top level so existing readers keep
-            // working; the scoping fields are additions beside it.
-            let mut output = serde_json::to_value(&report)?;
-            if let Some(object) = output.as_object_mut() {
-                if let Some(restored) = restored {
-                    object.insert(
-                        "restored_triggers".to_owned(),
-                        serde_json::to_value(&restored)?,
-                    );
-                }
-                if let Some(rebuilt) = rebuilt {
-                    object.insert("rebuilt".to_owned(), serde_json::to_value(&rebuilt)?);
-                }
-                if let Some(restemmed) = restemmed {
-                    object.insert("restemmed".to_owned(), serde_json::to_value(restemmed)?);
-                }
-                if !repair_failed.is_empty() {
-                    object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
-                    object.insert(
-                        "repair_failed".to_owned(),
-                        serde_json::to_value(&repair_failed)?,
-                    );
-                }
-                if let Some(rehashed) = rehashed {
-                    object.insert("rehashed".to_owned(), serde_json::to_value(rehashed)?);
-                }
-                if let Some(vectors) = vectors {
-                    object.insert("vectors".to_owned(), serde_json::to_value(&vectors)?);
-                }
-                if let Some(spool) = spool {
-                    object.insert("spool".to_owned(), serde_json::to_value(&spool)?);
-                }
-                if let Some(folded) = folded {
-                    object.insert("folded_types".to_owned(), serde_json::to_value(folded)?);
-                }
-                if let Some(swept) = swept_versions {
-                    object.insert(
-                        "removed_orphan_versions".to_owned(),
-                        serde_json::to_value(swept)?,
-                    );
-                }
-                if let Some(removed) = removed_harness {
-                    object.insert(
-                        "removed_harness_prompts".to_owned(),
-                        serde_json::to_value(removed)?,
-                    );
-                }
-                if let Some(check) = check {
-                    object.insert("check".to_owned(), serde_json::Value::String(check));
-                }
-                if let Some(stats) = stats {
-                    object.insert(
-                        "project".to_owned(),
-                        serde_json::Value::String(stats.name.clone()),
-                    );
-                    object.insert("project_stats".to_owned(), serde_json::to_value(&stats)?);
-                }
-                // Whether the hooks are installed, and whether they will fire.
-                //
-                // The README has always sent people here when a hook goes
-                // quiet, and until now doctor could only answer for SQLite —
-                // it would report a perfectly healthy store to somebody whose
-                // hooks had never run once. `healthy` follows, because a store
-                // nothing is writing to is not a healthy installation however
-                // clean its indexes are.
-                //
-                // Only at the CLI. `mem_doctor` asks the same store the same
-                // questions, but an agent inspecting the hooks that invoke it
-                // cannot act on the answer, and the person who can is the one
-                // standing at a terminal.
-                let hooks = crate::setup::hook_health(&crate::setup::SetupOptions::default());
-                let issues: Vec<&str> = hooks
-                    .iter()
-                    .filter_map(|agent| agent.issue.as_deref())
-                    .collect();
-                if !issues.is_empty() {
-                    object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
-                    if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
-                        existing.extend(
-                            issues
-                                .iter()
-                                .map(|issue| serde_json::Value::String((*issue).to_owned())),
-                        );
-                    }
-                }
-                object.insert("agent_hooks".to_owned(), serde_json::to_value(&hooks)?);
-                if let Some(issue) =
-                    crate::setup::pi_package_issue(&crate::setup::SetupOptions::default())
-                {
-                    object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
-                    if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
-                        existing.push(serde_json::Value::String(issue));
-                    }
-                }
-                // And whether the command each config names is still there. A
-                // package upgrade removes the versioned directory the path was
-                // written into, after which every hook and the MCP server fail
-                // silently — the same reason the hooks are checked above, one
-                // step further along.
-                let missing =
-                    crate::setup::missing_binaries(&crate::setup::SetupOptions::default());
-                if !missing.is_empty() {
-                    object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
-                    if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
-                        existing.extend(missing.iter().map(|item| {
-                            serde_json::Value::String(format!(
-                                "{} is configured to run {}, which is not there; {} names \
-                                 it. Run `leteo setup {}` from a current install to write \
-                                 the right path.",
-                                item.display_name,
-                                item.command.display(),
-                                item.config.display(),
-                                item.agent
-                            ))
-                        }));
-                    }
-                }
-                object.insert(
-                    "missing_binaries".to_owned(),
-                    serde_json::to_value(&missing)?,
-                );
-            }
-            print_json(&output)?;
-            // The exit code is the half of this a script reads. A warning is
-            // not a failure — the store works — so only an error, or a hook or
-            // binary the report could not leave out, exits non-zero.
-            if output.get("healthy").and_then(serde_json::Value::as_bool) == Some(false) {
-                use std::io::Write;
-                let _ = std::io::stdout().flush();
-                std::process::exit(1);
-            }
+        // Answered before the store is opened: this is the one command whose
+        // subject is a store that will not open, and opened the way every other
+        // command opens, a malformed file failed before the report was built
+        // and the command answered with an empty stdout (#513).
+        Command::Doctor { .. } => {
+            unreachable!(
+                "doctor opens the store itself, so a store that will not open still has a report"
+            )
         }
         Command::Conflicts { command } => run_conflicts(&mut store, command).await?,
         Command::Export { project, output } => {
@@ -1411,6 +1173,432 @@ pub async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
+/// Whether a command only reads the store, and must not bring one into being.
+///
+/// `Store::open` creates the directory and the database, which is right for a
+/// save and for a hook and wrong for a search: `leteo search x --data-dir
+/// <mistyped>` answered `[]` against a store it had just made, and the mistyped
+/// directory was on disk afterwards (#513). A read opens what is there and
+/// refuses when nothing is.
+///
+/// Listed by what a command does to the store, not by its name. `projects
+/// consolidate`, `conflicts scan` and `doctor --repair` write and are not here;
+/// `obsidian-export` writes files but never a row, so it is. A read may still
+/// write to a store that exists — settling a detected project name is a write,
+/// and `resolve_project` does it — because what is refused is creation, not
+/// maintenance.
+fn reads_only(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Search { .. }
+            | Command::Recent { .. }
+            | Command::Timeline { .. }
+            | Command::Context { .. }
+            | Command::Export { .. }
+            | Command::ObsidianExport { .. }
+            | Command::Stats
+            | Command::Projects {
+                command: ProjectsCommand::List,
+            }
+            | Command::Conflicts {
+                command: ConflictsCommand::List { .. }
+                    | ConflictsCommand::Show { .. }
+                    | ConflictsCommand::Stats { .. },
+            }
+    )
+}
+
+/// `doctor`: opens its own store and prints a report whatever it finds.
+///
+/// The one command whose subject is a store that will not open, and therefore
+/// the one that cannot use the open every other command shares. Before this it
+/// did: a malformed page made the schema pass fail, so the command exited with
+/// an empty stdout and a line of SQLite's text, and a missing or emptied file
+/// was created and reported healthy (#513).
+///
+/// `--repair` is a write and opens a store that has to be there, migrating it
+/// as any other write would. Without it the connection writes nothing — no
+/// pragmas, no migration, no schema — which is what lets a report exist for a
+/// file whose schema cannot be prepared.
+fn run_doctor(
+    cli: &Cli,
+    check: Option<String>,
+    project: Option<String>,
+    repair: bool,
+    citations: bool,
+) -> Result<()> {
+    let config = store_config(cli)?;
+    // `--repair` keeps the open every write uses, including its power to make
+    // the store: a hook that gave up busy leaves an empty file beside a spool
+    // of captures, and replaying them needs a store to replay into.
+    //
+    // Without it, the ordinary existing open comes first: a store this build
+    // can read and bring forward is diagnosed in the shape every other command
+    // sees, not in the shape the previous release's schema left behind. Only a
+    // store that open refuses — malformed, read-only, emptied of its schema —
+    // is diagnosed over the connection that writes nothing, and that is what
+    // lets a report exist for it at all (#513).
+    //
+    // A store this build refuses for what it is rather than for what is wrong
+    // with it does not go down that road. The write-free connection skips the
+    // schema pass, so it opens a file stamped by a newer Leteo, every check
+    // passes on the tables that are there, and the report answered
+    // `healthy: true` with exit 0 for a store every other command refuses —
+    // the false report this panel exists to prevent, introduced by the
+    // fallback itself. It is answered with the refusal instead.
+    let opened = if repair {
+        Store::open(config.clone())
+    } else {
+        Store::open_existing(config.clone()).or_else(|error| {
+            if refused_by_version(&error) {
+                return Err(error);
+            }
+            Store::open_diagnostic(config.clone())
+        })
+    };
+    // A repair that could not open the store is still a store to report on.
+    // `--repair` fails where `doctor` must not: its open runs the schema pass,
+    // which is exactly what a malformed file breaks. So the failure is named,
+    // and the diagnosis is made over the connection that writes nothing —
+    // which is the report the panel exists for (#513).
+    let mut repair_failed: Vec<String> = Vec::new();
+    let mut output = match opened {
+        Ok(store) => doctor_report(
+            store,
+            check.as_deref(),
+            project.as_deref(),
+            repair,
+            citations,
+        )?,
+        // A file that is whole but not this build's: the version refusal,
+        // named as it is, through the report that already answers "could not
+        // be opened". Without `--repair`; a repair that cannot open still
+        // says so below, where the failed repair is reported.
+        Err(error) if !repair && refused_by_version(&error) => serde_json::to_value(
+            crate::store::report_without_store(&config, check.as_deref(), &error),
+        )?,
+        Err(error) => match Store::open_diagnostic(config.clone()) {
+            Ok(store) => {
+                repair_failed.push(format!("the repair could not run: {error}"));
+                doctor_report(
+                    store,
+                    check.as_deref(),
+                    project.as_deref(),
+                    false,
+                    citations,
+                )?
+            }
+            // No store is an answer rather than a failed command: the report
+            // names the path and says that nothing was created.
+            Err(error) => serde_json::to_value(crate::store::report_without_store(
+                &config,
+                check.as_deref(),
+                &error,
+            ))?,
+        },
+    };
+    if !repair_failed.is_empty()
+        && let Some(object) = output.as_object_mut()
+    {
+        object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
+        object.insert(
+            "repair_failed".to_owned(),
+            serde_json::to_value(&repair_failed)?,
+        );
+    }
+    if let Some(object) = output.as_object_mut() {
+        // Whether the hooks are installed, and whether they will fire.
+        //
+        // The README has always sent people here when a hook goes
+        // quiet, and until now doctor could only answer for SQLite —
+        // it would report a perfectly healthy store to somebody whose
+        // hooks had never run once. `healthy` follows, because a store
+        // nothing is writing to is not a healthy installation however
+        // clean its indexes are.
+        //
+        // Only at the CLI. `mem_doctor` asks the same store the same
+        // questions, but an agent inspecting the hooks that invoke it
+        // cannot act on the answer, and the person who can is the one
+        // standing at a terminal.
+        let hooks = crate::setup::hook_health(&crate::setup::SetupOptions::default());
+        let issues: Vec<&str> = hooks
+            .iter()
+            .filter_map(|agent| agent.issue.as_deref())
+            .collect();
+        if !issues.is_empty() {
+            object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
+            if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
+                existing.extend(
+                    issues
+                        .iter()
+                        .map(|issue| serde_json::Value::String((*issue).to_owned())),
+                );
+            }
+        }
+        object.insert("agent_hooks".to_owned(), serde_json::to_value(&hooks)?);
+        if let Some(issue) = crate::setup::pi_package_issue(&crate::setup::SetupOptions::default())
+        {
+            object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
+            if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
+                existing.push(serde_json::Value::String(issue));
+            }
+        }
+        // And whether the command each config names is still there. A
+        // package upgrade removes the versioned directory the path was
+        // written into, after which every hook and the MCP server fail
+        // silently — the same reason the hooks are checked above, one
+        // step further along.
+        let missing = crate::setup::missing_binaries(&crate::setup::SetupOptions::default());
+        if !missing.is_empty() {
+            object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
+            if let Some(serde_json::Value::Array(existing)) = object.get_mut("issues") {
+                existing.extend(missing.iter().map(|item| {
+                    serde_json::Value::String(format!(
+                        "{} is configured to run {}, which is not there; {} names \
+                             it. Run `leteo setup {}` from a current install to write \
+                             the right path.",
+                        item.display_name,
+                        item.command.display(),
+                        item.config.display(),
+                        item.agent
+                    ))
+                }));
+            }
+        }
+        object.insert(
+            "missing_binaries".to_owned(),
+            serde_json::to_value(&missing)?,
+        );
+    }
+    print_json(&output)?;
+    // The exit code is the half of this a script reads. A warning is
+    // not a failure — the store works — so only an error, or a hook or
+    // binary the report could not leave out, exits non-zero.
+    if output.get("healthy").and_then(serde_json::Value::as_bool) == Some(false) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Whether the open refused a store for what it is rather than for what is
+/// wrong with it.
+///
+/// A file stamped by a newer Leteo, one carrying the pre-release numbering and
+/// one belonging to Engram are all whole. The diagnostic connection can read
+/// every one of them and every check holds, so a report made over it would call
+/// them healthy and say nothing about the refusal — while `search`, `save` and
+/// the rest refuse the same file. They are answered with the refusal instead,
+/// which names the version and the command that takes the file over.
+fn refused_by_version(error: &crate::store::StoreError) -> bool {
+    matches!(
+        error,
+        crate::store::StoreError::SchemaTooNew { .. }
+            | crate::store::StoreError::SchemaFromPreRelease { .. }
+            | crate::store::StoreError::EngramDatabase
+    )
+}
+
+/// The store half of `doctor`: the repairs, the checks and the scoping.
+///
+/// Split from [`run_doctor`] so the report that needs no store and the report
+/// that needs one meet in the same place: what follows is the only code that
+/// answers questions about a store that opened.
+fn doctor_report(
+    mut store: Store,
+    check: Option<&str>,
+    project: Option<&str>,
+    repair: bool,
+    citations: bool,
+) -> Result<serde_json::Value> {
+    // Before the report, so what comes back describes the store as it
+    // is now rather than as it was when somebody asked for help.
+    //
+    // The triggers go back first and the rebuild follows, in that
+    // order: the rebuild is what recovers the edits that happened
+    // while a trigger was missing, and doing it first would leave the
+    // index correct for a moment and stale again by the next write.
+    //
+    // A `--check` beside `--repair` selects the check's own repairs and
+    // none other, so asking about the spool does not rebuild three
+    // indexes to answer.
+    let repairs = if repair {
+        match check.map(str::trim) {
+            Some(code) => Repairs::for_check(code).unwrap_or_default(),
+            None => Repairs::ALL,
+        }
+    } else {
+        Repairs::default()
+    };
+    // A repair that cannot run is not a reason to take the report with
+    // it. One odd row — a title that is not text, which the language
+    // functions cannot read — made `?` exit before anything else ran,
+    // and the report that says which check could not run never
+    // printed. The failure is named in `repair_failed` instead, and the
+    // command still exits non-zero: a repair that did not run is not a
+    // success.
+    let mut repair_failed: Vec<String> = Vec::new();
+    let restored = repairs
+        .triggers
+        .then(|| store.restore_full_text_triggers())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("restoring the full-text triggers: {error}"));
+            None
+        });
+    // Before the rebuild, so the index it builds is of the stems the
+    // rows should have and not of the ones they were recorded with.
+    let restemmed = repairs
+        .language
+        .then(|| store.restem_to_detected_language())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("re-stemming in the memory language: {error}"));
+            None
+        });
+    let rebuilt = repairs
+        .indexes
+        .then(|| store.rebuild_full_text_indexes())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("rebuilding the full-text indexes: {error}"));
+            None
+        });
+    let rehashed = repairs
+        .hashes
+        .then(|| store.recompute_stale_hashes())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("recomputing stale hashes: {error}"));
+            None
+        });
+    let folded = repairs
+        .types
+        .then(|| store.fold_observation_types())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("folding observation types: {error}"));
+            None
+        });
+    let swept_versions = repairs
+        .orphans
+        .then(|| store.remove_orphan_versions())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("removing orphan versions: {error}"));
+            None
+        });
+    // The prompts older builds stored from messages the harness wrote.
+    // Through the same delete path as a prompt somebody removes, so the
+    // tombstones and journal entries a peer applies are written; the
+    // report below then describes the store without them.
+    let removed_harness = repairs
+        .harness_prompts
+        .then(|| store.remove_harness_prompts())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("removing stored harness prompts: {error}"));
+            None
+        });
+    // The vectors the stage is missing. `doctor --repair` is the one
+    // command that says "do it now": the background backfill drains a
+    // store on its own schedule, and a one-shot import or a store nobody
+    // has searched since the vectors stopped being built during a search
+    // has nobody else to ask. It loads the model, and steps through the
+    // store a bounded chunk at a time rather than all at once.
+    //
+    // The whole pass is kept and reported, not just its count: without
+    // the model every memory is left without a vector, and a report
+    // that says `0` and nothing else reads like a store that needed
+    // none.
+    let vectors = repairs.vectors.then(|| store.embed_pending());
+    // And the captures a busy hook left beside the database. Before the
+    // report, so the `hook_spool` check describes the spool as it is
+    // after the repair rather than as it was when somebody asked.
+    let spool_deadline = store.wait_deadline();
+    let spool = repairs
+        .spool
+        .then(|| crate::hooks::spool::drain(&mut store, spool_deadline));
+    // Naming the check is asking for it, so the flag and `--check` are
+    // the same opt-in. It is the only check that needs to know where
+    // the command was run, and the store has no working directory.
+    let asked_for_citations = citations
+        || check.map(str::trim) == Some(crate::memory::model::DoctorCheck::STALE_CITATIONS);
+    let scope = if asked_for_citations {
+        Some(crate::citations::Scope {
+            directory: std::env::current_dir()
+                .context("read the working directory the citations are checked from")?,
+            project: project.map(str::to_owned),
+        })
+    } else {
+        None
+    };
+    let (report, stats) = store.doctor_scoped_citing(check, project, scope.as_ref())?;
+    // The report stays at the top level so existing readers keep
+    // working; the scoping fields are additions beside it.
+    let mut output = serde_json::to_value(&report)?;
+    if let Some(object) = output.as_object_mut() {
+        if let Some(restored) = restored {
+            object.insert(
+                "restored_triggers".to_owned(),
+                serde_json::to_value(&restored)?,
+            );
+        }
+        if let Some(rebuilt) = rebuilt {
+            object.insert("rebuilt".to_owned(), serde_json::to_value(&rebuilt)?);
+        }
+        if let Some(restemmed) = restemmed {
+            object.insert("restemmed".to_owned(), serde_json::to_value(restemmed)?);
+        }
+        if !repair_failed.is_empty() {
+            object.insert("healthy".to_owned(), serde_json::Value::Bool(false));
+            object.insert(
+                "repair_failed".to_owned(),
+                serde_json::to_value(&repair_failed)?,
+            );
+        }
+        if let Some(rehashed) = rehashed {
+            object.insert("rehashed".to_owned(), serde_json::to_value(rehashed)?);
+        }
+        if let Some(vectors) = vectors {
+            object.insert("vectors".to_owned(), serde_json::to_value(&vectors)?);
+        }
+        if let Some(spool) = spool {
+            object.insert("spool".to_owned(), serde_json::to_value(&spool)?);
+        }
+        if let Some(folded) = folded {
+            object.insert("folded_types".to_owned(), serde_json::to_value(folded)?);
+        }
+        if let Some(swept) = swept_versions {
+            object.insert(
+                "removed_orphan_versions".to_owned(),
+                serde_json::to_value(swept)?,
+            );
+        }
+        if let Some(removed) = removed_harness {
+            object.insert(
+                "removed_harness_prompts".to_owned(),
+                serde_json::to_value(removed)?,
+            );
+        }
+        if let Some(check) = check {
+            object.insert(
+                "check".to_owned(),
+                serde_json::Value::String(check.to_owned()),
+            );
+        }
+        if let Some(stats) = stats {
+            object.insert(
+                "project".to_owned(),
+                serde_json::Value::String(stats.name.clone()),
+            );
+            object.insert("project_stats".to_owned(), serde_json::to_value(&stats)?);
+        }
+    }
+    Ok(output)
+}
+
 /// Which of `doctor --repair`'s repairs a check stands for.
 ///
 /// `--check` is the question "is this one thing all right?", and `--repair`
@@ -1501,8 +1689,10 @@ impl Repairs {
             }),
             // Read and reported, never mended here: an integrity failure, a
             // journal mode and a busy timeout are settings and findings a
-            // repair would have to guess at, and a superseded pair is a
-            // judgement somebody makes.
+            // repair would have to guess at, a superseded pair is a judgement
+            // somebody makes, and a file that is unreadable or read-only is an
+            // operating-system matter that no amount of rewriting the indexes
+            // changes.
             "sqlite_integrity"
             | "foreign_keys"
             | "journal_mode"
@@ -1510,6 +1700,8 @@ impl Repairs {
             | "settings_readable"
             | "topic_key_uniqueness"
             | "supersession_cycles"
+            | "store_readable"
+            | "store_writable"
             | crate::memory::model::DoctorCheck::STALE_CITATIONS => Some(Self::default()),
             _ => None,
         }

@@ -126,8 +126,20 @@ fn uninstall_everything_for(
              any migration copy beside them are still there",
             data_dir.display()
         ));
-    } else if !options.dry_run && data_dir.exists() {
-        remove_data_directory(&mut removed, data_dir);
+    } else if !options.dry_run {
+        if data_dir.exists() {
+            remove_data_directory(&mut removed, data_dir);
+        } else {
+            // Nothing was there, so nothing was left half-done. `data_removed`
+            // used to stay at its initial `false` here, and `complete()` read
+            // that as a partial removal: `uninstall --yes` on a machine nobody
+            // had saved a memory on exited non-zero and said Leteo was not
+            // removed completely. `leteo doctor` created the directory as a
+            // side effect of opening the store, so no run reached the state;
+            // the diagnostic no longer writes, and the install check reaches it
+            // every time (#513).
+            removed.data_removed = true;
+        }
     }
 
     remove_binary(&mut removed, options.dry_run);
@@ -164,11 +176,27 @@ pub const DATA_DIR_PREFIXES: &[&str] = &["backup-"];
 pub const DATA_DIR_SUBDIRECTORIES: &[&str] = &["hooks"];
 
 fn remove_data_directory(removed: &mut Removal, data_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(data_dir) else {
-        removed
-            .remaining
-            .push(format!("{}: could not be read", data_dir.display()));
-        return;
+    let entries = match std::fs::read_dir(data_dir) {
+        Ok(entries) => entries,
+        // A machine nobody has saved a memory on has no data directory, and an
+        // uninstall there removed everything there was. The sentence for it was
+        // fixed once — "could not be read" became this silence — but the early
+        // return left `data_removed` at its initial `false`, so `complete()`
+        // said the removal was partial and the command exited non-zero, on the
+        // one installation a fresh install check has. `leteo doctor` used to
+        // create the directory as a side effect of opening the store, which is
+        // why nothing reached it; the diagnostic no longer writes, and the
+        // check reaches it every run (#513).
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            removed.data_removed = true;
+            return;
+        }
+        Err(error) => {
+            removed
+                .remaining
+                .push(format!("{}: {error}", data_dir.display()));
+            return;
+        }
     };
     let mut foreign = Vec::new();
     let failures_before = removed.remaining.len();

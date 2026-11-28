@@ -43,7 +43,11 @@ All notable changes to Leteo are documented in this file.
   model check the install scripts ask of it — instead of being created and
   called healthy; a file emptied of its schema is reported as damage, and
   `--repair` on a store it cannot open still returns the diagnosis and says the
-  repair did not run. Reads (`search`, `recent`, `timeline`, `context`,
+  repair did not run. A store this build refuses for its *version* — stamped by
+  a newer Leteo, carrying the pre-release numbering, or an Engram database — is
+  not damage and keeps its refusal instead: the write-free connection would
+  read it, pass every check and call it healthy while `search` and `save`
+  refuse it. Reads (`search`, `recent`, `timeline`, `context`,
   `export`, `obsidian-export`, `stats`, `projects list` and the conflict
   listings) open what is there and refuse when nothing is, so a mistyped
   `--data-dir` says so instead of answering `[]` against a store it just made

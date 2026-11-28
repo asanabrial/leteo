@@ -1238,10 +1238,23 @@ fn run_doctor(
     // store that open refuses — malformed, read-only, emptied of its schema —
     // is diagnosed over the connection that writes nothing, and that is what
     // lets a report exist for it at all (#513).
+    //
+    // A store this build refuses for what it is rather than for what is wrong
+    // with it does not go down that road. The write-free connection skips the
+    // schema pass, so it opens a file stamped by a newer Leteo, every check
+    // passes on the tables that are there, and the report answered
+    // `healthy: true` with exit 0 for a store every other command refuses —
+    // the false report this panel exists to prevent, introduced by the
+    // fallback itself. It is answered with the refusal instead.
     let opened = if repair {
         Store::open(config.clone())
     } else {
-        Store::open_existing(config.clone()).or_else(|_| Store::open_diagnostic(config.clone()))
+        Store::open_existing(config.clone()).or_else(|error| {
+            if refused_by_version(&error) {
+                return Err(error);
+            }
+            Store::open_diagnostic(config.clone())
+        })
     };
     // A repair that could not open the store is still a store to report on.
     // `--repair` fails where `doctor` must not: its open runs the schema pass,
@@ -1256,6 +1269,13 @@ fn run_doctor(
             project.as_deref(),
             repair,
             citations,
+        )?,
+        // A file that is whole but not this build's: the version refusal,
+        // named as it is, through the report that already answers "could not
+        // be opened". Without `--repair`; a repair that cannot open still
+        // says so below, where the failed repair is reported.
+        Err(error) if !repair && refused_by_version(&error) => serde_json::to_value(
+            crate::store::report_without_store(&config, check.as_deref(), &error),
         )?,
         Err(error) => match Store::open_diagnostic(config.clone()) {
             Ok(store) => {
@@ -1360,6 +1380,24 @@ fn run_doctor(
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Whether the open refused a store for what it is rather than for what is
+/// wrong with it.
+///
+/// A file stamped by a newer Leteo, one carrying the pre-release numbering and
+/// one belonging to Engram are all whole. The diagnostic connection can read
+/// every one of them and every check holds, so a report made over it would call
+/// them healthy and say nothing about the refusal — while `search`, `save` and
+/// the rest refuse the same file. They are answered with the refusal instead,
+/// which names the version and the command that takes the file over.
+fn refused_by_version(error: &crate::store::StoreError) -> bool {
+    matches!(
+        error,
+        crate::store::StoreError::SchemaTooNew { .. }
+            | crate::store::StoreError::SchemaFromPreRelease { .. }
+            | crate::store::StoreError::EngramDatabase
+    )
 }
 
 /// The store half of `doctor`: the repairs, the checks and the scoping.

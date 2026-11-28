@@ -2898,6 +2898,49 @@ fn doctor_exits_non_zero_only_when_it_found_an_error() {
     assert_eq!(broken["healthy"], json!(false), "{broken}");
 }
 
+/// A store this build refuses for its version is not a healthy store.
+///
+/// `doctor` falls back to the connection that writes nothing for a store the
+/// ordinary open refuses, which is what lets it report on a damaged file. A
+/// stamp above this build's is not damage: the schema is whole and simply not
+/// ours, so every check passed over the fallback and the report answered
+/// `"healthy": true` with exit 0 for a file `search`, `save` and `export` all
+/// refuse — the false report the panel exists to prevent.
+#[test]
+fn doctor_does_not_call_a_store_from_a_newer_version_healthy() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("newer.db");
+    create_store(&database);
+    // From the report rather than a literal, so the fixture stays one ahead of
+    // whatever this build understands.
+    let supported = run_json(leteo(&database).arg("doctor"))["schema_supported"]
+        .as_i64()
+        .expect("the report names the schema this build supports");
+    let connection = rusqlite::Connection::open(&database).expect("open the store directly");
+    connection
+        .pragma_update(None, "user_version", supported + 1)
+        .expect("stamp the store above this build");
+    drop(connection);
+
+    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(false), "{report}");
+    let readable = report["checks"]
+        .as_array()
+        .and_then(|checks| {
+            checks
+                .iter()
+                .find(|check| check["code"] == json!("store_readable"))
+        })
+        .expect("the report carries store_readable");
+    assert_eq!(readable["ok"], json!(false), "{report}");
+    assert!(
+        readable["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("schema version")),
+        "the refusal is named rather than passed over: {report}"
+    );
+}
+
 /// `leteo --version` names the build, not only the release number.
 ///
 /// The reason the issue exists: a binary built from `main` between releases

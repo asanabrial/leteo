@@ -1082,42 +1082,46 @@ fn the_checks_that_are_only_ever_seen_passing_can_still_go_red() {
     }
 }
 
-/// Two memories under one key is a state the store can reach, and now says so.
+/// A merge refuses a shared key, and `doctor` still catches a store that has
+/// one.
 ///
-/// The invariant is one live memory per key, per
-/// project, per scope, because the revision lookup finds it by exactly that
-/// triple — and names the one operation that can break it. Merging two projects
-/// can, since each may have had its own memory under one key, and the merge
-/// reports how many it left sharing a name rather than choosing which to keep.
+/// The invariant is one live memory per key, per project, per scope, because the
+/// revision lookup finds it by exactly that triple. Merging two projects could
+/// break it — each may have had its own memory under one key — and the merge
+/// used to count the collisions, commit, and leave a store `doctor` calls
+/// unhealthy; the count was one number in one reply that nothing mentioned
+/// again. It refuses now and names the key (#515).
 ///
-/// That report is a number in one reply. Afterwards nothing mentioned it again,
-/// and `doctor` called the store healthy. The cost is not theoretical: driven
-/// here, the next save under that key revises whichever row the lookup reaches
-/// first, and the other can never be revised by its own key again.
-///
-/// Reached the way it is reached in life — by merging — rather than by writing
-/// two rows past the door. A guard that fabricates a state the product cannot
-/// produce proves the check works on something nobody will ever have.
+/// The check stays for the stores older builds left behind: their merges did
+/// produce the pair. The fabricated move below stands in for one of those, which
+/// is the only way to reach the state now that a merge will not make it. The
+/// cost is not theoretical: the next save under that key revises whichever row
+/// the lookup reaches first, and the other can never be revised by its own key
+/// again.
 #[test]
-fn two_memories_under_one_key_is_reported_and_the_second_becomes_unreachable() {
+fn a_merge_that_would_share_a_key_is_refused_and_doctor_still_catches_one() {
     let (_temp, mut store) = store();
+    let mut filed = Vec::new();
     for project in ["uno", "dos"] {
         store
             .create_session(&format!("s-{project}"), project, "C:/repo")
             .unwrap();
-        store
-            .add_observation(AddObservation {
-                session_id: format!("s-{project}"),
-                kind: "decision".to_owned(),
-                title: format!("The {project} version"),
-                content: format!("what {project} had to say"),
-                tool_name: None,
-                project: Some(project.to_owned()),
-                scope: "project".to_owned(),
-                topic_key: Some("shared/key".to_owned()),
-                prompt_sync_id: None,
-            })
-            .unwrap();
+        filed.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: format!("s-{project}"),
+                    kind: "decision".to_owned(),
+                    title: format!("The {project} version"),
+                    content: format!("what {project} had to say"),
+                    tool_name: None,
+                    project: Some(project.to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: Some("shared/key".to_owned()),
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation,
+        );
     }
     let clean = store.doctor().unwrap();
     assert!(
@@ -1168,19 +1172,45 @@ fn two_memories_under_one_key_is_reported_and_the_second_becomes_unreachable() {
         "a deleted memory does not share a key with a live one: {with_a_tombstone:?}"
     );
 
-    let merged = store.merge_projects(&["dos".to_owned()], "uno").unwrap();
-    assert_eq!(
-        merged.topic_key_collisions, 1,
-        "the merge says what it left behind"
+    let refused = store
+        .merge_projects(&["dos".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "the merge names the key it would share: {refused}"
+    );
+    let after_refusal = store.doctor().unwrap();
+    assert!(
+        after_refusal
+            .checks
+            .iter()
+            .any(|check| check.code == "topic_key_uniqueness" && check.ok),
+        "the refused merge left the store as it was: {after_refusal:?}"
     );
 
+    // What an older build left: the same merge, committed. One row moved by
+    // hand is the state that build produced.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET project = 'uno' WHERE id = ?1",
+            [filed[1].id],
+        )
+        .unwrap();
     let report = store.doctor().unwrap();
     let check = report
         .checks
         .iter()
         .find(|check| check.code == "topic_key_uniqueness")
         .expect("the doctor reports it");
-    assert!(!check.ok, "and so does the store afterwards: {report:?}");
+    assert!(!check.ok, "and the state is caught: {report:?}");
     assert!(
         check
             .detail

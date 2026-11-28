@@ -721,6 +721,14 @@ fn deleting_a_project_soft_deletes_observations_and_keeps_sessions() {
             .is_empty()
     );
 
+    // Prompts have no tombstone to be restored from, so the soft delete
+    // removed them for good — and says so, because "soft" is the word that
+    // makes somebody expect the opposite (#515).
+    assert!(
+        result.prompts_removed_permanently,
+        "a soft delete that took the prompts says so: {result:?}"
+    );
+
     let hard = store.delete_project("leteo", true).unwrap();
     assert!(hard.hard_delete);
     assert_eq!(hard.sessions_deleted, 1);
@@ -729,6 +737,26 @@ fn deleting_a_project_soft_deletes_observations_and_keeps_sessions() {
         store.delete_project("leteo", false),
         Err(StoreError::ProjectNotFound(_))
     ));
+}
+
+#[test]
+fn a_hard_project_delete_removes_the_prompts_it_names() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_prompt(AddPrompt {
+            session_id: "s1".to_owned(),
+            content: "a prompt in a project that is being erased".to_owned(),
+            project: Some("leteo".to_owned()),
+        })
+        .unwrap();
+
+    let result = store.delete_project("leteo", true).unwrap();
+    assert_eq!(result.prompts_deleted, 1, "{result:?}");
+    assert!(
+        !result.prompts_removed_permanently,
+        "a hard delete removes everything by name, so nothing went behind the caller: {result:?}"
+    );
 }
 
 #[test]
@@ -1759,16 +1787,6 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     let keys = ["familia/uno", "familia/dos", "otra/tres"];
     let mut live: Vec<i64> = Vec::new();
     let mut sync_ids: Vec<String> = Vec::new();
-    // What each merge admitted to leaving behind, by the project it merged
-    // into.
-    //
-    // A count belongs to one canonical project and is recomputed for it on
-    // every merge, so the latest report per project is the current truth and
-    // the total is their sum. Keeping the largest single report was the first
-    // version, and a seed that merged into two different names found it: four
-    // shared keys against a high-water mark of three. The code was right and
-    // the bookkeeping was mine.
-    let mut announced: std::collections::BTreeMap<String, i64> = Default::default();
 
     for step in 0..400_u64 {
         let roll = next() % 100;
@@ -1824,9 +1842,9 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
             90..=93 => {
                 let from = projects[(next() % projects.len() as u64) as usize];
                 let into = projects[(next() % projects.len() as u64) as usize];
-                if let Ok(merged) = store.merge_projects(&[from.to_owned()], into) {
-                    announced.insert(merged.canonical.clone(), merged.topic_key_collisions);
-                }
+                // A merge under a shared key is refused now (#515); the
+                // assertion after the run is what holds that it left nothing.
+                let _ = store.merge_projects(&[from.to_owned()], into);
             }
             // Judging a pair, sometimes one that is about to be deleted.
             _ => {
@@ -1916,25 +1934,15 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     }
     assert!(wrong.is_empty(), "review clocks: {wrong:?}");
 
-    // A topic key holds one live memory per project and scope — unless a merge
-    // put two projects' memories under the same name, which it may, and which
-    // it has to say it did. Saving cannot produce one: the revision path finds
-    // the existing memory by exactly that triple.
-    let doubled: i64 = store
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM (
-                 SELECT topic_key FROM observations
-                  WHERE deleted_at IS NULL AND topic_key IS NOT NULL
-                  GROUP BY topic_key, ifnull(project, ''), scope HAVING COUNT(*) > 1)",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let owned_up: i64 = announced.values().sum();
-    assert!(
-        doubled <= owned_up,
-        "{doubled} topic keys name two live memories and the merges owned up to {owned_up}          ({announced:?})"
+    // A topic key holds one live memory per project and scope. A merge used to
+    // be able to break that, counting the collisions in its reply; it refuses
+    // now, so no order of operations reaches the state (#515). Asked through
+    // the same count `doctor` reads rather than a second query that could drift
+    // from it.
+    let shared = crate::store::diagnostics::shared_topic_keys(store.connection(), None).unwrap();
+    assert_eq!(
+        shared, 0,
+        "a merge left {shared} topic keys naming two live memories"
     );
 
     // A relation whose end was hard-deleted is kept and marked, not removed:
@@ -2025,7 +2033,7 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     );
     assert_eq!(
         red.is_empty(),
-        doubled == 0,
+        shared == 0,
         "the check and the count disagree about whether a key is shared"
     );
 }

@@ -694,6 +694,23 @@ pub enum StoreError {
     /// refusals the protocol layer makes before the tool runs.
     #[error("cannot consolidate: {reason}")]
     ConsolidationSources { reason: String },
+    /// A merge that would leave one topic key holding more than one memory.
+    ///
+    /// A key names one live memory per project and scope, which is what makes a
+    /// revision find the memory it revises; two of them make `doctor` report
+    /// the store unhealthy and leave one of the pair unreachable by its own
+    /// key. Which of the two is the memory and which is its twin is a judgment
+    /// about what they say, so the merge refuses rather than choosing, and
+    /// nothing is moved. Named keys, because "1 collision" leaves the caller to
+    /// find it.
+    #[error(
+        "merging into {project} would leave {collisions} topic key(s) holding more than one live memory ({keys}); change one memory's topic key or consolidate the pair, then merge again — nothing was moved"
+    )]
+    MergeTopicKeys {
+        project: String,
+        collisions: i64,
+        keys: String,
+    },
     #[error(
         "this database is at schema version {found}, but this build of Leteo understands {supported}; upgrade Leteo to open it"
     )]

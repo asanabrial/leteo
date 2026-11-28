@@ -390,6 +390,10 @@ pub enum DeleteCommand {
     /// Delete one prompt.
     Prompt { id: i64 },
     /// Delete every memory in a project.
+    ///
+    /// Without `--hard` the memories are tombstoned and can be brought back;
+    /// the project's prompts are removed for good either way, because a prompt
+    /// has no tombstone to be restored from. `--hard` erases the memories too.
     Project {
         name: String,
         #[arg(long)]

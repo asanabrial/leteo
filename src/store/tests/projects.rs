@@ -1757,59 +1757,82 @@ fn a_round_trip_brings_back_every_field_a_memory_carries() {
     }
 }
 
-/// A merge says what it left sharing a name.
+/// A merge that would leave one key holding two memories is refused.
 ///
 /// A topic key holds one live memory per project and scope, and revising one
-/// finds it by exactly that triple — so saving cannot produce two. A merge can:
-/// each project may have had its own memory under one key, legitimately, and
-/// afterwards they share it. Nothing is lost, but the revision path takes the
-/// most recently updated of the two and the other stops being reachable by its
-/// own key for good.
+/// finds it by exactly that triple — so saving cannot produce two. A merge
+/// could: each project may have had its own memory under one key, and
+/// afterwards they share it. The merge used to count that and commit, leaving a
+/// store `doctor` calls unhealthy and one of the pair unreachable by its own
+/// key for good (#515).
 ///
-/// Reported rather than resolved, because which of the two is the memory and
-/// which is the twin is a judgment about their contents, and a merge that threw
-/// one away silently would be the worse answer. Found by driving four hundred
-/// operations over three project names in an order nobody wrote by hand.
+/// Which of the two is the memory and which is the twin is a judgment about
+/// their contents, so the merge refuses and names the key rather than choosing.
+/// Nothing moves, and once one of them is given a key of its own the merge goes
+/// through.
 #[test]
-fn a_merge_says_how_many_topic_keys_it_left_shared() {
+fn a_merge_that_would_share_a_key_is_refused() {
     let (_temp, mut store) = store();
+    let mut filed = Vec::new();
     for (session, project) in [("s1", "leteo"), ("s2", "leteo cloud")] {
         store.create_session(session, project, "C:/repo").unwrap();
         let mut input = observation(session, &format!("Memoria de {project}"), "un cuerpo");
         input.project = Some(project.to_owned());
         input.topic_key = Some("architecture/una-clave".to_owned());
-        store.add_observation(input).unwrap();
+        filed.push(store.add_observation(input).unwrap().observation);
     }
-    let merged = store
+
+    let refused = store
         .merge_projects(&["leteo cloud".to_owned()], "leteo")
-        .unwrap();
-    assert_eq!(merged.observations_updated, 1);
-    assert_eq!(
-        merged.topic_key_collisions, 1,
-        "the merge put two memories under one key and has to say so"
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "architecture/una-clave"
+        ),
+        "the key is named, not merely counted: {refused}"
     );
 
-    let held: i64 = store
+    // Nothing moved: the refused merge rolled back, sources included.
+    let cloud: i64 = store
         .connection()
         .query_row(
-            "SELECT COUNT(*) FROM observations WHERE deleted_at IS NULL AND topic_key = ?1",
-            rusqlite::params!["architecture/una-clave"],
+            "SELECT COUNT(*) FROM observations
+              WHERE deleted_at IS NULL AND ifnull(project, '') = 'leteo cloud'",
+            [],
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(held, 2);
-
-    store.create_session("s3", "tercero", "C:/repo").unwrap();
-    let mut input = observation("s3", "Sin clave compartida", "otro cuerpo");
-    input.project = Some("tercero".to_owned());
-    store.add_observation(input).unwrap();
-    let quiet = store
-        .merge_projects(&["tercero".to_owned()], "leteo")
-        .unwrap();
-    assert_eq!(
-        quiet.topic_key_collisions, 1,
-        "the pair from before is still shared"
+    assert_eq!(cloud, 1, "the source keeps its memory");
+    let report = store.doctor().unwrap();
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|check| check.code == "topic_key_uniqueness" && check.ok),
+        "and the store is not left disagreeing with itself: {report:?}"
     );
+
+    // One of them given a key of its own, and the merge that was refused runs.
+    store
+        .update_observation(
+            filed[1].id,
+            None,
+            crate::memory::model::UpdateObservation {
+                topic_key: Some("architecture/otra-clave".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let merged = store
+        .merge_projects(&["leteo cloud".to_owned()], "leteo")
+        .unwrap();
+    assert_eq!(merged.observations_updated, 1, "{merged:?}");
+    assert_eq!(merged.topic_key_collisions, 0, "{merged:?}");
 }
 
 /// Two project lists, two questions, and both are described.
@@ -1867,9 +1890,8 @@ fn the_two_project_lists_answer_two_different_questions() {
 /// mistake. Every other write refuses a project name nobody invented, and
 /// `project_exists` was written for that; this path never asked it.
 ///
-/// Reported rather than refused, for the reason the topic-key collisions
-/// beside it are: which of the two this was is the caller's to know, and
-/// refusing would remove the only way to rename a project.
+/// Merging into a name nobody holds is still a rename; merging *from* one is
+/// not a fold with nothing to do, and is refused (#515).
 #[test]
 fn a_merge_that_invents_the_canonical_project_says_it_did() {
     let (_temp, mut store) = super::store();
@@ -1902,13 +1924,17 @@ fn a_merge_that_invents_the_canonical_project_says_it_did() {
     assert!(renombrado.canonical_created, "{renombrado:?}");
     assert_eq!(renombrado.observations_updated, 2, "{renombrado:?}");
 
-    // And where nothing moved, the event is not invented: asking to merge a name
-    // nobody holds into another name nobody holds creates no project at all.
-    let vacio = store
+    // A source nobody filed anything under is a name the store does not hold.
+    // It used to answer success with an empty `sources_merged`, which reads as
+    // "the fold ran and had nothing to do" while `leteo delete project` says
+    // `project not found` for the same name (#515).
+    let unknown = store
         .merge_projects(&["fantasma-a".to_owned()], "fantasma-b")
-        .unwrap();
-    assert!(vacio.sources_merged.is_empty(), "{vacio:?}");
-    assert!(!vacio.canonical_created, "{vacio:?}");
+        .unwrap_err();
+    assert!(
+        matches!(unknown, StoreError::ProjectNotFound(ref name) if name == "fantasma-a"),
+        "{unknown}"
+    );
 }
 
 /// Hands everything `store` still has queued for `project` to `peer`, in order,

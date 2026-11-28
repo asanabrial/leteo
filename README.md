@@ -502,7 +502,9 @@ leteo conflicts stats --project leteo
 
 **Deleting.** Without `--hard` a memory is marked deleted and stops coming back
 in answers; with it, the row is gone and its relations are cut. A project takes
-the same flag. A session takes none, and while it still holds memories deleting
+the same flag — but its prompts go either way, because a prompt has no tombstone
+to be restored from, so a soft project delete removes them for good and the reply
+says so. A session takes none, and while it still holds memories deleting
 it is refused outright and says how many — a session goes when it is empty, not
 by taking its memories with it:
 

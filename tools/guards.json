@@ -18,6 +18,18 @@
     "new": "let topic_key = Some(query.to_owned());"
   },
   {
+    "name": "save: a hidden topic-key copy wins on age again",
+    "file": "src/store/observations.rs",
+    "old": "ORDER BY hidden ASC, datetime(o.updated_at) DESC,",
+    "new": "ORDER BY datetime(o.updated_at) DESC,"
+  },
+  {
+    "name": "save: a hidden repeat wins the dedupe window again",
+    "file": "src/store/observations.rs",
+    "old": "ORDER BY hidden ASC, o.created_at DESC LIMIT 1",
+    "new": "ORDER BY o.created_at DESC LIMIT 1"
+  },
+  {
     "name": "search: the prefix stage stops opening words",
     "file": "src/memory/normalize.rs",
     "old": "    fts_terms(query)\n        .into_iter()\n        .map(|term| format!(\"{term}*\"))\n        .collect::<Vec<_>>()\n        .join(\" \")",

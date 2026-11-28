@@ -4905,6 +4905,108 @@ fn mem_update_refuses_a_memory_filed_under_another_project() {
 }
 
 #[test]
+fn mem_update_refuses_an_unknown_type_and_reports_a_folded_scope() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (id, sync_id) = {
+        let mut store = server.lock_store().unwrap();
+        store.enroll_project("leteo").unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let saved = store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "s1".to_owned(),
+                kind: "decision".to_owned(),
+                title: "Rotate the tokens quarterly".to_owned(),
+                content: "the old ones stay valid for a week after the roll".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation;
+        (saved.id, saved.sync_id)
+    };
+    let before = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert!(before.review_after.is_some(), "{before:?}");
+    let queued = pending_mutations(&server, &sync_id);
+
+    let update = |value: serde_json::Value| {
+        server.mem_update(Parameters(serde_json::from_value(value).unwrap()))
+    };
+
+    let Err(error) = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "type": "banana",
+    })) else {
+        panic!("an unknown type on an existing memory has to be refused");
+    };
+    let payload = error_payload(&error);
+    assert_eq!(payload["error"]["code"], "invalid_params");
+    let message = payload["error"]["message"].as_str().unwrap();
+    assert!(message.contains("banana"), "{message}");
+    assert!(message.contains("decision"), "{message}");
+    assert!(message.contains("bug"), "{message}");
+
+    let after = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert_eq!(after.kind, "decision", "the refusal changed the type");
+    assert_eq!(
+        after.review_after, before.review_after,
+        "a decision keeps the review date that brings it back"
+    );
+    assert_eq!(after.revision_count, before.revision_count);
+    assert_eq!(after.title, before.title, "and nothing else moved");
+    assert_eq!(
+        pending_mutations(&server, &sync_id),
+        queued,
+        "a refused update queued nothing"
+    );
+
+    // The scope answer `mem_save` gives, on the door that did not give it.
+    let refiled = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "scope": "team",
+    }))
+    .expect("an unknown scope is folded, not refused")
+    .0;
+    assert_eq!(
+        server
+            .lock_store()
+            .unwrap()
+            .get_observation(id)
+            .unwrap()
+            .scope,
+        "project",
+        "an unknown scope is filed where almost all of them belong"
+    );
+    let hint = refiled.hint.expect("the caller is told where it went");
+    assert!(hint.contains("\"team\""), "{hint}");
+    assert!(hint.contains("filed as project"), "{hint}");
+
+    // And an update that asks for what is already stored says so instead of
+    // counting a revision nobody performed.
+    let noop = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "title": "Rotate the tokens quarterly",
+        "type": "decision",
+    }))
+    .expect("asking for what is stored is not an error")
+    .0;
+    assert_eq!(
+        noop.hint.as_deref(),
+        Some(crate::mcp::output::UNCHANGED_UPDATE_HINT),
+        "the reply says nothing moved"
+    );
+    let unchanged = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert_eq!(unchanged.revision_count, before.revision_count);
+    assert_eq!(unchanged.updated_at, before.updated_at);
+    assert_eq!(pending_mutations(&server, &sync_id), queued);
+}
+
+#[test]
 fn mem_delete_refuses_a_memory_filed_under_another_project() {
     let (_temp, server, id, sync_id) = ownership_fixture();
     let before = server.lock_store().unwrap().get_observation(id).unwrap();
@@ -5530,6 +5632,19 @@ fn a_summary_with_no_headline_is_reported_rather_than_quietly_unnamed() {
         !hint.contains("   "),
         "and the sentence is a sentence: {hint:?}"
     );
+
+    // A line that is neither a heading nor a date, and was still refused. The
+    // hint used to name only the two rules this line passes, so a caller had to
+    // guess the third; the issue that filed it reports exactly this line.
+    let short = summarise("## Objective\nRotate tokens work.");
+    assert_eq!(short.observation.title, "Session summary: leteo");
+    let hint = short.hint.expect("a short line still leaves no headline");
+    assert!(
+        hint.contains("four words"),
+        "the hint names the rule that rejected the line: {hint}"
+    );
+    assert!(hint.contains("not a heading"), "{hint}");
+    assert!(hint.contains("date"), "{hint}");
 
     let named = summarise("## Goal\nTeach the opening block to fold summaries onto sessions\n");
     assert_eq!(

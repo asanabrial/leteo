@@ -1111,9 +1111,9 @@ wholesale, so a wrong one is a correction, not damage. A pair left \
 unjudged is not deferred, it is dropped: nothing raises it again until a \
 session opens.
 
-SUMMARIES: mem_session_summary takes the session's title from the first line \
-of the content that is not a heading, so open with what the session was for. A \
-summary beginning with a date is one nobody can find again.
+SUMMARIES: mem_session_summary titles from the first line of the content that \
+is not a heading, not a bare date, and at least four words. Open with what the \
+session was for; a date line is one nobody can find again.
 
 SESSION QUESTIONS: for what happened in a session, use mem_timeline and the \
 session tools, not only mem_search; a summary is found by type=session_summary.";

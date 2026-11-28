@@ -30,6 +30,30 @@
     "new": "ORDER BY o.created_at DESC LIMIT 1"
   },
   {
+    "name": "update: an unknown type is folded again",
+    "file": "src/mcp/tools.rs",
+    "old": "crate::memory::normalize::kind_or_unknown(asked).is_none()",
+    "new": "crate::memory::normalize::kind_or_unknown(asked).is_none() && false"
+  },
+  {
+    "name": "update: a no-op counts a revision again",
+    "file": "src/store/observations.rs",
+    "old": "        if unchanged {\n            return Ok(UpdateOutcome {",
+    "new": "        if false {\n            return Ok(UpdateOutcome {"
+  },
+  {
+    "name": "update: a folded scope is not reported again",
+    "file": "src/mcp/tools.rs",
+    "old": "        if let Some(refiled) = refiled {\n            hints.push(refiled);\n        }",
+    "new": "        let _ = refiled;"
+  },
+  {
+    "name": "summary: the hint hides the four-word rule again",
+    "file": "src/mcp/output.rs",
+    "old": "not a heading, is not a bare date, and is at least four words long",
+    "new": "not a heading and is not a date"
+  },
+  {
     "name": "search: the prefix stage stops opening words",
     "file": "src/memory/normalize.rs",
     "old": "    fts_terms(query)\n        .into_iter()\n        .map(|term| format!(\"{term}*\"))\n        .collect::<Vec<_>>()\n        .join(\" \")",

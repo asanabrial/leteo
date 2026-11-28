@@ -382,6 +382,15 @@ pub struct UpdateOutcome {
     /// the caller measures from its own `content`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_cut: Option<usize>,
+    /// Set when the call asked for what was already stored, so nothing was
+    /// written: `revision_count` and `updated_at` did not move, and no version
+    /// was recorded.
+    ///
+    /// A field rather than something the caller infers from `replaced` being
+    /// absent, because a metadata-only change is also a write with no replaced
+    /// text — the two answers mean opposite things and both are worth saying.
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 /// The title and body a later write replaced, as a read hands them back.

@@ -807,7 +807,9 @@ fn semantic_compare_is_idempotent_journaled_and_rejects_cross_project() {
         })
         .unwrap();
     assert_eq!(first_sync_id, second_sync_id);
-    let relation = store.get_relation(&first_sync_id).unwrap();
+    let relation = store
+        .get_relation(first_sync_id.as_deref().expect("a relation was filed"))
+        .unwrap();
     assert_eq!(relation.relation, RELATION_COMPATIBLE);
     assert_eq!(relation.marked_by_actor.as_deref(), Some("leteo"));
     assert_eq!(relation.marked_by_kind.as_deref(), Some("system"));
@@ -843,7 +845,7 @@ fn semantic_compare_is_idempotent_journaled_and_rejects_cross_project() {
             model: None,
         })
         .unwrap();
-    assert!(noop.is_empty());
+    assert!(noop.is_none(), "not_conflict stores nothing");
     assert_eq!(
         store
             .connection
@@ -1268,7 +1270,10 @@ fn merging_a_project_keeps_the_verdict_that_was_waiting_for_a_peer() {
         .iter()
         .find(|(entity, _, _)| entity == "relation")
         .unwrap_or_else(|| panic!("the verdict was dropped: {waiting:?}"));
-    assert_eq!(verdict.2["sync_id"], relation);
+    assert_eq!(
+        verdict.2["sync_id"],
+        relation.expect("supersedes files a relation")
+    );
     assert_eq!(verdict.2["project"], "canonical-project");
 }
 

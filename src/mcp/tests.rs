@@ -4714,7 +4714,7 @@ fn comparing_two_memories_asks_only_for_what_the_store_keeps() {
         "confidence": 0.9, "reasoning": "the later one changes the number",
     }))
     .expect("a complete verdict is accepted");
-    assert!(!full.0.sync_id.is_empty());
+    assert!(full.0.sync_id.is_some());
 
     let bare = compare(json!({
         "memory_id_a": second, "memory_id_b": first, "relation": "supersedes",
@@ -4758,9 +4758,16 @@ fn comparing_two_memories_asks_only_for_what_the_store_keeps() {
     }))
     .expect("not_conflict is a successful no-op");
     assert!(
-        nothing.0.sync_id.is_empty(),
+        nothing.0.sync_id.is_none(),
         "nothing to file: {:?}",
         nothing.0.sync_id
+    );
+    assert!(
+        serde_json::to_value(&nothing.0)
+            .unwrap()
+            .get("sync_id")
+            .is_none(),
+        "a no-op reply does not carry an empty id either"
     );
 }
 
@@ -10602,6 +10609,238 @@ fn mem_compare_refuses_a_memory_compared_against_itself() {
             .len(),
         1,
         "the memory is still reachable"
+    );
+}
+
+/// A no-op is still an answer about a pair, so the same two rules hold on it.
+///
+/// `mem_compare` returned before the store's checks, so `not_conflict` between
+/// one memory and itself was accepted while every verb that writes a row
+/// refused it. The pair is the caller's mistake on either answer.
+#[test]
+fn mem_compare_refuses_a_self_pair_on_a_no_op_verdict_too() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let memory = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "s1".to_owned(),
+                kind: "discovery".to_owned(),
+                title: "Cache layer".to_owned(),
+                content: "the cache is Redis".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation
+    };
+
+    let refusal = match server.mem_compare(Parameters(
+        serde_json::from_value(json!({
+            "memory_id_a": memory.id,
+            "memory_id_b": memory.id,
+            "relation": "not_conflict",
+        }))
+        .unwrap(),
+    )) {
+        Ok(_) => panic!("one memory is not a pair, whatever the verdict"),
+        Err(refusal) => refusal,
+    };
+    let reply = serde_json::to_value(&refusal).unwrap();
+    let text = reply["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+    assert!(text.contains("invalid_params"), "{text}");
+}
+
+/// A verdict filed against a deleted memory would outlive the text.
+///
+/// `mem_compare` read both ids without asking whether either was live, so it
+/// filed a relation about a memory `mem_update`, `mem_pin` and `mem_review`
+/// answer `observation_deleted` for. The caveat then showed beside a memory
+/// that no longer exists.
+#[test]
+fn mem_compare_refuses_a_deleted_memory() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (kept, gone) = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: "un cuerpo".to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let kept = save(&mut store, "La que se queda");
+        let gone = save(&mut store, "La que se borra");
+        store.delete_observation(gone.id, None, false).unwrap();
+        (kept, gone)
+    };
+
+    for relation in ["related", "not_conflict", "supersedes"] {
+        let refusal = match server.mem_compare(Parameters(
+            serde_json::from_value(json!({
+                "memory_id_a": kept.id,
+                "memory_id_b": gone.id,
+                "relation": relation,
+            }))
+            .unwrap(),
+        )) {
+            Ok(_) => panic!("{relation}: a deleted memory is not an end"),
+            Err(refusal) => refusal,
+        };
+        let reply = serde_json::to_value(&refusal).unwrap();
+        let text = reply["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+        assert!(
+            text.contains("observation_deleted") && text.contains(&gone.id.to_string()),
+            "{relation}: the refusal has to say which memory is deleted: {text}"
+        );
+    }
+
+    let store = server.lock_store().unwrap();
+    assert_eq!(
+        store
+            .count_relations(crate::memory::model::ListRelationsOptions {
+                project: Some("leteo".to_owned()),
+                ..crate::memory::model::ListRelationsOptions::default()
+            })
+            .unwrap(),
+        0,
+        "no relation was filed about it"
+    );
+}
+
+/// A replacement reply names both integer ids, in the direction the door takes.
+#[test]
+fn mem_compare_names_which_memory_a_replacement_hides() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (older, newer) = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str, body: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: body.to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let older = save(&mut store, "Tres reintentos", "tres intentos");
+        let newer = save(&mut store, "Cinco reintentos", "cinco intentos");
+        (older, newer)
+    };
+
+    let compared = server
+        .mem_compare(Parameters(
+            serde_json::from_value(json!({
+                "memory_id_a": newer.id,
+                "memory_id_b": older.id,
+                "relation": "supersedes",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert!(compared.sync_id.is_some(), "a verdict files a relation");
+    assert_eq!(compared.superseding_id, Some(newer.id));
+    assert_eq!(
+        compared.superseded_id,
+        Some(older.id),
+        "memory_id_b is the one the reply says was replaced"
+    );
+
+    let store = server.lock_store().unwrap();
+    let live: Vec<i64> = store
+        .recent_observations(Some("leteo"), None, false)
+        .unwrap()
+        .into_iter()
+        .map(|memory| memory.id)
+        .collect();
+    assert_eq!(
+        live,
+        vec![newer.id],
+        "and that is the memory the hiding rule actually hides"
+    );
+}
+
+/// A `session_id` on a verdict is provenance, and provenance has to exist.
+#[test]
+fn mem_judge_refuses_a_session_that_does_not_exist() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let relation = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: "un cuerpo".to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let first = save(&mut store, "Uno");
+        let second = save(&mut store, "Dos");
+        // A pending row, as the save-time scan files one.
+        store
+            .save_relation(crate::memory::model::SaveRelationParams {
+                sync_id: "rel-pending".to_owned(),
+                source_id: first.sync_id,
+                target_id: second.sync_id,
+            })
+            .unwrap();
+        "rel-pending".to_owned()
+    };
+
+    let refusal = match server.mem_judge(Parameters(
+        serde_json::from_value(json!({
+            "judgment_id": relation,
+            "relation": "related",
+            "session_id": "nope",
+        }))
+        .unwrap(),
+    )) {
+        Ok(_) => panic!("a verdict cannot cite a session nothing holds"),
+        Err(refusal) => refusal,
+    };
+    let reply = serde_json::to_value(&refusal).unwrap();
+    let text = reply["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+    assert!(
+        text.contains("session_not_found") && text.contains("nope"),
+        "{text}"
     );
 }
 

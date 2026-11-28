@@ -1167,6 +1167,156 @@ fn a_superseded_memory_does_not_swallow_an_identical_save() {
     );
 }
 
+/// A live copy of a topic key beats a hidden one that is newer.
+///
+/// The lookup reads the same narrowing the listings apply and orders a hidden
+/// match last, which is the whole reason it asks two columns instead of
+/// filtering the hidden row out: with two rows under one key, one hidden and one
+/// shown, the save has to land on the copy a person can see. Age alone would
+/// pick the hidden row — the one #410 exists to keep from being rewritten.
+///
+/// Two rows under one key take three saves: the first writes it, the second
+/// (after a `supersedes` hid the first) writes a new live copy and names the
+/// hidden one, and the hidden one is then made the newest by hand, because no
+/// save can leave it that way.
+#[test]
+fn a_live_copy_of_the_topic_key_wins_over_a_hidden_one() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut first = observation("s1", "Rate limits per API key", "token bucket in Redis");
+    first.topic_key = Some("architecture/rate-limit".to_owned());
+    let hidden = store.add_observation(first).unwrap().observation;
+    let newer = store
+        .add_observation(observation(
+            "s1",
+            "Rate limits revised",
+            "sliding window now",
+        ))
+        .unwrap()
+        .observation;
+    store
+        .judge_by_semantic(crate::memory::model::JudgeBySemanticParams {
+            source_id: newer.sync_id.clone(),
+            target_id: hidden.sync_id.clone(),
+            relation: "supersedes".to_owned(),
+            confidence: Some(0.9),
+            reasoning: Some("replaced".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut second = observation("s1", "Rate limits per tenant", "sliding window in Redis");
+    second.topic_key = Some("architecture/rate-limit".to_owned());
+    let live = store.add_observation(second).unwrap().observation;
+    assert_ne!(live.id, hidden.id);
+
+    // The hidden row is now the newest of the two under the key. A save cannot
+    // leave it that way — the lookup refuses to revise it — so the timestamps
+    // move by hand, as elsewhere in this module.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET updated_at = datetime('now', '+1 minute') WHERE id = ?1",
+            [hidden.id],
+        )
+        .unwrap();
+
+    let mut third = observation("s1", "Rate limits per client", "leaky bucket at the edge");
+    third.topic_key = Some("architecture/rate-limit".to_owned());
+    let outcome = store.add_observation(third).unwrap();
+
+    assert_eq!(
+        outcome.kind,
+        AddOutcomeKind::Revised,
+        "the save revises the copy the listing shows: {outcome:?}"
+    );
+    assert_eq!(
+        outcome.observation.id, live.id,
+        "the live row is the one revised, not the newer hidden one"
+    );
+    assert_eq!(
+        store.get_observation(hidden.id).unwrap().content,
+        "token bucket in Redis",
+        "the hidden copy is left exactly as it was"
+    );
+    assert_eq!(
+        store.get_observation(live.id).unwrap().content,
+        "leaky bucket at the edge",
+        "and the live one carries the new text"
+    );
+}
+
+/// A live repeat inside the dedupe window beats a hidden one that is newer.
+///
+/// The second lookup of the same save knows the same shape, and its ordering is
+/// separate code: an identical text within the window lands on the copy the
+/// listing shows and moves that copy's `duplicate_count`. A hidden row that is
+/// newer would take the count where nothing reads it, which is the loss the
+/// sibling test above guards when no live copy matches at all.
+#[test]
+fn a_live_repeat_wins_over_a_hidden_one_inside_the_window() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let hidden = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap()
+        .observation;
+    let newer = store
+        .add_observation(observation("s1", "Retries revised", "per request"))
+        .unwrap()
+        .observation;
+    store
+        .judge_by_semantic(crate::memory::model::JudgeBySemanticParams {
+            source_id: newer.sync_id.clone(),
+            target_id: hidden.sync_id.clone(),
+            relation: "supersedes".to_owned(),
+            confidence: Some(0.9),
+            reasoning: Some("replaced".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    // The identical save with the hidden row's copy named as overturned: the
+    // save is inserted, so a live row now holds the same text.
+    let live = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap()
+        .observation;
+    assert_ne!(live.id, hidden.id);
+
+    // The dedupe query orders and windows on `created_at`, so that is the column
+    // that has to make the hidden row the newer one.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET created_at = datetime('now', '+1 minute') WHERE id = ?1",
+            [hidden.id],
+        )
+        .unwrap();
+
+    let outcome = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap();
+
+    assert_eq!(
+        outcome.kind,
+        AddOutcomeKind::Deduplicated,
+        "the repeat lands on a row a listing shows: {outcome:?}"
+    );
+    assert_eq!(
+        outcome.observation.id, live.id,
+        "the live row takes the count, not the newer hidden one"
+    );
+    assert_eq!(
+        store.get_observation(live.id).unwrap().duplicate_count,
+        2,
+        "the live copy counted the repeat"
+    );
+    assert_eq!(
+        store.get_observation(hidden.id).unwrap().duplicate_count,
+        1,
+        "the hidden copy does not count a repeat it never showed"
+    );
+}
+
 #[test]
 fn the_same_memory_saved_long_afterwards_is_a_new_memory() {
     // Deduplication is bounded in time on purpose. Saving the identical thing

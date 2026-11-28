@@ -61,6 +61,15 @@ All notable changes to Leteo are documented in this file.
   applied the delete went on holding it as gone. An arriving upsert whose
   `updated_at` is not strictly newer than the local delete now leaves the row
   alone, which is the answer the prompt tombstone already gives (#506).
+- **`mem_compare` refuses what its sibling tools refuse, and names which memory
+  a replacement hides.** A verdict could be filed about a soft-deleted memory, a
+  memory could be judged against the no-op verdict with itself at both ends, and
+  a replacement reply never said which memory was replaced. Both ends must now
+  be live and distinct on every verdict, the no-op included; a replacement
+  reply names `superseding_id` and `superseded_id` as the integer ids it was
+  given; `not_conflict` answers without an empty `sync_id`; and a verdict
+  citing a session this store does not hold is refused with
+  `session_not_found` (#507).
 - **A `find` whose occurrences overlap is refused as ambiguous.** `mem_update`
   counts the spans a `find` names so that one naming more than one changes
   nothing, and it counted with `str::matches`, which does not overlap: `111` in

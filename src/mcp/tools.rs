@@ -1405,7 +1405,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_compare",
-        description = "Persist a semantic verdict between two observation IDs. Semantic not_conflict is a successful no-op.",
+        description = "Persist a semantic verdict between two observation IDs. A replacement verdict means memory_id_a takes over from memory_id_b, which is then hidden from search and from context, and the reply names both integer ids. Both memories must be live and distinct. A no-conflict verdict is a successful no-op that stores nothing, so its reply carries no sync_id.",
         annotations(
             title = "Compare Memories",
             read_only_hint = false,
@@ -1441,12 +1441,26 @@ impl LeteoMcpServer {
             .judge_by_semantic(JudgeBySemanticParams {
                 source_id: observation_a.sync_id,
                 target_id: observation_b.sync_id,
-                relation: params.relation,
+                relation: params.relation.clone(),
                 confidence: params.confidence,
                 reasoning: params.reasoning.filter(|value| !value.trim().is_empty()),
                 model: nonempty(params.model),
             })
             .map_err(store_error)?;
-        Ok(Json(CompareOutput { sync_id }))
+        // Only `supersedes` has a direction, and this door is the one that
+        // fixed it: the store keeps the pair as (a, b) for this verb, so the
+        // ids the caller sent are the ids the reply names. Saying which one was
+        // hidden is the whole difference between a replacement and an accident.
+        let (superseding_id, superseded_id) =
+            if params.relation == crate::memory::rules::RELATION_SUPERSEDES && sync_id.is_some() {
+                (Some(observation_a.id), Some(observation_b.id))
+            } else {
+                (None, None)
+            };
+        Ok(Json(CompareOutput {
+            sync_id,
+            superseding_id,
+            superseded_id,
+        }))
     }
 }

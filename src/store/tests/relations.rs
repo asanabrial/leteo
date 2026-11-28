@@ -1414,7 +1414,7 @@ fn a_verdict_needs_both_of_the_memories_it_is_about() {
     };
 
     let judged = verdict(&mut store, &kept.sync_id, &doomed.sync_id).unwrap();
-    assert!(!judged.is_empty());
+    let judged = judged.expect("a verdict files a relation");
 
     store.delete_observation(doomed.id, None, true).unwrap();
     let relation = store.get_relation(&judged).unwrap();
@@ -1453,14 +1453,21 @@ fn a_verdict_needs_both_of_the_memories_it_is_about() {
         "an orphaned verdict came back to life"
     );
 
-    // A soft-deleted memory is still a row, and a judgment about it is still
-    // about something the store holds.
+    // A soft-deleted memory is still a row, but a verdict filed about it would
+    // outlive the text and show up as a caveat beside nothing. Filing one is
+    // refused as the sibling write tools refuse it; settling a pair that was
+    // filed before the delete stays possible through `judge_relation`, or that
+    // pair would sit unanswered at the head of an oldest-first queue.
     let soft = store
         .add_observation(observation("s1", "La que se oculta", "cuerpo tres"))
         .unwrap()
         .observation;
     store.delete_observation(soft.id, None, false).unwrap();
-    assert!(verdict(&mut store, &kept.sync_id, &soft.sync_id).is_ok());
+    let refused = verdict(&mut store, &kept.sync_id, &soft.sync_id).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::ObservationDeleted { id, .. } if id == soft.id),
+        "{refused}"
+    );
 }
 
 /// A save is asked about what stands out, not about whatever scored at all.
@@ -1875,7 +1882,7 @@ fn verdict_between(
     source_id: &str,
     target_id: &str,
     relation: &str,
-) -> Result<String, StoreError> {
+) -> Result<Option<String>, StoreError> {
     store.judge_by_semantic(JudgeBySemanticParams {
         source_id: source_id.to_owned(),
         target_id: target_id.to_owned(),
@@ -1891,7 +1898,7 @@ fn verdict(
     source: &Observation,
     target: &Observation,
     relation: &str,
-) -> Result<String, StoreError> {
+) -> Result<Option<String>, StoreError> {
     verdict_between(store, &source.sync_id, &target.sync_id, relation)
 }
 
@@ -1899,7 +1906,7 @@ fn supersede(
     store: &mut Store,
     source: &Observation,
     target: &Observation,
-) -> Result<String, StoreError> {
+) -> Result<Option<String>, StoreError> {
     verdict(store, source, target, RELATION_SUPERSEDES)
 }
 
@@ -1959,9 +1966,48 @@ fn a_relation_needs_two_memories_and_one_memory_is_refused_at_the_door() {
     );
 }
 
-/// A verdict that would close a cycle is refused, and the refusal names the
-/// memories already on it.
+/// The verdict writer refuses a deleted end too, so a door added later cannot
+/// file what `mem_compare` refuses.
 ///
+/// The tool door checks before its `not_conflict` answer, because a no-op is
+/// still an answer about a pair; this is the shared writer `mem_compare` and
+/// consolidation reach, and the check sits beside the self-pair and the cycle
+/// ones for the same reason those do.
+#[test]
+fn the_verdict_writer_refuses_a_deleted_end() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let kept = store
+        .add_observation(observation("s1", "La que se queda", "cuerpo"))
+        .unwrap()
+        .observation;
+    let doomed = store
+        .add_observation(observation("s1", "La que se borra", "cuerpo"))
+        .unwrap()
+        .observation;
+    store.delete_observation(doomed.id, None, false).unwrap();
+
+    let tx = store.write_transaction().unwrap();
+    let refused = crate::store::relations::judge_relation_tx(
+        &tx,
+        &kept.sync_id,
+        &doomed.sync_id,
+        RELATION_RELATED,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(StoreError::ObservationDeleted { id, .. }) if id == doomed.id
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A verdict that would close a cycle is refused, and the refusal names the
+/// memories already on it.///
 /// `not_superseded` hides every target of a judged `supersedes`, so A→B→C→A
 /// hides all three and no listing shows any of them. An agent told only that a
 /// cycle exists has to guess which pair to answer, and guessing wrong hides a

@@ -304,7 +304,18 @@ pub(super) struct JudgeOutput {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct CompareOutput {
-    pub(super) sync_id: String,
+    /// The relation's id, absent on `not_conflict`, which stores nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sync_id: Option<String>,
+    /// On `supersedes`, the integer id of the memory that replaces the other —
+    /// `memory_id_a` on this door, the same integer `mem_save` and `mem_search`
+    /// give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseding_id: Option<i64>,
+    /// On `supersedes`, the integer id of the memory it hides — `memory_id_b`
+    /// on this door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseded_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

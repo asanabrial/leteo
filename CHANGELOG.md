@@ -28,6 +28,17 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A backup no longer restores a memory that was hard-deleted.** An export
+  taken before the delete still held the memory, and importing it brought the
+  memory back — with its earlier revisions — under a new id, while
+  `observation_deletions` held the tombstone saying it had been removed on
+  purpose. Import now refuses an observation the store records as deleted, and
+  the versions of one, which is the check the replication path already made; an
+  export carries both tombstone tables — memory deletions and prompt deletions,
+  the second of which the import already read and the export never wrote — and
+  an import restores them, so a round trip into an empty store keeps every
+  deletion and cannot resurrect what arrives later from an older copy (#514).
+
 - **`doctor` reports on a store it cannot open, and no read creates one.**
   A malformed store made the schema pass fail, so `doctor` exited non-zero with
   an empty standard output and a line of SQLite's text — the one command that

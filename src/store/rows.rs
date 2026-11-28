@@ -1,6 +1,7 @@
 //! Turning a SQLite row into one of our types, and back out again.
 
 use super::*;
+use crate::memory::model::{ObservationTombstone, PromptTombstone};
 
 // One function per question, not one per handle. `Transaction` dereferences to
 // `Connection`, so `&tx` coerces at the call site and the transaction-only
@@ -264,6 +265,24 @@ pub(super) fn map_prompt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Prompt> {
         content: row.get("content")?,
         project: row.get("project")?,
         created_at: row.get("created_at")?,
+    })
+}
+
+pub(super) fn map_prompt_tombstone(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptTombstone> {
+    Ok(PromptTombstone {
+        sync_id: row.get("sync_id")?,
+        session_id: row.get("session_id")?,
+        project: row.get("project")?,
+        deleted_at: row.get("deleted_at")?,
+    })
+}
+
+pub(super) fn map_observation_tombstone(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ObservationTombstone> {
+    Ok(ObservationTombstone {
+        sync_id: row.get("sync_id")?,
+        deleted_at: row.get("deleted_at")?,
     })
 }
 

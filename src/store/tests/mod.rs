@@ -15,6 +15,7 @@ mod search;
 mod semantic;
 mod sessions;
 mod stems;
+mod tombstones;
 mod versions;
 
 /// A store whose default test project replicates.

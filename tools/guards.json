@@ -3370,5 +3370,35 @@
     "file": "src/cli/mod.rs",
     "old": "            let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;\n            print_json(&store.add_prompt(AddPrompt {",
     "new": "            let session = resolve_write_session(&mut store, session, project, Filing::Elsewhere)?;\n            print_json(&store.add_prompt(AddPrompt {"
+  },
+  {
+    "name": "jsonc: a rendered value ignores the file's line ending",
+    "file": "src/setup/jsonc.rs",
+    "old": "    Ok(rendered.replace('\\n', &format!(\"{newline}{indent}\")))",
+    "new": "    Ok(rendered.replace('\\n', &format!(\"\\n{indent}\")))"
+  },
+  {
+    "name": "jsonc: an unindented member keeps its line's newline",
+    "file": "src/setup/jsonc.rs",
+    "old": "        if starts_line {\n            if text[to..].starts_with(\"\\r\\n\") {",
+    "new": "        if own_line != item.start {\n            if text[to..].starts_with(\"\\r\\n\") {"
+  },
+  {
+    "name": "jsonc: a comment after the last member moves to the new one",
+    "file": "src/setup/jsonc.rs",
+    "old": "            let closer_line = line_start(bytes(text), close);\n            if closer_line > last.end {\n                return Ok(format!(\n                    \"{},{}{indent}{key}: {rendered}{newline}{}\",\n                    &text[..last.end],\n                    &text[last.end..closer_line],\n                    &text[closer_line..]\n                ));\n            }\n            Ok(format!(\n                \"{},{newline}{indent}{key}: {rendered}{}\",\n                &text[..last.end],\n                &text[last.end..]\n            ))",
+    "new": "            Ok(format!(\n                \"{},{newline}{indent}{key}: {rendered}{}\",\n                &text[..last.end],\n                &text[last.end..]\n            ))"
+  },
+  {
+    "name": "setup: a hooks member left empty of entries stays in the file",
+    "file": "src/setup/mod.rs",
+    "old": "    if events_object_is_empty(&settings, &[\"hooks\"]) {\n        return Ok(jsonc::remove_member(&edited, &[], \"hooks\")?.unwrap_or(edited));\n    }",
+    "new": "    if events_object_is_empty(&settings, &[\"hooks\"]) {\n        return Ok(edited);\n    }"
+  },
+  {
+    "name": "setup: uninstall removes the foreign hook instead of Leteo's",
+    "file": "src/setup/mod.rs",
+    "old": "            edited = jsonc::remove_elements(&edited, &path, &indices)?;",
+    "new": "            edited = jsonc::remove_elements(&edited, &path, &[0])?;"
   }
 ]

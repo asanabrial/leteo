@@ -637,7 +637,10 @@ fn a_block_queued_in_the_open_query_line_does_not_run_its_words() {
     ));
     assert_eq!(store.count_observations(None).unwrap(), 1);
     assert!(app.pending.is_none(), "no delete window was raised");
-    assert_eq!(app.query, "memdy", "the letters behind Enter are text");
+    assert_eq!(
+        app.query, "mem dy",
+        "the letters behind Enter are text, joined across the break"
+    );
 }
 
 /// A key that is not a character still acts inside a pasted block.
@@ -725,7 +728,12 @@ fn an_escape_that_leads_a_burst_does_not_delete_the_memory() {
         "the memory under the cursor is still there"
     );
     assert!(app.pending.is_none(), "no delete window was raised");
-    assert_eq!(app.query, "ady", "the letters went in as text");
+    assert_eq!(app.query, "a dy", "the letters went in as text");
+    assert_eq!(
+        app.focus,
+        Focus::List,
+        "and the Esc that left the line stands"
+    );
 }
 
 /// A held character inside a pasted block is that character, not a command.
@@ -823,6 +831,34 @@ fn a_backspace_and_a_chord_inside_a_pasted_block_act() {
         delivery(cleared[0].clone(), cleared[1..].to_vec(), Focus::List),
     );
     assert_eq!(app.query, "", "the chord cleared it");
+}
+
+/// A key that is not a character still acts after the line has been left.
+///
+/// The presses behind a key that ended the run are text, but a key is a key: an
+/// arrow that queued behind Esc still moves the cursor, and a chord still runs,
+/// where the first shape of this rule swallowed everything that was not a
+/// character (#529).
+#[test]
+fn an_arrow_behind_an_escape_still_moves_the_list() {
+    let (_temp, mut store) = store_of(4);
+    let mut app = App::load(&mut store).unwrap();
+    app.navigate(Page::Dashboard);
+    app.handle_key(key(KeyCode::Char('/')));
+    assert_eq!(app.focus, Focus::Query);
+    assert_eq!(app.recent_selected, 0);
+
+    let burst = [
+        Event::Key(key(KeyCode::Esc)),
+        Event::Key(key(KeyCode::Down)),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.focus, Focus::List);
+    assert_eq!(app.recent_selected, 1, "the arrow moved the list");
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.

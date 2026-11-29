@@ -3294,6 +3294,24 @@
     "new": "        after_leaving = false;"
   },
   {
+    "name": "keys: the text behind a leaving key is typed rather than joined",
+    "file": "src/tui/mod.rs",
+    "old": "    let focus = app.focus;\n    let action = app.paste(&text);\n    app.focus = focus;\n    action",
+    "new": "    let _ = app.focus;\n    app.type_text(&text)"
+  },
+  {
+    "name": "keys: the text behind a leaving key takes the line back",
+    "file": "src/tui/mod.rs",
+    "old": "    let focus = app.focus;\n    let action = app.paste(&text);\n    app.focus = focus;\n    action",
+    "new": "    app.paste(&text)"
+  },
+  {
+    "name": "keys: the keys behind a leaving key are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => {}",
+    "new": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => continue,"
+  },
+  {
     "name": "keys: a burst keeps only its characters",
     "file": "src/tui/mod.rs",
     "old": "        Delivery::Keys(keys) => deliver_keys(app, store, keys),",

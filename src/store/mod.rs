@@ -724,7 +724,7 @@ pub enum StoreError {
     /// refusals the protocol layer makes before the tool runs.
     #[error("cannot consolidate: {reason}")]
     ConsolidationSources { reason: String },
-    /// A merge that would leave one topic key holding more than one memory.
+    /// A merge that would create or enlarge a group of memories sharing a key.
     ///
     /// A key names one live memory per project and scope, which is what makes a
     /// revision find the memory it revises; two of them make `doctor` report
@@ -733,8 +733,13 @@ pub enum StoreError {
     /// about what they say, so the merge refuses rather than choosing, and
     /// nothing is moved. Named keys, because "1 collision" leaves the caller to
     /// find it.
+    ///
+    /// The count is the groups *this* merge would create or grow, not every
+    /// group the store holds: a pair an older build committed, or a hand edit,
+    /// is `doctor`'s finding and not a reason to refuse a merge that touches
+    /// nothing near it (#661).
     #[error(
-        "merging into {project} would leave {collisions} topic key(s) holding more than one live memory ({keys}); change one memory's topic key or consolidate the pair, then merge again — nothing was moved"
+        "merging into {project} would create or enlarge {collisions} topic key(s) holding more than one live memory ({keys}); change one memory's topic key or consolidate the pair, then merge again — nothing was moved"
     )]
     MergeTopicKeys {
         project: String,

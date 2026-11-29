@@ -1040,6 +1040,14 @@ impl Store {
             ..MergeResult::default()
         };
 
+        // What already shares a key here, before a single row moves. A merge
+        // refuses the groups it creates or grows, not the ones it inherits: an
+        // older build counted a collision and committed it, and every later
+        // merge into that project was refused for a pair it had not touched
+        // (#661). Read inside the transaction and before the first write, so
+        // nothing can change between this answer and the one after the moves.
+        let shared_before = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;
+
         let names = merge_scope(&tx, sources, &canonical)?;
         if !names.is_empty() {
             let mut observation_ids = BTreeSet::new();
@@ -1131,21 +1139,40 @@ impl Store {
             result.sources_merged = names.into_iter().collect();
         }
 
-        // What the merge would leave sharing a name.
+        // What the merge itself did to the keys.
         //
         // Asked after every source has moved, in the same transaction, rather
         // than once per source: two sources can each bring a memory under the
-        // same key, and the collision only exists once both are in. A merge that
-        // leaves one is refused here and the transaction rolls back — the store
-        // `doctor` would call unhealthy is not one this command may produce, and
-        // which of the two memories is the real one is a judgment about their
-        // contents that a merge cannot make (#515).
-        let collisions = super::diagnostics::shared_topic_keys(&tx, Some(&canonical))?;
-        if collisions > 0 {
+        // same key, and the group only exists once both are in. A merge that
+        // creates or grows such a group is refused and the transaction rolls
+        // back — the store `doctor` would call unhealthy is not one this command
+        // may produce, and which of the two memories is the real one is a
+        // judgment about their contents that a merge cannot make (#515).
+        //
+        // A group an older build left behind is not this merge's doing and does
+        // not refuse it; `doctor` keeps reporting it, and the remedy for it is
+        // the one that was always there (#661).
+        let shared_after = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;
+        let mut worsened = 0i64;
+        let mut named: Vec<&String> = Vec::new();
+        for ((key, scope), count) in &shared_after {
+            let was = shared_before
+                .get(&(key.clone(), scope.clone()))
+                .copied()
+                .unwrap_or(0);
+            if *count > was {
+                worsened += 1;
+                named.push(key);
+            }
+        }
+        if worsened > 0 {
+            named.sort();
+            named.dedup();
+            let keys: Vec<&str> = named.iter().take(5).map(|key| key.as_str()).collect();
             return Err(StoreError::MergeTopicKeys {
                 project: canonical.clone(),
-                collisions,
-                keys: super::diagnostics::shared_topic_key_names(&tx, &canonical, 5)?,
+                collisions: worsened,
+                keys: keys.join(", "),
             });
         }
         result.topic_key_collisions = 0;

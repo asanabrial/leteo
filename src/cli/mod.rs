@@ -1690,14 +1690,16 @@ impl Repairs {
             // Read and reported, never mended here: an integrity failure, a
             // journal mode and a busy timeout are settings and findings a
             // repair would have to guess at, a superseded pair is a judgement
-            // somebody makes, and a file that is unreadable or read-only is an
+            // somebody makes, a file that is unreadable or read-only is an
             // operating-system matter that no amount of rewriting the indexes
-            // changes.
+            // changes, and a cloud file that cannot be parsed holds a token a
+            // repair must not overwrite.
             "sqlite_integrity"
             | "foreign_keys"
             | "journal_mode"
             | "busy_timeout"
             | "settings_readable"
+            | "cloud_config"
             | "topic_key_uniqueness"
             | "supersession_cycles"
             | "store_readable"

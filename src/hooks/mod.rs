@@ -881,6 +881,15 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     drifted.join(", ")
                 ));
             }
+            // A cloud file that cannot be read used to stop the server before
+            // this block existed. The session is the one place the person is
+            // certainly looking, so the reason is said here as well as in
+            // `doctor` (#504).
+            if let Some(problem) = crate::cloud::ClientConfig::problem(
+                crate::cloud::ClientConfig::path_in(store.data_dir()),
+            ) {
+                context.push_str(&format!("\n\n{problem}\n"));
+            }
             let recall = std::time::Instant::now();
             let recalled = memory_context(store, &project, &settings, &mut outcome, None);
             outcome.timings.push(PhaseTime::since("recall", recall));

@@ -28,6 +28,15 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A malformed `cloud.json` no longer takes the memory tools away.** `leteo
+  mcp` and `leteo serve` loaded the cloud client configuration at start and
+  propagated its parse error, so a typo in an optional feature's file — `"60"`
+  where a number was expected, or one stray comma — exited before any tool
+  existed, with the reason on a stream most hosts hide. Both servers start
+  without replication now; the reason is a `cloud_config` check in
+  `leteo doctor` and `mem_doctor` (a warning: the store is healthy and every
+  memory tool works), and a line in the session's opening block (#504).
+
 - **A killed hook no longer leaves debris, half a capture, or a payload it
   read as empty.** The sweep asked for a `nudge` extension, so the
   `.K2.nudge.tmp.99158.0` files a SIGKILL leaves between a state file's create

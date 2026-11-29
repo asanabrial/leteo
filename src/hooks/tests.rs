@@ -494,6 +494,35 @@ fn session_start_creates_the_session_and_injects_protocol_and_memory() {
 }
 
 #[test]
+fn a_cloud_file_the_servers_ignore_is_said_in_the_opening_block() {
+    let (temp, mut store) = store();
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    std::fs::write(&cloud, r#"{"poll_interval_seconds":"60"}"#).unwrap();
+
+    let outcome = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = outcome.additional_context.as_deref().unwrap();
+    assert!(
+        context.contains("cloud replication is off"),
+        "the session is where the person is looking: {context}"
+    );
+    assert!(context.contains("could not be parsed"), "{context}");
+
+    // A file that reads adds no line: a session has no business hearing about
+    // a feature that is simply not configured.
+    std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
+    let quiet = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    assert!(
+        !quiet
+            .additional_context
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cloud replication is off"),
+        "{:?}",
+        quiet.additional_context
+    );
+}
+
+#[test]
 fn post_compaction_recovers_context_without_the_full_protocol() {
     let (temp, mut store) = store();
     run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();

@@ -72,6 +72,30 @@
     "new": ""
   },
   {
+    "name": "cloud: a malformed file stops the servers again",
+    "file": "src/cli/bootstrap.rs",
+    "old": "            return Ok(BackgroundAutosync::default());",
+    "new": "            return Err(error);"
+  },
+  {
+    "name": "cloud: a malformed file is not a problem again",
+    "file": "src/cloud/client.rs",
+    "old": "serde_json::from_slice::<Self>(&content).err().map(|error| {",
+    "new": "serde_json::from_slice::<Self>(&content).err().filter(|_| false).map(|error| {"
+  },
+  {
+    "name": "doctor: the cloud file goes unchecked again",
+    "file": "src/store/diagnostics.rs",
+    "old": "                Some(detail) => DoctorCheck::warned(\"cloud_config\", detail),",
+    "new": "                Some(_) => DoctorCheck::passed(\"cloud_config\"),"
+  },
+  {
+    "name": "opening block: the cloud file is not said again",
+    "file": "src/hooks/mod.rs",
+    "old": "            if let Some(problem) = crate::cloud::ClientConfig::problem(\n                crate::cloud::ClientConfig::path_in(store.data_dir()),\n            ) {\n                context.push_str(&format!(\"\\n\\n{problem}\\n\"));\n            }\n",
+    "new": ""
+  },
+  {
     "name": "search: the prefix stage stops opening words",
     "file": "src/memory/normalize.rs",
     "old": "    fts_terms(query)\n        .into_iter()\n        .map(|term| format!(\"{term}*\"))\n        .collect::<Vec<_>>()\n        .join(\" \")",

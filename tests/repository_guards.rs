@@ -1806,6 +1806,18 @@ fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
         !blocks.is_empty(),
         "{shown} names no block, so this guard is watching nothing"
     );
+    // The record is what says which pages this guard reads: the reverse pass
+    // walks only the files some entry names. Deleting every entry for the page
+    // this test exists for would leave its markers unwatched with the check
+    // above still green, which is the unwatching the guard is here to stop, one
+    // size larger than a deleted entry (#685).
+    let comparison = "docs/comparison.md";
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block["file"].as_str() == Some(comparison)),
+        "{shown} names no block on {comparison}, so nothing compares that page's generated blocks"
+    );
     let offenders = generated_block_offenders(root, blocks);
     assert!(
         offenders.is_empty(),

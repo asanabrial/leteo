@@ -3406,5 +3406,41 @@
     "file": "src/setup/jsonc.rs",
     "old": "    let comment_ends_on_closer_line = text[last.end.max(closer_line)..close].contains(\"*/\");",
     "new": "    let comment_ends_on_closer_line = false;"
+  },
+  {
+    "name": "files: a temporary name's fields need not be numbers",
+    "file": "src/files.rs",
+    "old": "            .all(|field| !field.is_empty() && field.chars().all(|digit| digit.is_ascii_digit()))",
+    "new": "            .all(|field| !field.is_empty())"
+  },
+  {
+    "name": "files: any target counts as the one the temporary was written for",
+    "file": "src/files.rs",
+    "old": "    if !target.ends_with(target_suffix) {\n        return false;\n    }\n    let fields",
+    "new": "    let fields"
+  },
+  {
+    "name": "files: a name without the leading dot is temporary",
+    "file": "src/files.rs",
+    "old": "    let Some(rest) = name.strip_prefix('.') else {\n        return false;\n    };",
+    "new": "    let rest = name;"
+  },
+  {
+    "name": "files: a temporary name may carry more fields",
+    "file": "src/files.rs",
+    "old": "    fields.len() == 2\n",
+    "new": "    fields.len() >= 2\n"
+  },
+  {
+    "name": "hooks: a busy capture is spooled again beside the entry it already has",
+    "file": "src/hooks/mod.rs",
+    "old": "                            pending.is_some()\n                                || spool::spool(",
+    "new": "                            spool::spool("
+  },
+  {
+    "name": "hooks: a capture a retry cannot mend keeps its entry",
+    "file": "src/hooks/mod.rs",
+    "old": "                        } else {\n                            if let Some(path) = &pending {\n                                spool::settle(path);\n                            }\n                            false\n                        };",
+    "new": "                        } else {\n                            false\n                        };"
   }
 ]

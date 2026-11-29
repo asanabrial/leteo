@@ -3484,5 +3484,35 @@
     "file": "tests/repository_guards.rs",
     "old": "            named.push((file, std::fs::read_to_string(root.join(file))));",
     "new": "            named.push((file, std::fs::read_to_string(root.join(\"page.md\"))));"
+  },
+  {
+    "name": "doctor: the observation index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_fts_integrity\") && writable {",
+    "new": "        if want(\"observation_fts_integrity\") {"
+  },
+  {
+    "name": "doctor: the prompt index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"prompt_fts_integrity\") && writable {",
+    "new": "        if want(\"prompt_fts_integrity\") {"
+  },
+  {
+    "name": "doctor: the unstemmed index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_exact_fts_integrity\") && writable {",
+    "new": "        if want(\"observation_exact_fts_integrity\") {"
+  },
+  {
+    "name": "doctor: the stems index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_stems_fts_integrity\") && writable {",
+    "new": "        if want(\"observation_stems_fts_integrity\") {"
+  },
+  {
+    "name": "doctor: nothing is read-only, so every writing check runs",
+    "file": "src/store/diagnostics.rs",
+    "old": "        let writable = matches!(read_only, Ok(false));",
+    "new": "        let writable = true;"
   }
 ]

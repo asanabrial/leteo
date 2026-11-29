@@ -44,6 +44,11 @@ All notable changes to Leteo are documented in this file.
   moving to the new one, and a block comment that ends on the closing brace's
   line no longer swallows the entry it was meant to sit beside. Uninstall also
   drops the `hooks` member when Leteo's were the only entries in it (#552).
+- **A read-only store's report no longer contradicts itself.** `leteo doctor`
+  on a database file that cannot be written said every check that writes was
+  skipped, and then listed four full-text index checks that had failed for want
+  of a write. The four are now skipped with the rest, so the report carries
+  `store_writable`'s sentence and no index verdict it could not reach (#657).
 
 - **A fast burst of keys in the search line is typing, not a paste.** While the
   query line has the keys, the characters that queued up in one delivery go in

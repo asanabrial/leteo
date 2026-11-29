@@ -372,14 +372,21 @@ impl Store {
             record(DoctorCheck::passed("store_readable"));
         }
 
-        // Whether the file can be written at all, asked before the checks that
-        // have to write. A read-only copy used to be answered as four broken
-        // full-text indexes — `could not be checked: attempt to write a
-        // readonly database`, with no file and no permission named — which
-        // sends somebody to rebuild an index over a file that is simply not
-        // writable, and rebuilds it into nothing (#513).
+        // Whether the file can be written at all, asked once and kept: this
+        // check reports it, and the four index checks that write run only when
+        // it says the file can be written.
+        //
+        // A read-only copy used to be answered as four broken full-text
+        // indexes — `could not be checked: attempt to write a readonly
+        // database`, with no file and no permission named — which sends
+        // somebody to rebuild an index over a file that is simply not
+        // writable, and rebuilds it into nothing (#513). Then the sentence
+        // below said every writing check was skipped while those four still
+        // ran, so the report contradicted itself (#657).
+        let read_only = self.connection.is_readonly("main");
+        let writable = matches!(read_only, Ok(false));
         if want("store_writable") {
-            record(match self.connection.is_readonly("main") {
+            record(match &read_only {
                 Ok(false) => DoctorCheck::passed("store_writable"),
                 Ok(true) => DoctorCheck::failed(
                     "store_writable",
@@ -391,7 +398,7 @@ impl Store {
                     ),
                 ),
                 Err(error) => {
-                    could_not_run("store_writable", "whether the store can be written", &error)
+                    could_not_run("store_writable", "whether the store can be written", error)
                 }
             });
         }
@@ -480,7 +487,7 @@ impl Store {
                 )),
             }
         }
-        if want("observation_fts_integrity") {
+        if want("observation_fts_integrity") && writable {
             let detail = check_index("observations_fts", "observation");
             record(match &detail {
                 None => DoctorCheck::passed("observation_fts_integrity"),
@@ -488,7 +495,7 @@ impl Store {
             });
             observation_fts_ok = Some(detail.is_none());
         }
-        if want("prompt_fts_integrity") {
+        if want("prompt_fts_integrity") && writable {
             let detail = check_index("prompts_fts", "prompt");
             record(match &detail {
                 None => DoctorCheck::passed("prompt_fts_integrity"),
@@ -512,7 +519,7 @@ impl Store {
                 ),
             });
         }
-        if want("observation_exact_fts_integrity") {
+        if want("observation_exact_fts_integrity") && writable {
             let detail = check_index("observations_exact", "unstemmed observation");
             record(match &detail {
                 None => DoctorCheck::passed("observation_exact_fts_integrity"),
@@ -540,7 +547,7 @@ impl Store {
                 ),
             });
         }
-        if want("observation_stems_fts_integrity") {
+        if want("observation_stems_fts_integrity") && writable {
             let detail = check_index("observations_stemmed", "Snowball observation");
             record(match &detail {
                 None => DoctorCheck::passed("observation_stems_fts_integrity"),

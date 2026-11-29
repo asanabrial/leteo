@@ -3290,25 +3290,37 @@
   {
     "name": "keys: a key that ends the run stops ending it",
     "file": "src/tui/mod.rs",
-    "old": "        after_leaving = typing && app.focus != Focus::Query;",
-    "new": "        after_leaving = false;"
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;",
+    "new": "        if typing && app.focus != Focus::Query && false {\n            after_leaving = true;"
   },
   {
-    "name": "keys: the text behind a leaving key is typed rather than joined",
+    "name": "keys: the run of text ends again behind a key that acted",
     "file": "src/tui/mod.rs",
-    "old": "    let focus = app.focus;\n    let action = app.paste(&text);\n    app.focus = focus;\n    action",
-    "new": "    let _ = app.focus;\n    app.type_text(&text)"
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;\n            joined = matches!(key.code, KeyCode::Enter);\n        }",
+    "new": "        after_leaving = typing && app.focus != Focus::Query;\n        if after_leaving {\n            joined = matches!(key.code, KeyCode::Enter);\n        }"
+  },
+  {
+    "name": "keys: a line behind Enter is joined as a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.type_text(&text)\n    } else {\n        app.type_text(&text)\n    };"
+  },
+  {
+    "name": "keys: the text behind a leaving key is trimmed like a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.paste(&text)\n    };"
   },
   {
     "name": "keys: the text behind a leaving key takes the line back",
     "file": "src/tui/mod.rs",
-    "old": "    let focus = app.focus;\n    let action = app.paste(&text);\n    app.focus = focus;\n    action",
-    "new": "    app.paste(&text)"
+    "old": "    app.focus = focus;\n    action",
+    "new": "    let _ = focus;\n    action"
   },
   {
     "name": "keys: the keys behind a leaving key are dropped again",
     "file": "src/tui/mod.rs",
-    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => {}",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                // Everything else is still a key: an arrow behind the one that\n                // left the line moves the list, and the run of text it\n                // interrupted keeps going afterwards.\n                _ => {}",
     "new": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => continue,"
   },
   {

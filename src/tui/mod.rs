@@ -141,12 +141,13 @@ fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
 /// left the line, and the two letters behind it used to answer a delete window
 /// nobody saw (#529).
 ///
-/// What follows is inserted the way a block is — folded to a line and joined
-/// with the space the break would have been — and the keys it arrived with stay
-/// in hand: a line break in a copy is a space between its words, and a person
-/// who has just left the line still has the list's keys.
+/// Text behind an Enter is a new line and joins the one before it; text behind
+/// an Esc is the rest of the same line and is typed. Either way the keys stay
+/// where the leaving key put them, so the key somebody pressed is not undone by
+/// the text that queued up behind it.
 fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
     let mut after_leaving = false;
+    let mut joined = false;
     let mut held = String::new();
     for key in keys {
         if after_leaving {
@@ -163,10 +164,13 @@ fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
                     held.push('\n');
                     continue;
                 }
+                // Everything else is still a key: an arrow behind the one that
+                // left the line moves the list, and the run of text it
+                // interrupted keeps going afterwards.
                 _ => {}
             }
         }
-        let action = settle(app, &mut held);
+        let action = settle(app, &mut held, joined);
         if apply_action(app, store, action) {
             return true;
         }
@@ -175,26 +179,33 @@ fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
         if apply_action(app, store, action) {
             return true;
         }
-        after_leaving = typing && app.focus != Focus::Query;
+        if typing && app.focus != Focus::Query {
+            after_leaving = true;
+            joined = matches!(key.code, KeyCode::Enter);
+        }
     }
-    let action = settle(app, &mut held);
+    let action = settle(app, &mut held, joined);
     apply_action(app, store, action)
 }
 
-/// Puts the text a burst carried behind a key into the query, and leaves the
-/// keys where they were.
+/// Puts the text a burst carried behind a key into the query.
 ///
-/// The insertion is a paste's, because a run that crossed a line break is a
-/// block: `first line` and `second line` have to stay two words. The focus is
-/// put back afterwards, so the key somebody pressed to leave the line is not
-/// undone by the text that queued up behind it.
-fn settle(app: &mut App, held: &mut String) -> Action {
+/// A line break makes what follows a block, so it is inserted the way a paste
+/// is — folded to one line and joined with the space the break would have been,
+/// which keeps `first line` and `second line` two words. Text behind an Esc is
+/// the rest of the line somebody was typing: it is appended exactly, so a space
+/// at either end of it survives.
+fn settle(app: &mut App, held: &mut String, joined: bool) -> Action {
     if held.is_empty() {
         return Action::None;
     }
     let text = std::mem::take(held);
     let focus = app.focus;
-    let action = app.paste(&text);
+    let action = if joined {
+        app.paste(&text)
+    } else {
+        app.type_text(&text)
+    };
     app.focus = focus;
     action
 }

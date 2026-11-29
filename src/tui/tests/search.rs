@@ -728,7 +728,10 @@ fn an_escape_that_leads_a_burst_does_not_delete_the_memory() {
         "the memory under the cursor is still there"
     );
     assert!(app.pending.is_none(), "no delete window was raised");
-    assert_eq!(app.query, "a dy", "the letters went in as text");
+    assert_eq!(
+        app.query, "ady",
+        "the letters continue the line Esc left, as typed"
+    );
     assert_eq!(
         app.focus,
         Focus::List,
@@ -859,6 +862,65 @@ fn an_arrow_behind_an_escape_still_moves_the_list() {
     ));
     assert_eq!(app.focus, Focus::List);
     assert_eq!(app.recent_selected, 1, "the arrow moved the list");
+}
+
+/// A key that fell through after the line was left keeps the text as text.
+///
+/// The arrow behind Esc acts, and the letters behind the arrow are still the
+/// rest of what somebody typed: the first shape of this rule reset the
+/// run-ending state on the acting key, so `Esc, Down, d, y` put `d` and `y`
+/// back in the dashboard's hands and deleted the memory under the cursor.
+#[test]
+fn letters_after_a_key_behind_an_escape_are_still_text() {
+    let (_temp, mut store) = store_of(4);
+    let mut app = App::load(&mut store).unwrap();
+    app.navigate(Page::Dashboard);
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Esc)),
+        Event::Key(key(KeyCode::Down)),
+        Event::Key(key(KeyCode::Char('d'))),
+        Event::Key(key(KeyCode::Char('y'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert!(app.pending.is_none(), "no delete window was raised");
+    assert_eq!(store.count_observations(None).unwrap(), 4);
+    assert_eq!(app.query, "dy", "the letters are the rest of the text");
+    assert_eq!(
+        app.focus,
+        Focus::List,
+        "and the Esc that left the line stands"
+    );
+}
+
+/// Spaces typed behind an Esc are part of the line, not padding.
+///
+/// Text behind Enter is a block and is joined and trimmed like one; text behind
+/// Esc continues the line that Esc left, so a space somebody pressed at either
+/// end of it is theirs.
+#[test]
+fn spaces_typed_behind_an_escape_survive() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Esc)),
+        Event::Key(key(KeyCode::Char(' '))),
+        Event::Key(key(KeyCode::Char('b'))),
+        Event::Key(key(KeyCode::Char(' '))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, " b ");
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.

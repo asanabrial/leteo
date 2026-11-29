@@ -482,20 +482,32 @@ fn doctor_names_a_read_only_file_as_read_only() {
     }
 
     // A request for one index check and not for `store_writable` still says why
-    // the check did not run. It used to answer with an empty report, which reads
-    // as a pass for a check nobody made (#687).
-    let (scoped, _) = store
-        .doctor_scoped(Some("observation_fts_integrity"), None)
-        .unwrap();
-    assert_eq!(scoped.checks.len(), 1, "{:?}", scoped.checks);
-    let check = &scoped.checks[0];
-    assert_eq!(check.code, "observation_fts_integrity");
-    assert!(!check.ok, "{check:?}");
-    let detail = check.detail.as_deref().unwrap_or_default();
-    assert!(
-        detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
-        "the line names the file and what stopped it: {detail}"
-    );
+    // the check did not run, and the report it comes in is not a pass. It used to
+    // answer with an empty report, which reads as a pass for a check nobody made
+    // (#687); each of the four has its own branch, so each is asked for alone
+    // (#697).
+    for scoped_code in [
+        "observation_fts_integrity",
+        "prompt_fts_integrity",
+        "observation_exact_fts_integrity",
+        "observation_stems_fts_integrity",
+    ] {
+        let (scoped, _) = store.doctor_scoped(Some(scoped_code), None).unwrap();
+        assert_eq!(scoped.checks.len(), 1, "{scoped_code}: {:?}", scoped.checks);
+        let check = &scoped.checks[0];
+        assert_eq!(check.code, scoped_code);
+        assert!(!check.ok, "{scoped_code}: {check:?}");
+        let detail = check.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
+            "{scoped_code} names the file and what stopped it: {detail}"
+        );
+        assert!(
+            !scoped.healthy,
+            "a check that did not run is not a pass, and a report of one cannot be healthy: \
+             {scoped_code}"
+        );
+    }
 
     drop(store);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

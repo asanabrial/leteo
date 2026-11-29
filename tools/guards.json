@@ -3580,5 +3580,11 @@
     "file": "src/tui/mod.rs",
     "old": "                KeyCode::Enter | KeyCode::Tab => {",
     "new": "                KeyCode::Enter => {"
+  },
+  {
+    "name": "doctor: a check that could not run is only a warning",
+    "file": "src/store/diagnostics.rs",
+    "old": "    DoctorCheck::failed(code, format!(\"{what} could not be checked: {error}\"))",
+    "new": "    DoctorCheck::warned(code, format!(\"{what} could not be checked: {error}\"))"
   }
 ]

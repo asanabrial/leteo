@@ -969,6 +969,101 @@ fn a_tab_in_a_typed_burst_separates_words() {
     assert_eq!(app.query, "a b");
 }
 
+/// A Tab is text wherever it is pressed while the query line has the keys: a
+/// lone one separates the words around it exactly as a burst's does, and where
+/// the delivery boundary falls is not part of the rule.
+#[test]
+fn a_tab_alone_is_the_same_word_boundary_as_one_in_a_burst() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(Event::Key(key(KeyCode::Tab)), Vec::new(), Focus::Query)
+    ));
+    assert_eq!(app.query, " ", "a lone Tab separates the words around it");
+
+    let (mut one_at_a_time, mut one_delivery) = (test_app(), test_app());
+    for app in [&mut one_at_a_time, &mut one_delivery] {
+        app.handle_key(key(KeyCode::Char('/')));
+        app.handle_key(key(KeyCode::Char('a')));
+    }
+    for event in [
+        Event::Key(key(KeyCode::Backspace)),
+        Event::Key(key(KeyCode::Tab)),
+    ] {
+        deliver(
+            &mut one_at_a_time,
+            &mut store,
+            delivery(event, Vec::new(), Focus::Query),
+        );
+    }
+    assert!(!deliver(
+        &mut one_delivery,
+        &mut store,
+        delivery(
+            Event::Key(key(KeyCode::Backspace)),
+            vec![Event::Key(key(KeyCode::Tab))],
+            Focus::Query
+        )
+    ));
+    assert_eq!(
+        one_delivery.query, one_at_a_time.query,
+        "the delivery boundary is not part of the rule"
+    );
+    assert_eq!(one_delivery.query, " ");
+}
+
+/// An Enter or a Tab behind the key that left the line is text, not the key it
+/// would be on its own: a blank line a copy carries joins the words beside it
+/// instead of opening the memory under the cursor.
+#[test]
+fn an_enter_behind_the_key_that_left_the_line_is_text() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Char('b')));
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(
+            Event::Key(key(KeyCode::Esc)),
+            vec![Event::Key(key(KeyCode::Enter))],
+            Focus::Query
+        )
+    ));
+    assert_eq!(
+        app.query, "ab ",
+        "the Enter behind the Esc is the space the break would have been"
+    );
+    assert_eq!(app.page, Page::Dashboard, "no memory was opened");
+
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(
+            Event::Key(key(KeyCode::Enter)),
+            vec![Event::Key(key(KeyCode::Enter))],
+            Focus::Query
+        )
+    ));
+    assert_eq!(
+        app.query, "a",
+        "and a blank line between two blocks adds no word: the block behind the\n\
+         Enter is empty"
+    );
+    assert_eq!(app.page, Page::Dashboard, "no memory was opened");
+}
+
 /// Copied text and pressed characters keep the order they arrived in.
 #[test]
 fn a_bracketed_paste_and_the_keys_beside_it_keep_their_order() {
@@ -987,6 +1082,71 @@ fn a_bracketed_paste_and_the_keys_beside_it_keep_their_order() {
         delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List)
     ));
     assert_eq!(app.query, "a b c d");
+}
+
+/// The order is the arrival order on either side of a paste, and a key that
+/// carries no text still does its own work beside one.
+#[test]
+fn keys_arriving_before_a_paste_keep_their_order_and_still_act() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('x'))),
+        Event::Key(key(KeyCode::Tab)),
+        Event::Paste("a\nb".to_owned()),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List)
+    ));
+    assert_eq!(
+        app.query, "x a b",
+        "what arrived before the paste is before it, and the Tab beside it is\n\
+         still a word boundary"
+    );
+
+    // A key that arrived before the copy works on what was there before it, not
+    // on what the copy brings: a Backspace ahead of a paste deletes the letter
+    // that was already typed.
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Backspace)),
+        Event::Paste("bc".to_owned()),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(
+        app.query, "bc",
+        "the Backspace deleted what was typed, and the copy landed after it"
+    );
+
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+
+    let burst = [
+        Event::Paste("bc".to_owned()),
+        Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(
+        app.query, "",
+        "a Ctrl chord beside a paste still acts, after the text lands"
+    );
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.

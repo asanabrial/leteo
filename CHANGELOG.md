@@ -49,6 +49,14 @@ All notable changes to Leteo are documented in this file.
   skipped, and then listed four full-text index checks that had failed for want
   of a write. The four are now skipped with the rest, so the report carries
   `store_writable`'s sentence and no index verdict it could not reach (#657).
+- **A merge is refused only for the keys it would share.** `mem_merge_projects`
+  and `projects consolidate` refused every merge into a project that already
+  held two memories under one topic key — the state an older build committed,
+  and the one `doctor` reports — and the error blamed the merge for a pair it
+  had not touched. A merge now compares the shared groups before and after the
+  move and refuses only the ones it creates or enlarges; `doctor` keeps
+  reporting the pair that was already there (#661).
+>>>>>>> 5f443c0 (Refuse a merge only for the keys it would share)
 
 - **A fast burst of keys in the search line is typing, not a paste.** While the
   query line has the keys, the characters that queued up in one delivery go in

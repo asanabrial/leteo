@@ -1266,6 +1266,83 @@ fn a_merge_that_would_share_a_key_is_refused_and_doctor_still_catches_one() {
         revised, 1,
         "one of them took the save and the other did not: {before:?} then {after:?}"
     );
+
+    // A merge that brings no key is not refused by the pair it inherited: the
+    // group was there before the merge, and the merge did not touch it. Every
+    // earlier merge into this project was refused for it, naming an operation
+    // that had moved nothing (#661).
+    store
+        .create_session("s-tercero", "tercero", "C:/repo")
+        .unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-tercero".to_owned(),
+            kind: "decision".to_owned(),
+            title: "What tercero decided".to_owned(),
+            content: "with no topic key at all".to_owned(),
+            tool_name: None,
+            project: Some("tercero".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let merged = store
+        .merge_projects(&["tercero".to_owned()], "uno")
+        .expect("a merge that brings no key is not the pair's doing");
+    assert_eq!(merged.sources_merged, vec!["tercero".to_owned()]);
+    let still_reported = store.doctor().unwrap();
+    assert!(
+        still_reported
+            .checks
+            .iter()
+            .any(|check| check.code == "topic_key_uniqueness" && !check.ok),
+        "and the pair is still the store's finding: {still_reported:?}"
+    );
+
+    // A merge that brings a third memory under the shared key is refused: it
+    // does not create the group, but it makes the loss larger, which is the
+    // same loss.
+    store
+        .create_session("s-cuatro", "cuatro", "C:/repo")
+        .unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-cuatro".to_owned(),
+            kind: "decision".to_owned(),
+            title: "A fourth voice on the same key".to_owned(),
+            content: "which the merge would add to the pair".to_owned(),
+            tool_name: None,
+            project: Some("cuatro".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: Some("shared/key".to_owned()),
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let worse = store
+        .merge_projects(&["cuatro".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            worse,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "a merge that enlarges the pair names the key it shares: {worse}"
+    );
+    let untouched: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM observations
+              WHERE deleted_at IS NULL AND ifnull(project, '') = 'cuatro'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(untouched, 1, "and nothing moved");
 }
 
 /// The live memories under one key, as (id, revision_count).

@@ -3358,5 +3358,17 @@
     "file": "src/tui/mod.rs",
     "old": "            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
     "new": "            if !chunk.is_empty() && copied && false {"
+  },
+  {
+    "name": "drift gate: the save door files under the detected name again",
+    "file": "src/cli/mod.rs",
+    "old": "            let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;\n            // The same attribution the tool makes, on the other door into the",
+    "new": "            let session = resolve_write_session(&mut store, session, project, Filing::Elsewhere)?;\n            // The same attribution the tool makes, on the other door into the"
+  },
+  {
+    "name": "drift gate: the prompt door files under the detected name again",
+    "file": "src/cli/mod.rs",
+    "old": "            let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;\n            print_json(&store.add_prompt(AddPrompt {",
+    "new": "            let session = resolve_write_session(&mut store, session, project, Filing::Elsewhere)?;\n            print_json(&store.add_prompt(AddPrompt {"
   }
 ]

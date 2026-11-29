@@ -1692,58 +1692,99 @@ fn every_ranking_input_is_watched() {
 /// the generator wrote, never that the run was faithful — this repository has no
 /// way to know that second thing, and saying so here is the difference between a
 /// guard and a claim.
-/// What is wrong with the generated blocks on one page, given what is recorded.
+/// What is wrong with the recorded generated blocks, given the files they name.
 ///
 /// Split out of the guard so its own failure can be shown: what it protects is
 /// a number typed into a generated block between two runs of a generator no CI
 /// machine can repeat, and a comparison that could only run against the real
 /// page could never be watched failing.
-fn generated_block_offenders(page: &Path, blocks: &[serde_json::Value]) -> Vec<String> {
+///
+/// It takes the whole record and the root every `file` is relative to, never a
+/// list a caller has already filtered (#652). The filter this replaced kept only
+/// the entries naming `docs/comparison.md` and dropped the rest without a word,
+/// so an entry naming another page — or with a mistyped `file` — was recorded,
+/// never compared, and still read as verified.
+fn generated_block_offenders(root: &Path, blocks: &[serde_json::Value]) -> Vec<String> {
     use sha2::{Digest, Sha256};
 
-    let shown = page.display();
-    let text = std::fs::read_to_string(page).unwrap_or_else(|error| panic!("{shown}: {error}"));
-    let mut offenders = Vec::new();
+    // Each named file is read once: the entries are checked per file, and the
+    // reverse pass below has to look at every page an entry watches rather than
+    // only at one.
+    let mut named: Vec<(&str, std::io::Result<String>)> = Vec::new();
     for block in blocks {
-        let field = |key: &str| -> &str {
-            block[key]
-                .as_str()
-                .unwrap_or_else(|| panic!("{shown} has an entry with no `{key}`"))
-        };
-        let (file, begin, end, expected) =
-            (field("file"), field("begin"), field("end"), field("sha256"));
-        let Some(after_begin) = text.find(begin).map(|at| at + begin.len()) else {
-            offenders.push(format!("{file} carries no `{begin}`"));
-            continue;
-        };
-        let rest = &text[after_begin..];
-        let Some(length) = rest.find(end) else {
-            offenders.push(format!("{file} opens `{begin}` and never closes it"));
-            continue;
-        };
-        // The digest covers the bytes between the markers, which is what
-        // `write_generated` hashes: the newline it puts above and below the
-        // block are part of it.
-        let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
-        if digest != expected {
-            offenders.push(format!("{file} between `{begin}` and `{end}`"));
+        let file = block["file"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a recorded block has no `file`"));
+        if !named.iter().any(|(name, _)| *name == file) {
+            named.push((file, std::fs::read_to_string(root.join(file))));
         }
     }
-    // A block the page carries and the digest file does not name is a block
-    // nothing compares: deleting one entry is enough to stop watching it, and
-    // asserting the list is non-empty still passes.
-    for line in text.lines() {
-        let line = line.trim_end();
-        if !line.contains("BEGIN GENERATED") {
-            continue;
-        }
-        if !blocks
-            .iter()
-            .any(|block| block["begin"].as_str() == Some(line))
-        {
+
+    let mut offenders = Vec::new();
+    for (file, text) in &named {
+        let Ok(text) = text else {
+            let error = text.as_ref().unwrap_err();
             offenders.push(format!(
-                "{shown} carries `{line}` and nothing records its bytes"
+                "{file} is named by a recorded block and cannot be read: {error}"
             ));
+            continue;
+        };
+        for block in blocks.iter().filter(|block| block["file"] == *file) {
+            let field = |key: &str| -> &str {
+                block[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{file} has an entry with no `{key}`"))
+            };
+            let (begin, end, expected) = (field("begin"), field("end"), field("sha256"));
+            // `write_generated` splits the page at the first `begin` and records
+            // one entry per marker, so a marker appearing twice can only have
+            // come from a hand edit, and hashing the first block twice would
+            // leave the second copy unchecked. `find` alone did exactly that.
+            match text.matches(begin).count() {
+                0 => {
+                    offenders.push(format!("{file} carries no `{begin}`"));
+                    continue;
+                }
+                1 => {}
+                times => {
+                    offenders.push(format!(
+                        "{file} carries `{begin}` {times} times; a marker written twice leaves the second block unchecked"
+                    ));
+                    continue;
+                }
+            }
+            let after_begin = text.find(begin).expect("one occurrence") + begin.len();
+            let rest = &text[after_begin..];
+            let Some(length) = rest.find(end) else {
+                offenders.push(format!("{file} opens `{begin}` and never closes it"));
+                continue;
+            };
+            // The digest covers the bytes between the markers, which is what
+            // `write_generated` hashes: the newline it puts above and below the
+            // block are part of it.
+            let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
+            if digest != expected {
+                offenders.push(format!("{file} between `{begin}` and `{end}`"));
+            }
+        }
+        // A block a page carries and the record does not name *for that page* is
+        // a block nothing compares: deleting one entry is enough to stop
+        // watching it, and asserting the list is non-empty still passes. The
+        // file is part of the key because a marker recorded for one page says
+        // nothing about the same marker on another.
+        for line in text.lines() {
+            let line = line.trim_end();
+            if !line.contains("BEGIN GENERATED") {
+                continue;
+            }
+            let recorded = blocks.iter().any(|block| {
+                block["file"].as_str() == Some(*file) && block["begin"].as_str() == Some(line)
+            });
+            if !recorded {
+                offenders.push(format!(
+                    "{file} carries `{line}` and nothing records its bytes"
+                ));
+            }
         }
     }
     offenders
@@ -1765,19 +1806,7 @@ fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
         !blocks.is_empty(),
         "{shown} names no block, so this guard is watching nothing"
     );
-    let page = root.join("docs").join("comparison.md");
-    let for_this_page: Vec<serde_json::Value> = blocks
-        .iter()
-        .filter(|block| block["file"] == "docs/comparison.md")
-        .cloned()
-        .collect();
-    assert!(
-        !for_this_page.is_empty(),
-        "{shown} names no block on {}",
-        page.display()
-    );
-
-    let offenders = generated_block_offenders(&page, &for_this_page);
+    let offenders = generated_block_offenders(root, blocks);
     assert!(
         offenders.is_empty(),
         "these generated blocks are not the bytes the generator wrote: {offenders:?}. 
@@ -1799,30 +1828,33 @@ fn the_generated_block_guard_names_a_tampered_block_an_unclosed_one_and_an_unwat
     use tempfile::TempDir;
 
     let temp = TempDir::new().unwrap();
-    let page = temp.path().join("page.md");
+    let root = temp.path();
+    let page = root.join("page.md");
     let begin = "<!-- BEGIN GENERATED: compare.py -->";
     let end = "<!-- END GENERATED: compare.py -->";
     let body = "\n| a | 1 |\n";
-    let digest = hex::encode(Sha256::digest(body.as_bytes()));
-    let entry = serde_json::json!([{
-        "file": "page.md",
-        "begin": begin,
-        "end": end,
-        "sha256": digest,
-    }]);
-    let blocks = entry.as_array().unwrap();
+    let digest = |body: &str| hex::encode(Sha256::digest(body.as_bytes()));
+    let entry = |file: &str, begin: &str, end: &str, body: &str| {
+        serde_json::json!({
+            "file": file,
+            "begin": begin,
+            "end": end,
+            "sha256": digest(body),
+        })
+    };
+    let record = |page: &str| [entry(page, begin, end, body)];
     let clean = format!("prose\n{begin}{body}{end}\nmore prose\n");
 
     std::fs::write(&page, &clean).unwrap();
     assert!(
-        generated_block_offenders(&page, blocks).is_empty(),
+        generated_block_offenders(root, &record("page.md")).is_empty(),
         "a faithful page must pass"
     );
 
     let tampered = clean.replace("| a | 1 |", "| a | 2 |");
     std::fs::write(&page, &tampered).unwrap();
     assert_eq!(
-        generated_block_offenders(&page, blocks),
+        generated_block_offenders(root, &record("page.md")),
         vec![format!("page.md between `{begin}` and `{end}`")],
         "one digit typed into the block has to name the block"
     );
@@ -1830,7 +1862,7 @@ fn the_generated_block_guard_names_a_tampered_block_an_unclosed_one_and_an_unwat
     let unclosed = format!("prose\n{begin}{body}");
     std::fs::write(&page, &unclosed).unwrap();
     assert_eq!(
-        generated_block_offenders(&page, blocks),
+        generated_block_offenders(root, &record("page.md")),
         vec![format!("page.md opens `{begin}` and never closes it")],
         "an end marker taken away has to be its own sentence"
     );
@@ -1838,12 +1870,70 @@ fn the_generated_block_guard_names_a_tampered_block_an_unclosed_one_and_an_unwat
     let extra = format!("{clean}<!-- BEGIN GENERATED: nothing.py -->\nbody\n");
     std::fs::write(&page, &extra).unwrap();
     assert_eq!(
-        generated_block_offenders(&page, blocks),
-        vec![format!(
-            "{} carries `<!-- BEGIN GENERATED: nothing.py -->` and nothing records its bytes",
-            page.display()
-        )],
+        generated_block_offenders(root, &record("page.md")),
+        vec![
+            "page.md carries `<!-- BEGIN GENERATED: nothing.py -->` and nothing records its bytes"
+                .to_owned()
+        ],
         "a block no entry names has to be reported, or deleting the entry is enough to stop watching it"
+    );
+
+    // The second marker used to be invisible: `text.find` reached the first
+    // block, and the reverse pass counted the duplicate as recorded because an
+    // entry names the marker.
+    let twice = format!("{begin}{body}{end}\n{begin}{body}{end}\n");
+    std::fs::write(&page, &twice).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("page.md")),
+        vec![format!(
+            "page.md carries `{begin}` 2 times; a marker written twice leaves the second block unchecked"
+        )],
+        "a marker written twice has to be reported, not hashed once"
+    );
+
+    // An entry naming another page is compared there. The filter that dropped
+    // it was how a recorded page stopped being watched without a word.
+    let other = root.join("other.md");
+    std::fs::write(&other, &clean).unwrap();
+    assert!(
+        generated_block_offenders(root, &record("other.md")).is_empty(),
+        "a page named by an entry is compared where it lives"
+    );
+    std::fs::write(&other, &tampered).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("other.md")),
+        vec![format!("other.md between `{begin}` and `{end}`")],
+        "and a change on that page is named for it, not for the comparison page"
+    );
+
+    // An entry whose file is not a readable file is named, not skipped.
+    let missing = generated_block_offenders(root, &record("missing.md"));
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("missing.md is named by a recorded block and cannot be read"),
+        "{missing:?}"
+    );
+
+    // A marker is recorded for one page or another, never for both at once: the
+    // reverse pass reads the record's `file` and not the marker alone.
+    let elsewhere = "<!-- BEGIN GENERATED: nothing.py -->";
+    let elsewhere_end = "<!-- END GENERATED: nothing.py -->";
+    let both = format!("{begin}{body}{end}\n{elsewhere}{body}{elsewhere_end}\n");
+    std::fs::write(&page, &both).unwrap();
+    std::fs::write(&other, &both).unwrap();
+    assert_eq!(
+        generated_block_offenders(
+            root,
+            &[
+                entry("page.md", begin, end, body),
+                entry("other.md", begin, end, body),
+                entry("other.md", elsewhere, elsewhere_end, body),
+            ],
+        ),
+        vec![format!(
+            "page.md carries `{elsewhere}` and nothing records its bytes"
+        )],
+        "a marker recorded for another page does not record this one"
     );
 }
 

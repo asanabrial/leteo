@@ -3950,6 +3950,112 @@ fn a_capture_that_meets_a_held_store_is_kept_once_it_is_free() {
     );
 }
 
+/// A busy store with nowhere to spool says the text is gone, not kept.
+///
+/// The capture is written beside the database before the store is asked to keep
+/// it, and the busy path reuses that entry rather than writing a second copy.
+/// When there is no entry — the spool could not be written at all — the fallback
+/// write fails the same way, and the report must not promise a replay that has
+/// nothing to replay (#665).
+#[test]
+fn a_capture_with_no_entry_to_keep_says_the_text_is_gone() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let database = store.database_path().to_path_buf();
+    let data_dir = store.data_dir().to_path_buf();
+    // The spool is `hooks/spool` under the data directory, and a file at
+    // `hooks` leaves no directory for either the first or the second write.
+    std::fs::write(data_dir.join("hooks"), b"not a directory").unwrap();
+    drop(store);
+
+    let holder = rusqlite::Connection::open(&database).unwrap();
+    holder
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut store = Store::open(StoreConfig {
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..StoreConfig::new(&database)
+    })
+    .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning with nowhere to wait for the store"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("mem_capture_passive"),
+        "the only thing the agent can do is send the words it still has: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "nothing was kept, so nothing may be promised: {said:?}"
+    );
+    assert!(
+        !spool::directory(&data_dir).exists(),
+        "and there is no entry to replay"
+    );
+
+    holder.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A refusal a retry cannot mend takes the entry back with it.
+///
+/// The capture is spooled before the store is asked so that a killed hook keeps
+/// the whole text. A cause a retry cannot mend is the one case where that entry
+/// would be replayed for ever against a store that will refuse it the same way,
+/// so the entry goes with the capture, and the report says the words are gone
+/// rather than kept (#665).
+#[test]
+fn a_capture_refused_for_a_reason_a_retry_cannot_mend_leaves_no_entry() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let spool_dir = spool::directory(store.data_dir());
+    // Read-only rather than busy: no retry mends it, and `is_busy` answers
+    // false, which is the arm under test.
+    store
+        .connection()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning the store cannot take at all"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("run `leteo doctor`"),
+        "a cause a retry cannot mend points at the repair: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "and does not promise a replay: {said:?}"
+    );
+    assert_eq!(
+        spool::pending(&spool_dir).unwrap().entries,
+        0,
+        "the entry went back with the capture"
+    );
+}
+
 /// A spooled capture can name a session that does not exist yet, and replay
 /// creates it from the entry. An entry written by a build that recorded `.`
 /// must not bring the relative directory back.

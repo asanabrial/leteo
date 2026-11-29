@@ -5424,10 +5424,22 @@ fn ending_a_session_twice_keeps_the_summary_it_has() {
             .arg(temp.path()),
     );
     let closed_by_the_hook = run_json(leteo(&database).arg("session-end").arg("s2"));
-    let ended_at = closed_by_the_hook["ended_at"]
-        .as_str()
-        .expect("a closed session has an end time")
-        .to_owned();
+    assert!(
+        closed_by_the_hook["ended_at"].is_string(),
+        "a closed session has an end time: {closed_by_the_hook}"
+    );
+
+    // A fixed end time, so the assertion below cannot pass by both writes
+    // landing in the same second — `datetime('now')` has one-second resolution
+    // and the two commands run back to back, which made this check pass whether
+    // or not the time was preserved (#692).
+    rusqlite::Connection::open(&database)
+        .expect("open the store directly")
+        .execute(
+            "UPDATE sessions SET ended_at = '2000-01-01 00:00:00' WHERE id = 's2'",
+            [],
+        )
+        .unwrap();
 
     let summary = run_json(
         leteo(&database)
@@ -5441,7 +5453,7 @@ fn ending_a_session_twice_keeps_the_summary_it_has() {
         "the first summary after a bare end is recorded: {summary}"
     );
     assert_eq!(
-        summary["ended_at"], ended_at,
+        summary["ended_at"], "2000-01-01 00:00:00",
         "and the end time stays the one the hook wrote: {summary}"
     );
 }

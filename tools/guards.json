@@ -80,8 +80,8 @@
   {
     "name": "cloud: a malformed file is not a problem again",
     "file": "src/cloud/client.rs",
-    "old": "serde_json::from_slice::<Self>(&content).err().map(|error| {",
-    "new": "serde_json::from_slice::<Self>(&content).err().filter(|_| false).map(|error| {"
+    "old": "        match Self::load(path) {\n            Ok(_) => None,\n            Err(error) => Some(format!(\n                \"{error}, so cloud replication is off; fix that file or run `leteo cloud config clear`, and every memory tool works without it\"\n            )),\n        }\n",
+    "new": "        let _ = Self::load(path);\n        None\n"
   },
   {
     "name": "doctor: the cloud file goes unchecked again",
@@ -3538,5 +3538,17 @@
     "file": "src/store/diagnostics.rs",
     "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"\n    ))?;\n    let groups = statement",
     "new": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 0\"\n    ))?;\n    let groups = statement"
+  },
+  {
+    "name": "cloud: a file that could not be read is blamed on its contents",
+    "file": "src/cloud/client.rs",
+    "old": "                write!(formatter, \"{} could not be read: {error}\", path.display())",
+    "new": "                write!(formatter, \"{} could not be parsed: {error}\", path.display())"
+  },
+  {
+    "name": "cloud: a missing file is reported as unreadable",
+    "file": "src/cloud/client.rs",
+    "old": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),",
+    "new": "            Err(_error) if false => Self::default(),"
   }
 ]

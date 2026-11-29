@@ -11,6 +11,46 @@ use crate::memory::normalize;
 pub const CLIENT_CONFIG_FILE: &str = "cloud.json";
 pub const DEFAULT_POLL_INTERVAL_SECONDS: u64 = 30;
 
+/// Why a configuration file cannot be used.
+///
+/// Two ways, because `load` has two: a read that failed and a file that could
+/// not be parsed. The type exists so `problem` and the servers describe the same
+/// failure from one call rather than each reading and parsing the file on its
+/// own (#667).
+#[derive(Debug)]
+pub enum ConfigError {
+    Read {
+        path: PathBuf,
+        error: std::io::Error,
+    },
+    Parse {
+        path: PathBuf,
+        error: serde_json::Error,
+    },
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Read { path, error } => {
+                write!(formatter, "{} could not be read: {error}", path.display())
+            }
+            Self::Parse { path, error } => {
+                write!(formatter, "{} could not be parsed: {error}", path.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Read { error, .. } => Some(error),
+            Self::Parse { error, .. } => Some(error),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClientConfig {
@@ -36,14 +76,21 @@ impl ClientConfig {
         data_directory.as_ref().join(CLIENT_CONFIG_FILE)
     }
 
-    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+    pub fn load(path: impl AsRef<Path>) -> std::result::Result<Self, ConfigError> {
         let path = path.as_ref();
         let mut config = match std::fs::read(path) {
-            Ok(content) => serde_json::from_slice::<Self>(&content)
-                .with_context(|| format!("parse {}", path.display()))?,
+            Ok(content) => {
+                serde_json::from_slice::<Self>(&content).map_err(|error| ConfigError::Parse {
+                    path: path.to_path_buf(),
+                    error,
+                })?
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(error) => {
-                return Err(error).with_context(|| format!("read {}", path.display()));
+                return Err(ConfigError::Read {
+                    path: path.to_path_buf(),
+                    error,
+                });
             }
         };
         config.apply_environment();
@@ -64,19 +111,17 @@ impl ClientConfig {
     /// Neither is a file that parses but is not runnable: that is a complete
     /// configuration with `enabled` false or a field unset, and `doctor` has no
     /// business calling it wrong.
+    ///
+    /// The answer comes from `load` itself, not from a second read and parse
+    /// beside it: the servers turn replication off on a `load` error and log it,
+    /// and this sentence is what `doctor` and the opening block carry, so two
+    /// paths were two ways for the log and the report to describe different
+    /// failures, or for one to fail where the other passed (#667).
     pub fn problem(path: impl AsRef<Path>) -> Option<String> {
-        let path = path.as_ref();
-        match std::fs::read(path) {
-            Ok(content) => serde_json::from_slice::<Self>(&content).err().map(|error| {
-                format!(
-                    "{} could not be parsed, so cloud replication is off: {error}; fix that file or run `leteo cloud config clear`, and every memory tool works without it",
-                    path.display()
-                )
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        match Self::load(path) {
+            Ok(_) => None,
             Err(error) => Some(format!(
-                "{} could not be read, so cloud replication is off: {error}; fix that file or run `leteo cloud config clear`, and every memory tool works without it",
-                path.display()
+                "{error}, so cloud replication is off; fix that file or run `leteo cloud config clear`, and every memory tool works without it"
             )),
         }
     }
@@ -225,6 +270,28 @@ mod tests {
             ClientConfig::problem(&path).is_none(),
             "a file that reads is not the doctor's business, however incomplete"
         );
+
+        // The other way `load` fails, and the branch no test reached: the path
+        // exists and cannot be read. A directory is the portable shape — a
+        // permission bit cannot be arranged on every machine, and Windows says
+        // it differently.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let problem = ClientConfig::problem(&path).expect("a directory cannot be read as a file");
+        assert!(problem.contains("could not be read"), "{problem}");
+        assert!(problem.contains("cloud replication is off"), "{problem}");
+        assert!(
+            problem.contains(&path.display().to_string()),
+            "the file to fix is named: {problem}"
+        );
+
+        // And a file that is not JSON at all, which the report used to name only
+        // through the shared `serde` path.
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, b"{ not json").unwrap();
+        let problem = ClientConfig::problem(&path).expect("a syntactically invalid file");
+        assert!(problem.contains("could not be parsed"), "{problem}");
+        assert!(problem.contains("cloud replication is off"), "{problem}");
     }
 
     #[test]
@@ -312,6 +379,6 @@ mod tests {
 
         let error = ClientConfig::load(&path).unwrap_err().to_string();
 
-        assert!(error.contains("parse"), "{error}");
+        assert!(error.contains("could not be parsed"), "{error}");
     }
 }

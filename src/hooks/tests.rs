@@ -507,6 +507,17 @@ fn a_cloud_file_the_servers_ignore_is_said_in_the_opening_block() {
     );
     assert!(context.contains("could not be parsed"), "{context}");
 
+    // The read-error branch, which only the opening block used to reach through
+    // a report nobody had written a test for. A directory at the path is the
+    // portable shape of a file that cannot be read.
+    std::fs::remove_file(&cloud).unwrap();
+    std::fs::create_dir(&cloud).unwrap();
+    let unreadable = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = unreadable.additional_context.as_deref().unwrap();
+    assert!(context.contains("could not be read"), "{context}");
+    assert!(context.contains("cloud replication is off"), "{context}");
+    std::fs::remove_dir(&cloud).unwrap();
+
     // A file that reads adds no line: a session has no business hearing about
     // a feature that is simply not configured.
     std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();

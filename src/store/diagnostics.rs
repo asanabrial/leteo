@@ -487,21 +487,41 @@ impl Store {
                 )),
             }
         }
-        if want("observation_fts_integrity") && writable {
-            let detail = check_index("observations_fts", "observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_fts_integrity"),
-                Some(detail) => DoctorCheck::failed("observation_fts_integrity", detail.clone()),
-            });
-            observation_fts_ok = Some(detail.is_none());
+        if want("observation_fts_integrity") {
+            if writable {
+                let detail = check_index("observations_fts", "observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_fts_integrity", detail.clone())
+                    }
+                });
+                observation_fts_ok = Some(detail.is_none());
+            } else {
+                record(index_skipped(
+                    "observation_fts_integrity",
+                    "the observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
-        if want("prompt_fts_integrity") && writable {
-            let detail = check_index("prompts_fts", "prompt");
-            record(match &detail {
-                None => DoctorCheck::passed("prompt_fts_integrity"),
-                Some(detail) => DoctorCheck::failed("prompt_fts_integrity", detail.clone()),
-            });
-            prompt_fts_ok = Some(detail.is_none());
+        if want("prompt_fts_integrity") {
+            if writable {
+                let detail = check_index("prompts_fts", "prompt");
+                record(match &detail {
+                    None => DoctorCheck::passed("prompt_fts_integrity"),
+                    Some(detail) => DoctorCheck::failed("prompt_fts_integrity", detail.clone()),
+                });
+                prompt_fts_ok = Some(detail.is_none());
+            } else {
+                record(index_skipped(
+                    "prompt_fts_integrity",
+                    "the prompt index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_fts_sync") {
             record(match &observation_fts_count {
@@ -519,14 +539,23 @@ impl Store {
                 ),
             });
         }
-        if want("observation_exact_fts_integrity") && writable {
-            let detail = check_index("observations_exact", "unstemmed observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_exact_fts_integrity"),
-                Some(detail) => {
-                    DoctorCheck::failed("observation_exact_fts_integrity", detail.clone())
-                }
-            });
+        if want("observation_exact_fts_integrity") {
+            if writable {
+                let detail = check_index("observations_exact", "unstemmed observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_exact_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_exact_fts_integrity", detail.clone())
+                    }
+                });
+            } else {
+                record(index_skipped(
+                    "observation_exact_fts_integrity",
+                    "the unstemmed observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_exact_fts_sync") {
             let exact_fts_rows = indexed_row_count(&self.connection, "observations_exact");
@@ -547,14 +576,23 @@ impl Store {
                 ),
             });
         }
-        if want("observation_stems_fts_integrity") && writable {
-            let detail = check_index("observations_stemmed", "Snowball observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_stems_fts_integrity"),
-                Some(detail) => {
-                    DoctorCheck::failed("observation_stems_fts_integrity", detail.clone())
-                }
-            });
+        if want("observation_stems_fts_integrity") {
+            if writable {
+                let detail = check_index("observations_stemmed", "Snowball observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_stems_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_stems_fts_integrity", detail.clone())
+                    }
+                });
+            } else {
+                record(index_skipped(
+                    "observation_stems_fts_integrity",
+                    "the Snowball observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_stems_sync") {
             // Two counts for this one, because it is two things that can drift:
@@ -1835,6 +1873,35 @@ fn stale_hash_count(connection: &Connection) -> Result<i64, rusqlite::Error> {
 /// the same as having found a fault.
 fn could_not_run(code: &str, what: &str, error: &dyn std::fmt::Display) -> DoctorCheck {
     DoctorCheck::failed(code, format!("{what} could not be checked: {error}"))
+}
+
+/// The line for an index check that did not run because the file cannot be
+/// written.
+///
+/// SQLite's FTS5 integrity check is a write, so a file opened read-only is a
+/// check that cannot be made — and each check says so for itself. It used to be
+/// enough that `store_writable` said it for all of them at once, and that is
+/// still the sentence an unrestricted report carries; but a scoped request that
+/// asked for one index check and not for `store_writable` came back with an
+/// empty list, and an empty list reads as a pass (#687).
+fn index_skipped(
+    code: &str,
+    what: &str,
+    read_only: &Result<bool, rusqlite::Error>,
+    path: &Path,
+) -> DoctorCheck {
+    match read_only {
+        Ok(_) => could_not_run(
+            code,
+            what,
+            &format!(
+                "the database file {} is read-only, and the integrity check writes a row, so \
+                 nothing can be told until it is writable",
+                path.display()
+            ),
+        ),
+        Err(error) => could_not_run(code, what, error),
+    }
 }
 
 /// `PRAGMA integrity_check`'s rows, or the error SQLite answered instead.

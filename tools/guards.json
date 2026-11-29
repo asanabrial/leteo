@@ -3488,26 +3488,26 @@
   {
     "name": "doctor: the observation index check runs over a read-only file",
     "file": "src/store/diagnostics.rs",
-    "old": "        if want(\"observation_fts_integrity\") && writable {",
-    "new": "        if want(\"observation_fts_integrity\") {"
+    "old": "        if want(\"observation_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_fts_integrity\") {\n            if true {"
   },
   {
     "name": "doctor: the prompt index check runs over a read-only file",
     "file": "src/store/diagnostics.rs",
-    "old": "        if want(\"prompt_fts_integrity\") && writable {",
-    "new": "        if want(\"prompt_fts_integrity\") {"
+    "old": "        if want(\"prompt_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"prompt_fts_integrity\") {\n            if true {"
   },
   {
     "name": "doctor: the unstemmed index check runs over a read-only file",
     "file": "src/store/diagnostics.rs",
-    "old": "        if want(\"observation_exact_fts_integrity\") && writable {",
-    "new": "        if want(\"observation_exact_fts_integrity\") {"
+    "old": "        if want(\"observation_exact_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_exact_fts_integrity\") {\n            if true {"
   },
   {
     "name": "doctor: the stems index check runs over a read-only file",
     "file": "src/store/diagnostics.rs",
-    "old": "        if want(\"observation_stems_fts_integrity\") && writable {",
-    "new": "        if want(\"observation_stems_fts_integrity\") {"
+    "old": "        if want(\"observation_stems_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_stems_fts_integrity\") {\n            if true {"
   },
   {
     "name": "doctor: nothing is read-only, so every writing check runs",

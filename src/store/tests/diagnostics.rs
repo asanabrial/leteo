@@ -443,11 +443,11 @@ fn doctor_names_a_read_only_file_as_read_only() {
         "the sentence has to name the file and what is wrong with it: {detail}"
     );
 
-    // The sentence says every check that writes was skipped, so the report
-    // cannot also carry the four index checks that write. Each one runs
-    // `INSERT INTO …('integrity-check')`, which answers "attempt to write a
-    // readonly database" over this file — a failure reported beside a sentence
-    // promising it was skipped (#657).
+    // The sentence says every check that writes was skipped, so no index check
+    // may report a verdict beside it. Each now says it could not be checked
+    // instead of vanishing from the report: one that is simply absent is a check
+    // nobody can tell from a pass, and a scoped request for one of them came
+    // back empty (#687).
     let (report, _) = store.doctor_scoped(None, None).unwrap();
     assert!(
         !report.healthy,
@@ -465,11 +465,38 @@ fn doctor_names_a_read_only_file_as_read_only() {
         "observation_exact_fts_integrity",
         "observation_stems_fts_integrity",
     ] {
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.code == skipped)
+            .unwrap_or_else(|| {
+                panic!("`{skipped}` writes, and the report has to say it did not run: {codes:?}")
+            });
+        assert!(!check.ok, "`{skipped}` cannot have passed: {check:?}");
+        let detail = check.detail.as_deref().unwrap_or_default();
         assert!(
-            !codes.contains(&skipped),
-            "`{skipped}` writes, and the report says the writing checks were skipped: {codes:?}"
+            detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
+            "`{skipped}` says why it did not run, naming the file rather than SQLite's message: \
+             {detail}"
         );
     }
+
+    // A request for one index check and not for `store_writable` still says why
+    // the check did not run. It used to answer with an empty report, which reads
+    // as a pass for a check nobody made (#687).
+    let (scoped, _) = store
+        .doctor_scoped(Some("observation_fts_integrity"), None)
+        .unwrap();
+    assert_eq!(scoped.checks.len(), 1, "{:?}", scoped.checks);
+    let check = &scoped.checks[0];
+    assert_eq!(check.code, "observation_fts_integrity");
+    assert!(!check.ok, "{check:?}");
+    let detail = check.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
+        "the line names the file and what stopped it: {detail}"
+    );
+
     drop(store);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }

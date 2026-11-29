@@ -47,8 +47,11 @@ All notable changes to Leteo are documented in this file.
 - **A read-only store's report no longer contradicts itself.** `leteo doctor`
   on a database file that cannot be written said every check that writes was
   skipped, and then listed four full-text index checks that had failed for want
-  of a write. The four are now skipped with the rest, so the report carries
-  `store_writable`'s sentence and no index verdict it could not reach (#657).
+  of a write. The four no longer run; each says it could not be checked and
+  names the file instead of SQLite's message, so the report carries
+  `store_writable`'s sentence and no index verdict it could not reach. A scoped
+  `--check` for one of them used to come back empty, which reads as a pass; it
+  now says why the check did not run (#657, #687).
 - **A merge is refused only for the keys it would share.** `mem_merge_projects`
   and `projects consolidate` refused every merge into a project that already
   held two memories under one topic key — the state an older build committed,

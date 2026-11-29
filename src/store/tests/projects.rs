@@ -672,6 +672,29 @@ fn scanning_a_project_reports_candidates_and_only_inserts_when_applied() {
         "and writes nothing while saying it"
     );
 
+    // Zero is an answer, not a default to be raised: `.max(1)` turned it into
+    // one inserted relation, which the command reported beside `dry_run` (#516).
+    let nothing = store
+        .scan_project(ScanOptions {
+            project: "leteo".to_owned(),
+            apply: true,
+            max_insert: Some(0),
+            ..ScanOptions::default()
+        })
+        .unwrap();
+    assert!(nothing.capped, "{nothing:?}");
+    assert_eq!(
+        nothing.relations_inserted, 0,
+        "asking for none inserts none: {nothing:?}"
+    );
+    assert!(
+        store
+            .list_relations(ListRelationsOptions::default())
+            .unwrap()
+            .is_empty(),
+        "and the store is as it was"
+    );
+
     let applied = store
         .scan_project(ScanOptions {
             project: "leteo".to_owned(),

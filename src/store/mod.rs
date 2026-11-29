@@ -354,6 +354,26 @@ pub const JUDGMENT_STATUS_PENDING: &str = "pending";
 pub const JUDGMENT_STATUS_JUDGED: &str = "judged";
 pub const JUDGMENT_STATUS_ORPHANED: &str = "orphaned";
 
+/// Every status a relation can carry, as `conflicts list --status` names it.
+///
+/// One list for the three constants and the command's parser, so a status the
+/// store can write is always one the CLI can ask for, and a word outside the
+/// three is a usage error instead of a filter that matches nothing (#516).
+pub const JUDGMENT_STATUSES: [&str; 3] = [
+    JUDGMENT_STATUS_PENDING,
+    JUDGMENT_STATUS_JUDGED,
+    JUDGMENT_STATUS_ORPHANED,
+];
+
+/// The statuses a deferred mutation can carry in its `apply_status` column.
+///
+/// An applied row is deleted rather than kept as `applied`, so these two are the
+/// only values `sync_deferred_mutations` holds. The list is what
+/// `conflicts deferred --status` accepts.
+pub const DEFERRED_APPLY_DEFERRED: &str = "deferred";
+pub const DEFERRED_APPLY_DEAD: &str = "dead";
+pub const DEFERRED_APPLY_STATUSES: [&str; 2] = [DEFERRED_APPLY_DEFERRED, DEFERRED_APPLY_DEAD];
+
 /// The judgment statuses the replication journal carries.
 ///
 /// The live path journals a relation where a verdict is recorded —
@@ -570,6 +590,16 @@ pub enum StoreError {
     NoStore { path: PathBuf },
     #[error("session not found: {0}")]
     SessionNotFound(String),
+    /// An ended session cannot be ended again with a summary.
+    ///
+    /// `leteo session-end` on a session that had already ended overwrote the
+    /// summary and exited 0, so a stop hook or a second run silently replaced
+    /// what the first one recorded (#516). Ending again without a summary stays
+    /// idempotent, because that is what a stop hook does when it runs twice.
+    #[error(
+        "session {0} has already ended, and its summary is kept as written; start a new session, or call this without --summary"
+    )]
+    SessionAlreadyEnded(String),
     #[error("observation not found: {0}")]
     ObservationNotFound(i64),
     #[error("search query cannot be empty")]
@@ -663,7 +693,7 @@ pub enum StoreError {
     /// would follow the advice, get a different memory, and have no way to know
     /// the old id had not moved.
     #[error(
-        "observation {id} was deleted on {deleted_at}; its body is still readable with mem_get_observation, and saving the same thing again writes a new memory rather than restoring this one"
+        "observation {id} was deleted on {deleted_at}; its body is still stored and the MCP tool mem_get_observation returns it, while no leteo command does, and saving the same thing again writes a new memory rather than restoring this one"
     )]
     ObservationDeleted { id: i64, deleted_at: String },
     /// A find/replace whose `find` is not in the stored body.

@@ -96,6 +96,92 @@
     "new": ""
   },
   {
+    "name": "readme: a documented example loses its directory again",
+    "file": "README.md",
+    "old": "leteo session-start session-1 --project leteo --directory .",
+    "new": "leteo session-start session-1 --project leteo"
+  },
+  {
+    "name": "scan: zero means one inserted relation again",
+    "file": "src/store/projects.rs",
+    "old": "        let max_insert = options.max_insert.unwrap_or(100);",
+    "new": "        let max_insert = options.max_insert.unwrap_or(100).max(1);"
+  },
+  {
+    "name": "scope: the command line folds an unknown word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::memory::normalize::SCOPES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "type: the command line accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    match crate::memory::normalize::kind_or_unknown(value) {",
+    "new": "    match Some(\"discovery\".to_owned()) {"
+  },
+  {
+    "name": "statuses: the relation filter accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::store::JUDGMENT_STATUSES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "statuses: the deferred filter accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::store::DEFERRED_APPLY_STATUSES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "semantic: the scan knobs no longer need --semantic",
+    "file": "src/cli/args.rs",
+    "old": "        #[arg(long, default_value_t = 100, requires = \"semantic\")]",
+    "new": "        #[arg(long, default_value_t = 100)]"
+  },
+  {
+    "name": "semantic: a zero thread or timeout is accepted again",
+    "file": "src/cli/args.rs",
+    "edits": [
+      {
+        "old": "fn positive_usize(value: &str) -> Result<usize, String> {\n    match value.trim().parse::<usize>() {\n        Ok(0) => Err(\"must be at least 1\".to_owned()),",
+        "new": "fn positive_usize(value: &str) -> Result<usize, String> {\n    match value.trim().parse::<usize>() {\n        Ok(0) => Ok(0),"
+      },
+      {
+        "old": "fn positive_u64(value: &str) -> Result<u64, String> {\n    match value.trim().parse::<u64>() {\n        Ok(0) => Err(\"must be at least 1\".to_owned()),",
+        "new": "fn positive_u64(value: &str) -> Result<u64, String> {\n    match value.trim().parse::<u64>() {\n        Ok(0) => Ok(0),"
+      }
+    ]
+  },
+  {
+    "name": "session-end: a second summary overwrites the first again",
+    "file": "src/store/sessions.rs",
+    "old": "        if current.ended_at.is_some() {\n            if summary.is_some() {\n                return Err(StoreError::SessionAlreadyEnded(id.to_owned()));\n            }\n            return Ok(current);\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "prompt: a named project is invented again",
+    "file": "src/cli/mod.rs",
+    "old": "            if let Some(named) = project.as_deref().filter(|name| !name.trim().is_empty())\n                && session.as_deref().is_none_or(|id| id.trim().is_empty())\n                && !store.project_exists(named)?\n",
+    "new": "            if let Some(named) = project.as_deref().filter(|name| !name.trim().is_empty())\n                && session.as_deref().is_none_or(|id| id.trim().is_empty())\n                && false\n"
+  },
+  {
+    "name": "export: an unknown project writes an empty file again",
+    "file": "src/cli/mod.rs",
+    "old": "            if let Some(named) = project.as_deref()\n                && !named.trim().is_empty()\n                && !store.project_exists(named)?\n",
+    "new": "            if let Some(named) = project.as_deref()\n                && !named.trim().is_empty()\n                && false\n"
+  },
+  {
+    "name": "delete session: the prompts it took are hidden again",
+    "file": "src/store/sessions.rs",
+    "old": "        Ok(prompts_deleted)",
+    "new": "        Ok(0)"
+  },
+  {
+    "name": "deleted: the error sends a terminal to the MCP tool again",
+    "file": "src/store/mod.rs",
+    "old": "        \"observation {id} was deleted on {deleted_at}; its body is still stored and the MCP tool mem_get_observation returns it, while no leteo command does, and saving the same thing again writes a new memory rather than restoring this one\"",
+    "new": "        \"observation {id} was deleted on {deleted_at}; its body is still readable with mem_get_observation, and saving the same thing again writes a new memory rather than restoring this one\""
+  },
+  {
     "name": "search: the prefix stage stops opening words",
     "file": "src/memory/normalize.rs",
     "old": "    fts_terms(query)\n        .into_iter()\n        .map(|term| format!(\"{term}*\"))\n        .collect::<Vec<_>>()\n        .join(\" \")",

@@ -2471,14 +2471,16 @@ fn an_empty_search_past_the_stores_maximum_says_the_elsewhere_count_is_a_floor()
     );
 }
 
-/// `leteo save` folds a type no filter reaches onto a documented one.
+/// A command-line save folds a documented synonym and refuses a word the
+/// vocabulary does not name.
 ///
-/// The type is a search filter, and a word outside the vocabulary used to be
-/// kept verbatim and reported on both surfaces — which left the memory one no
-/// filtered search could return. It folds onto `discovery` now, the bucket the
-/// rest of the unclassifiable lands in, so there is nothing to warn about.
+/// The store folds an unknown type onto `discovery` so a save is never lost,
+/// and says nothing a terminal reads. `--type optimization` was therefore
+/// accepted and filed as a discovery with no warning at all (#516). The MCP
+/// door keeps folding; the command line, where the person can see the word,
+/// refuses it and names the eight.
 #[test]
-fn a_command_line_save_folds_a_type_no_filter_reaches() {
+fn a_command_line_save_folds_a_synonym_and_refuses_an_unknown_type() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("unfiled.db");
 
@@ -2489,18 +2491,27 @@ fn a_command_line_save_folds_a_type_no_filter_reaches() {
         .arg("--project")
         .arg("alpha")
         .arg("--type")
-        .arg("optimization")
+        .arg("bug")
         .assert()
         .success();
-    // stdout stays what a script parses.
     let printed: Value =
         serde_json::from_slice(&folded.get_output().stdout).expect("stdout is the save's JSON");
-    assert_eq!(printed["observation"]["type"], json!("discovery"));
+    assert_eq!(printed["observation"]["type"], json!("bugfix"));
+
+    let refused = leteo(&database)
+        .arg("save")
+        .arg("A memory under a word nobody documented")
+        .arg("with a body of its own")
+        .arg("--project")
+        .arg("alpha")
+        .arg("--type")
+        .arg("optimization")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
     assert!(
-        String::from_utf8_lossy(&folded.get_output().stderr)
-            .trim()
-            .is_empty(),
-        "a folded type has nothing to warn about"
+        said.contains("unknown type") && said.contains("optimization"),
+        "the word and the vocabulary are both named: {said}"
     );
 
     let filed = leteo(&database)
@@ -4871,9 +4882,14 @@ fn cli_context_with_a_zero_limit_lists_no_memories() {
     );
 }
 
-/// An unknown scope is refiled quietly by the store, so the command says so.
+/// A scope the store does not apply is refused before anything is written.
+///
+/// The save door folds it onto `project` and says so in its hint; the command
+/// line folded it too and printed the hint on stderr, after the memory had
+/// already been filed under a scope nobody asked for (#516). A word outside the
+/// three is a usage error now, and the store is untouched.
 #[test]
-fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
+fn cli_save_refuses_a_scope_the_store_does_not_apply() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let database = temp.path().join("scope.db");
     run_json(
@@ -4886,7 +4902,7 @@ fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
             .arg(temp.path()),
     );
 
-    let saved = leteo(&database)
+    let refused = leteo(&database)
         .arg("save")
         .arg("A scoped memory")
         .arg("the body")
@@ -4897,12 +4913,14 @@ fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
         .arg("--scope")
         .arg("team")
         .assert()
-        .success();
-    let stderr = String::from_utf8_lossy(&saved.get_output().stderr).to_string();
+        .failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
     assert!(
-        stderr.contains("team") && stderr.contains("filed as project"),
-        "the command names what was asked for and what happened instead: {stderr}"
+        stderr.contains("unknown scope") && stderr.contains("team"),
+        "the command names the word and the scopes it accepts: {stderr}"
     );
+    let recent = run_json(leteo(&database).arg("recent").arg("--project").arg("alpha"));
+    assert_eq!(recent, json!([]), "nothing was filed: {recent}");
 }
 
 /// A limit the caller asked past is reported, on every surface that has one.
@@ -5243,4 +5261,149 @@ fn two_repositories_with_one_name_keep_their_memories_apart() {
     let degraded = run_json(leteo(&unopenable).current_dir(&otra).arg("current-project"));
     assert_eq!(degraded["project"], "api");
     assert_eq!(degraded["project_source"], "git_remote");
+}
+
+/// The command line refuses what it cannot apply, and names what it did.
+///
+/// Three separate silences, each of which sent somebody down a path that was
+/// not there (#516): a `--project` no store holds invented the project and
+/// filed a prompt under it; an export of the same name wrote an empty file and
+/// exited 0; and deleting an empty session took its prompts without saying so.
+#[test]
+fn the_command_line_refuses_a_project_it_cannot_file_or_export() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo.db");
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s1")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    run_json(
+        leteo(&database)
+            .arg("save")
+            .arg("A memory that makes the store")
+            .arg("its body, so the project exists")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--session")
+            .arg("s1"),
+    );
+    run_json(
+        leteo(&database)
+            .arg("prompt")
+            .arg("a question somebody asked")
+            .arg("--session")
+            .arg("s1"),
+    );
+
+    // A prompt naming a project nobody opened used to invent it.
+    let refused = leteo(&database)
+        .arg("prompt")
+        .arg("a question under a typo")
+        .arg("--project")
+        .arg("zzz-new")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("project not found") && said.contains("zzz-new"),
+        "{said}"
+    );
+    let names = run_json(leteo(&database).arg("projects").arg("list"));
+    assert!(
+        !names
+            .as_array()
+            .expect("project list")
+            .iter()
+            .any(|project| project["name"] == "zzz-new"),
+        "the typo is not a project: {names}"
+    );
+
+    // An export of the same name used to be an empty file and exit 0.
+    let export = temp.path().join("nonesuch.json");
+    let refused = leteo(&database)
+        .arg("export")
+        .arg("--project")
+        .arg("nonesuch")
+        .arg("--output")
+        .arg(&export)
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(said.contains("project not found"), "{said}");
+    assert!(!export.exists(), "and nothing was written");
+
+    // An empty session still takes its prompts with it, and the reply says so.
+    // The first session is not empty: its memory is what makes the project
+    // exist, and deleting it is refused by design.
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s2")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    run_json(
+        leteo(&database)
+            .arg("prompt")
+            .arg("a question in the session that goes")
+            .arg("--session")
+            .arg("s2"),
+    );
+    let deleted = run_json(leteo(&database).arg("delete").arg("session").arg("s2"));
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    assert_eq!(
+        deleted["prompts_deleted"], 1,
+        "the prompt is gone for good and the reply names it: {deleted}"
+    );
+}
+
+/// A summary cannot overwrite one an ended session already has.
+///
+/// `session-end` ran the same `UPDATE` whatever state the row was in, so a stop
+/// hook or a second command replaced the summary and exited 0 (#516). Ending it
+/// again without a summary stays a no-op, which is what a twice-run hook needs.
+#[test]
+fn ending_a_session_twice_keeps_the_summary_it_has() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo.db");
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s1")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    let ended = run_json(
+        leteo(&database)
+            .arg("session-end")
+            .arg("s1")
+            .arg("--summary")
+            .arg("what the session was for"),
+    );
+    assert_eq!(ended["summary"], "what the session was for");
+
+    let refused = leteo(&database)
+        .arg("session-end")
+        .arg("s1")
+        .arg("--summary")
+        .arg("a different story")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(said.contains("already ended"), "{said}");
+
+    let again = run_json(leteo(&database).arg("session-end").arg("s1"));
+    assert_eq!(
+        again["summary"], "what the session was for",
+        "a second end without a summary keeps it: {again}"
+    );
 }

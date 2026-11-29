@@ -688,9 +688,11 @@ fn a_session_summary_is_redacted_and_bounded_on_both_paths() {
     assert!(summary.starts_with("We closed it."), "{summary}");
 
     // And bounded, for the reason a body is: five of these are listed in every
-    // opening context.
+    // opening context. A second session, because an ended one keeps the summary
+    // it was given (#516) and this is about the write, not about replacing one.
+    store.create_session("s-flood", "leteo", "C:/repo").unwrap();
     let flood = "x ".repeat(store.config.max_observation_length);
-    let ended = store.end_session("s1", Some(&flood)).unwrap();
+    let ended = store.end_session("s-flood", Some(&flood)).unwrap();
     assert!(
         ended.summary.unwrap_or_default().len() <= store.config.max_observation_length,
         "a summary nobody bounded is one somebody can flood"

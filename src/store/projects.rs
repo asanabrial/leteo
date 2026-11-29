@@ -7,7 +7,10 @@ impl Store {
     /// them, and optionally inserts the new pairs as pending relations.
     pub fn scan_project(&mut self, options: ScanOptions) -> Result<ScanResult, StoreError> {
         let project = normalize::project(&options.project);
-        let max_insert = options.max_insert.unwrap_or(100).max(1);
+        // Zero is a legitimate answer — "tell me whether there is anything to
+        // insert, and insert none of it" — and `.max(1)` turned it into one
+        // relation, which the command then reported beside `dry_run` (#516).
+        let max_insert = options.max_insert.unwrap_or(100);
         let mut result = ScanResult {
             project: project.clone(),
             dry_run: !options.apply,

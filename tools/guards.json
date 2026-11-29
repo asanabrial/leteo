@@ -154,8 +154,8 @@
   {
     "name": "session-end: a second summary overwrites the first again",
     "file": "src/store/sessions.rs",
-    "old": "        if current.ended_at.is_some() {\n            if summary.is_some() {\n                return Err(StoreError::SessionAlreadyEnded(id.to_owned()));\n            }\n            return Ok(current);\n        }\n",
-    "new": ""
+    "old": "                (Some(_), Some(_)) => return Err(StoreError::SessionAlreadyEnded(id.to_owned())),",
+    "new": "                (Some(_), Some(_)) => {}"
   },
   {
     "name": "session-end: the first summary after a bare end is refused again",

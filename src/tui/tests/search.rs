@@ -1062,6 +1062,51 @@ fn an_enter_behind_the_key_that_left_the_line_is_text() {
          Enter is empty"
     );
     assert_eq!(app.page, Page::Dashboard, "no memory was opened");
+
+    // The other key the arm names, so removing it from that arm is watched: a
+    // Tab behind the leaving key is text too, and it does not move the list the
+    // way a Tab on the list does (#694).
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Char('b')));
+    let list = app.list;
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(
+            Event::Key(key(KeyCode::Esc)),
+            vec![Event::Key(key(KeyCode::Tab))],
+            Focus::Query
+        )
+    ));
+    assert_eq!(
+        app.query, "ab ",
+        "the Tab behind the Esc is the space the break would have been"
+    );
+    assert_eq!(app.list, list, "and it did not move the list");
+
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(
+            Event::Key(key(KeyCode::Enter)),
+            vec![Event::Key(key(KeyCode::Tab))],
+            Focus::Query
+        )
+    ));
+    assert_eq!(
+        app.query, "a",
+        "a Tab behind the Enter is the blank line after it, and adds no word"
+    );
+    assert_eq!(app.page, Page::Dashboard, "no memory was opened");
 }
 
 /// Copied text and pressed characters keep the order they arrived in.

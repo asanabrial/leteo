@@ -559,10 +559,17 @@ impl Store {
         // Without a summary it stays idempotent, because that is exactly how the
         // stop hook calls it when it runs twice.
         if current.ended_at.is_some() {
-            if summary.is_some() {
-                return Err(StoreError::SessionAlreadyEnded(id.to_owned()));
+            match (&summary, &current.summary) {
+                // A summary already written is kept: a second one is a
+                // different story about the same session.
+                (Some(_), Some(_)) => return Err(StoreError::SessionAlreadyEnded(id.to_owned())),
+                // A stop hook closes a session with no summary, and the summary
+                // the agent writes afterwards is the first one, not a
+                // replacement — the case `COALESCE` was added for. It goes in,
+                // and the end time stays the one the hook recorded.
+                (Some(_), None) => {}
+                (None, _) => return Ok(current),
             }
-            return Ok(current);
         }
         // `COALESCE`, not a plain assignment: the stop hook ends a session with
         // no summary, and a plain `summary = ?1` would wipe one the agent had
@@ -570,7 +577,8 @@ impl Store {
         // the existing summary since it was written (`wire.rs`, the session
         // upsert); this one was the sibling left behind.
         let changed = tx.execute(
-            "UPDATE sessions SET ended_at = datetime('now'), summary = COALESCE(?1, summary) WHERE id = ?2",
+            "UPDATE sessions SET ended_at = COALESCE(ended_at, datetime('now')), \
+                 summary = COALESCE(?1, summary) WHERE id = ?2",
             params![summary, id],
         )?;
         if changed == 0 {

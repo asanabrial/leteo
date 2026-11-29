@@ -31,6 +31,9 @@ fn leteo(database: &Path) -> Command {
     // reads, and every hook test would then be answered with nothing.
     command.env_remove("PI_CODING_AGENT");
     command.env_remove("LETEO_HOOK_CLIENT");
+    // `--semantic` falls back to this, so a developer who exported it would
+    // satisfy `requires = "semantic"` and decide what a test measures.
+    command.env_remove("LETEO_AGENT_CLI");
     command
 }
 
@@ -5406,4 +5409,32 @@ fn ending_a_session_twice_keeps_the_summary_it_has() {
         again["summary"], "what the session was for",
         "a second end without a summary keeps it: {again}"
     );
+}
+
+/// The semantic scan's knobs are refused beside a word-mode scan.
+///
+/// They were accepted and never read, so a script that passed `--max-semantic`
+/// with no `--semantic` believed it had bounded a scan that never ran (#516).
+/// The refusal names the flag it needs.
+#[test]
+fn the_semantic_scan_knobs_need_semantic() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("semantic.db");
+    for args in [
+        ["--max-semantic", "5"],
+        ["--concurrency", "2"],
+        ["--timeout-per-call", "5"],
+    ] {
+        let refused = leteo(&database)
+            .arg("conflicts")
+            .arg("scan")
+            .args(args)
+            .assert()
+            .failure();
+        let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+        assert!(
+            said.contains("--semantic"),
+            "{args:?} was accepted beside a word-mode scan: {said}"
+        );
+    }
 }

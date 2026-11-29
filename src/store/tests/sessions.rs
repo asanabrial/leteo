@@ -660,6 +660,53 @@ fn a_project_name_that_spans_lines_cannot_forge_a_session() {
     );
 }
 
+/// A session a hook closed without a summary still takes the first one, and
+/// keeps the end time the hook recorded.
+///
+/// The stop hook ends a session with no summary, and the agent may write it
+/// afterwards: that was the whole reason the update uses `COALESCE`. A refusal
+/// of every summary on an ended session — the first version of #516's fix —
+/// made that first summary impossible, while its message claimed one was kept.
+#[test]
+fn an_ended_session_takes_its_first_summary_and_keeps_its_end_time() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let ended = store.end_session("s1", None).unwrap();
+    assert!(ended.ended_at.is_some(), "{ended:?}");
+    assert!(ended.summary.is_none(), "{ended:?}");
+
+    // A fixed end time, so the assertion below cannot pass by both writes
+    // landing in the same second.
+    store
+        .connection
+        .execute(
+            "UPDATE sessions SET ended_at = '2000-01-01 00:00:00' WHERE id = 's1'",
+            [],
+        )
+        .unwrap();
+
+    let summarised = store
+        .end_session("s1", Some("what the session was for"))
+        .unwrap();
+    assert_eq!(
+        summarised.summary.as_deref(),
+        Some("what the session was for"),
+        "the first summary an ended session is given is recorded"
+    );
+    assert_eq!(
+        summarised.ended_at.as_deref(),
+        Some("2000-01-01 00:00:00"),
+        "and the end time stays the one the hook recorded"
+    );
+
+    // A second one is a different story, and is refused.
+    let refused = store.end_session("s1", Some("a different story"));
+    assert!(
+        matches!(refused, Err(StoreError::SessionAlreadyEnded(_))),
+        "{refused:?}"
+    );
+}
+
 /// A session's own summary is held to the rules every other stored text gets.
 ///
 /// `<private>…</private>` is the promise that something can be written down and

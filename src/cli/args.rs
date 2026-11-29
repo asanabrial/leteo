@@ -894,13 +894,6 @@ mod runtime_choice {
     use super::*;
     use clap::Parser;
 
-    /// Only what keeps running gets a thread per core.
-    ///
-    /// The multi-threaded scheduler spawns one worker per core before `main`
-    /// runs a line — measured at 5.39 ms against 4.50 for the current-thread
-    /// one on a sixteen-core machine, where a bare `fn main` is 4.51. Every
-    /// hook and every prompt somebody types pays that, and a hook has nothing
-    /// to schedule in parallel.
     /// An option that cannot apply is refused, and it is refused where the
     /// command line is parsed rather than folded into a different answer.
     ///
@@ -985,18 +978,11 @@ mod runtime_choice {
         );
     }
 
+    /// The `requires = "semantic"` half is held in `tests/cli_integration.rs`:
+    /// `--semantic` is read from `LETEO_AGENT_CLI` too, so a unit test here
+    /// would pass or fail on the developer's environment.
     #[test]
-    fn the_semantic_scan_refuses_its_knobs_without_semantic_and_a_zero() {
-        for args in [
-            vec!["leteo", "conflicts", "scan", "--max-semantic", "5"],
-            vec!["leteo", "conflicts", "scan", "--concurrency", "2"],
-            vec!["leteo", "conflicts", "scan", "--timeout-per-call", "5"],
-        ] {
-            assert!(
-                Cli::try_parse_from(args.clone()).is_err(),
-                "{args:?} was accepted beside a word-mode scan that never reads it"
-            );
-        }
+    fn the_semantic_scan_refuses_a_zero_thread_or_timeout() {
         for args in [
             vec![
                 "leteo",
@@ -1024,6 +1010,13 @@ mod runtime_choice {
         }
     }
 
+    /// Only what keeps running gets a thread per core.
+    ///
+    /// The multi-threaded scheduler spawns one worker per core before `main`
+    /// runs a line — measured at 5.39 ms against 4.50 for the current-thread
+    /// one on a sixteen-core machine, where a bare `fn main` is 4.51. Every
+    /// hook and every prompt somebody types pays that, and a hook has nothing
+    /// to schedule in parallel.
     #[test]
     fn one_shot_commands_do_not_pay_for_a_thread_per_core() {
         let quiere = |args: &[&str]| Cli::parse_from(args).wants_worker_threads();

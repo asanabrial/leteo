@@ -3550,5 +3550,17 @@
     "file": "src/cloud/client.rs",
     "old": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),",
     "new": "            Err(_error) if false => Self::default(),"
+  },
+  {
+    "name": "keys: an Enter behind the leaving key acts again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');",
+    "new": "                KeyCode::Tab => {\n                    held.push('\\n');"
+  },
+  {
+    "name": "paste: a delivery is applied out of arrival order",
+    "file": "src/tui/mod.rs",
+    "old": "    events.push(event);\n    events.extend(waiting);",
+    "new": "    events.extend(waiting);\n    events.push(event);"
   }
 ]

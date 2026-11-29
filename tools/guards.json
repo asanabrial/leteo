@@ -3574,5 +3574,11 @@
     "file": "src/store/projects.rs",
     "old": "named.iter().take(5).map(|key| key.as_str())",
     "new": "named.iter().take(6).map(|key| key.as_str())"
+  },
+  {
+    "name": "keys: a Tab behind the leaving key acts again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {",
+    "new": "                KeyCode::Enter => {"
   }
 ]

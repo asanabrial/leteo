@@ -3586,5 +3586,11 @@
     "file": "src/store/diagnostics.rs",
     "old": "    DoctorCheck::failed(code, format!(\"{what} could not be checked: {error}\"))",
     "new": "    DoctorCheck::warned(code, format!(\"{what} could not be checked: {error}\"))"
+  },
+  {
+    "name": "projects: the grouping forgets the scope it counts by",
+    "file": "src/store/diagnostics.rs",
+    "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"",
+    "new": "          GROUP BY o.topic_key, o.project\n         HAVING COUNT(*) > 1\""
   }
 ]

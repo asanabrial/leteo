@@ -1548,6 +1548,40 @@ fn a_merge_that_would_share_a_key_is_refused_and_doctor_still_catches_one() {
         keys.starts_with("ocho/key-0"),
         "the keys are named in order: {keys}"
     );
+
+    // A memory entering a scope where the key has no pair creates nothing: the
+    // group holds one memory, and one is not a collision. Grouped by key alone
+    // the key's total would grow and the merge would be refused for a pair no
+    // scope holds (#699).
+    store.create_session("s-nueve", "nueve", "C:/repo").unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-nueve".to_owned(),
+            kind: "decision".to_owned(),
+            title: "The only one in this scope".to_owned(),
+            content: "under the key another scope shares".to_owned(),
+            tool_name: None,
+            project: Some("nueve".to_owned()),
+            scope: "personal".to_owned(),
+            topic_key: Some("shared/key".to_owned()),
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let allowed = store
+        .merge_projects(&["nueve".to_owned()], "uno")
+        .expect("a scope holding one memory under the key is not a pair");
+    assert_eq!(allowed.sources_merged, vec!["nueve".to_owned()]);
+    let alone: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM observations
+              WHERE deleted_at IS NULL AND ifnull(project, '') = 'uno'
+                AND scope = 'personal' AND topic_key = 'shared/key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(alone, 1, "and it landed in the scope it came from");
 }
 
 /// The live memories under one key, as (id, revision_count).

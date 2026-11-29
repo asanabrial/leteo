@@ -28,6 +28,14 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A pre-migration copy that cannot be read back stops the open instead of
+  being discarded in silence.** When the copy taken before a one-way upgrade
+  reads at another schema, the open now looks under the final name: another
+  process that finished the migration during the copy left the real one there
+  and the open carries on, and when nothing was left the open fails naming the
+  file it could not keep rather than migrating in place with no way back
+  (#558).
+
 - **A configuration Leteo edits comes back with its own layout.** An entry
   written into a `settings.json` that uses CRLF is laid out with CRLF rather
   than turning the whole file into a diff, removing an unindented member no

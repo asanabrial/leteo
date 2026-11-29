@@ -3460,5 +3460,29 @@
     "file": "src/store/schema.rs",
     "old": "    if kept == Some(from) {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!(",
     "new": "    if kept == Some(from) {\n        return Ok(());\n    }\n    if true {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!("
+  },
+  {
+    "name": "generated blocks: a marker written twice is read as one",
+    "file": "tests/repository_guards.rs",
+    "old": "            match text.matches(begin).count() {",
+    "new": "            match usize::from(text.contains(begin)) {"
+  },
+  {
+    "name": "generated blocks: an entry naming a missing file is skipped",
+    "file": "tests/repository_guards.rs",
+    "old": "        let Ok(text) = text else {\n            let error = text.as_ref().unwrap_err();\n            offenders.push(format!(\n                \"{file} is named by a recorded block and cannot be read: {error}\"\n            ));\n            continue;\n        };",
+    "new": "        let Ok(text) = text else {\n            continue;\n        };"
+  },
+  {
+    "name": "generated blocks: a marker recorded for another page counts here",
+    "file": "tests/repository_guards.rs",
+    "old": "                block[\"file\"].as_str() == Some(*file) && block[\"begin\"].as_str() == Some(line)",
+    "new": "                block[\"begin\"].as_str() == Some(line)"
+  },
+  {
+    "name": "generated blocks: every entry is read from one page",
+    "file": "tests/repository_guards.rs",
+    "old": "            named.push((file, std::fs::read_to_string(root.join(file))));",
+    "new": "            named.push((file, std::fs::read_to_string(root.join(\"page.md\"))));"
   }
 ]

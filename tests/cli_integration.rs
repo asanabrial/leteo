@@ -5409,6 +5409,41 @@ fn ending_a_session_twice_keeps_the_summary_it_has() {
         again["summary"], "what the session was for",
         "a second end without a summary keeps it: {again}"
     );
+
+    // The order a stop hook produces: the session is closed with no summary and
+    // the agent writes the summary afterwards. That one is the session's first
+    // summary, not a replacement, so it goes in and the end time stays the one
+    // the hook recorded (#516, #669).
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s2")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    let closed_by_the_hook = run_json(leteo(&database).arg("session-end").arg("s2"));
+    let ended_at = closed_by_the_hook["ended_at"]
+        .as_str()
+        .expect("a closed session has an end time")
+        .to_owned();
+
+    let summary = run_json(
+        leteo(&database)
+            .arg("session-end")
+            .arg("s2")
+            .arg("--summary")
+            .arg("what the hook could not know"),
+    );
+    assert_eq!(
+        summary["summary"], "what the hook could not know",
+        "the first summary after a bare end is recorded: {summary}"
+    );
+    assert_eq!(
+        summary["ended_at"], ended_at,
+        "and the end time stays the one the hook wrote: {summary}"
+    );
 }
 
 /// The semantic scan's knobs are refused beside a word-mode scan.

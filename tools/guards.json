@@ -3268,5 +3268,95 @@
     "file": "src/store/projects.rs",
     "old": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }",
     "new": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }"
+  },
+  {
+    "name": "typing: any burst in the query line is a paste again",
+    "file": "src/tui/mod.rs",
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || presses > 1 {"
+  },
+  {
+    "name": "typing: a lone key is read as a burst",
+    "file": "src/tui/mod.rs",
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || (presses >= 1 && focus != Focus::Query) {"
+  },
+  {
+    "name": "typing: pressed characters are joined like a paste again",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if copied || text.contains(['\\n', '\\t']) {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = app.paste(&text);"
+  },
+  {
+    "name": "keys: a key that ends the run stops ending it",
+    "file": "src/tui/mod.rs",
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;",
+    "new": "        if typing && app.focus != Focus::Query && false {\n            after_leaving = true;"
+  },
+  {
+    "name": "keys: the run of text ends again behind a key that acted",
+    "file": "src/tui/mod.rs",
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;\n            joined = matches!(key.code, KeyCode::Enter);\n        }",
+    "new": "        after_leaving = typing && app.focus != Focus::Query;\n        if after_leaving {\n            joined = matches!(key.code, KeyCode::Enter);\n        }"
+  },
+  {
+    "name": "keys: a line behind Enter is joined as a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.type_text(&text)\n    } else {\n        app.type_text(&text)\n    };"
+  },
+  {
+    "name": "keys: the text behind a leaving key is trimmed like a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.paste(&text)\n    };"
+  },
+  {
+    "name": "keys: the text behind a leaving key takes the line back",
+    "file": "src/tui/mod.rs",
+    "old": "    app.focus = focus;\n    action",
+    "new": "    let _ = focus;\n    action"
+  },
+  {
+    "name": "keys: the keys behind a leaving key are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                // Everything else is still a key: an arrow behind the one that\n                // left the line moves the list, and the run of text it\n                // interrupted keeps going afterwards.\n                _ => {}",
+    "new": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => continue,"
+  },
+  {
+    "name": "keys: a burst keeps only its characters",
+    "file": "src/tui/mod.rs",
+    "old": "        Delivery::Keys(keys) => deliver_keys(app, store, keys),",
+    "new": "        Delivery::Keys(keys) => deliver_keys(app, store, keys.into_iter().filter(|key| carries_text(key)).collect()),"
+  },
+  {
+    "name": "paste: the keys beside the text are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let action = app.handle_key(*key);\n        if apply_action(app, store, action) {\n            return true;\n        }",
+    "new": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let _ = key;"
+  },
+  {
+    "name": "paste: a repeated character runs as a key again",
+    "file": "src/tui/mod.rs",
+    "old": "        if types_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "        if carries_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {"
+  },
+  {
+    "name": "typing: the query can hold a line break again",
+    "file": "src/tui/app.rs",
+    "old": "            self.query.push(if matches!(character, '\\r' | '\\n' | '\\t') {\n                ' '\n            } else {\n                character\n            });",
+    "new": "            self.query.push(character);"
+  },
+  {
+    "name": "keys: a tab in a typed burst does nothing again",
+    "file": "src/tui/mod.rs",
+    "old": "        if app.focus == Focus::Query && matches!(key.code, KeyCode::Tab) {\n            held.push(' ');\n            continue;\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "paste: the copied text and the presses beside it merge",
+    "file": "src/tui/mod.rs",
+    "old": "            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "            if !chunk.is_empty() && copied && false {"
   }
 ]

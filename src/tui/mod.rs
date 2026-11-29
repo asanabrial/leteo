@@ -80,7 +80,8 @@ pub fn run(store: &mut Store) -> anyhow::Result<Exit> {
     loop {
         terminal.draw(|frame| render(frame, &app))?;
         let event = event::read()?;
-        if deliver(&mut app, store, delivery(event, queued_events()?)) {
+        let focus = app.focus;
+        if deliver(&mut app, store, delivery(event, queued_events()?, focus)) {
             break;
         }
     }
@@ -113,8 +114,9 @@ fn queued_events() -> io::Result<Vec<Event>> {
 /// One thing the terminal sent, and how the dashboard reads it.
 #[derive(Debug, PartialEq, Eq)]
 enum Delivery {
-    /// Text somebody pasted: it goes into the query and nowhere else.
-    Paste(String),
+    /// Text somebody pasted: it goes into the query, and the keys beside it
+    /// still do their own work where they arrived.
+    Paste(Vec<Event>),
     /// Keys, in the order they arrived, each handled as a key.
     Keys(Vec<KeyEvent>),
 }
@@ -126,20 +128,93 @@ enum Delivery {
 /// applied as they are produced rather than collected first.
 fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
     match delivery {
-        Delivery::Paste(text) => {
-            let action = app.paste(&text);
-            apply_action(app, store, action)
-        }
-        Delivery::Keys(keys) => {
-            for key in keys {
-                let action = app.handle_key(key);
-                if apply_action(app, store, action) {
-                    return true;
+        Delivery::Paste(events) => deliver_paste(app, store, &events),
+        Delivery::Keys(keys) => deliver_keys(app, store, keys),
+    }
+}
+
+/// Applies a delivery of keys, in the order it arrived.
+///
+/// A key that leaves the query line ends the run of text somebody was typing,
+/// and what follows it in the same delivery is the rest of that text rather
+/// than a command. That is the shape a queued `Esc`, `d`, `y` arrives in: Esc
+/// left the line, and the two letters behind it used to answer a delete window
+/// nobody saw (#529).
+///
+/// Text behind an Enter is a new line and joins the one before it; text behind
+/// an Esc is the rest of the same line and is typed. Either way the keys stay
+/// where the leaving key put them, so the key somebody pressed is not undone by
+/// the text that queued up behind it.
+fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
+    let mut after_leaving = false;
+    let mut joined = false;
+    let mut held = String::new();
+    for key in keys {
+        if after_leaving {
+            match key.code {
+                KeyCode::Char(character)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    held.push(character);
+                    continue;
                 }
+                KeyCode::Enter | KeyCode::Tab => {
+                    held.push('\n');
+                    continue;
+                }
+                // Everything else is still a key: an arrow behind the one that
+                // left the line moves the list, and the run of text it
+                // interrupted keeps going afterwards.
+                _ => {}
             }
-            false
+        }
+        // A Tab is a word boundary in a burst of text and has no other work
+        // while the query line has the keys, so it goes in as the space it
+        // would have been rather than doing nothing.
+        if app.focus == Focus::Query && matches!(key.code, KeyCode::Tab) {
+            held.push(' ');
+            continue;
+        }
+        let action = settle(app, &mut held, joined);
+        if apply_action(app, store, action) {
+            return true;
+        }
+        let typing = app.focus == Focus::Query;
+        let action = app.handle_key(key);
+        if apply_action(app, store, action) {
+            return true;
+        }
+        if typing && app.focus != Focus::Query {
+            after_leaving = true;
+            joined = matches!(key.code, KeyCode::Enter);
         }
     }
+    let action = settle(app, &mut held, joined);
+    apply_action(app, store, action)
+}
+
+/// Puts the text a burst carried behind a key into the query.
+///
+/// A line break makes what follows a block, so it is inserted the way a paste
+/// is — folded to one line and joined with the space the break would have been,
+/// which keeps `first line` and `second line` two words. Text behind an Esc is
+/// the rest of the line somebody was typing: it is appended exactly, so a space
+/// at either end of it survives.
+fn settle(app: &mut App, held: &mut String, joined: bool) -> Action {
+    if held.is_empty() {
+        return Action::None;
+    }
+    let text = std::mem::take(held);
+    let focus = app.focus;
+    let action = if joined {
+        app.paste(&text)
+    } else {
+        app.type_text(&text)
+    };
+    app.focus = focus;
+    action
 }
 
 /// Reads one delivery: text if somebody pasted, otherwise the keys it holds.
@@ -150,10 +225,17 @@ fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
 /// words after it are dashboard keys — `d` raises the delete window and `y`
 /// answers it, so pasting a bug report deleted the memory under the cursor.
 ///
-/// Two text-bearing presses in one delivery cannot be a person: the loop is
-/// between them. Everything else is keys, in order, so a held arrow or a press
-/// with its release behind it still does what it says.
-fn delivery(event: Event, waiting: Vec<Event>) -> Delivery {
+/// What a burst is depends on where it lands. While the query line has the
+/// keys, a run of characters is somebody typing: the loop reads the store on
+/// every letter, so two keystrokes queue in one delivery exactly when the query
+/// is slow, and reading them as a paste inserted a space between them, trimmed
+/// the space somebody typed and dropped the Backspace beside them (#529).
+/// Anywhere else a burst of text is read as a paste, because two letters there
+/// are two dashboard commands and the safe reading of a queue is a copy.
+///
+/// A delivery with nothing queued beside the key is just that key: the rules
+/// above are about a burst, and a lone Enter, Tab or Esc has one press.
+fn delivery(event: Event, waiting: Vec<Event>, focus: Focus) -> Delivery {
     let mut events = Vec::with_capacity(waiting.len() + 1);
     events.push(event);
     events.extend(waiting);
@@ -167,8 +249,8 @@ fn delivery(event: Event, waiting: Vec<Event>) -> Delivery {
             _ => {}
         }
     }
-    if labelled || presses > 1 {
-        return Delivery::Paste(pasted_text(&events));
+    if labelled || (presses > 1 && focus != Focus::Query) {
+        return Delivery::Paste(events);
     }
     Delivery::Keys(
         events
@@ -196,23 +278,97 @@ fn carries_text(key: &KeyEvent) -> bool {
         }
 }
 
-/// The text in a delivery that was taken as a paste, with every line break and
-/// tab kept as the character `fold_to_one_line` reads.
-fn pasted_text(events: &[Event]) -> String {
-    let mut text = String::new();
+/// Whether this press or repeat is a character the text carries.
+///
+/// A repeat is the same character arriving again: `carries_text` leaves it out
+/// so that holding a key cannot turn one press into a burst, but inside a
+/// delivery that is already text it is that character and not a command. It
+/// used to fall past `carries_text` and reach `handle_key` — a held `d` queued
+/// beside pasted text raised the delete window and the `y` behind it answered
+/// (#529).
+fn types_text(key: &KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char(_) => !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT),
+        KeyCode::Enter | KeyCode::Tab => true,
+        _ => false,
+    }
+}
+
+/// Applies text that was taken as a paste, in the order it arrived.
+///
+/// Text copied from somewhere is folded to a line and joined to what is already
+/// typed, because it is a block and its ends are not a person's keystrokes.
+/// Characters that were pressed are appended exactly as they were, or a burst
+/// with an Esc in it would gain a space between its letters on the way in.
+///
+/// A key that is not a character does its own work where it arrived. Those keys
+/// used to be dropped: an Esc or a Ctrl chord that queued up beside the text
+/// left the line open and the query untouched, so the key somebody pressed did
+/// nothing at all (#529).
+fn deliver_paste(app: &mut App, store: &mut Store, events: &[Event]) -> bool {
+    let mut chunk = String::new();
+    // Copied text and pressed characters never share a chunk: one is folded and
+    // joined, the other is appended as it was, so a letter somebody typed
+    // beside a paste is not trimmed with it.
+    let mut copied = false;
     for event in events {
-        match event {
-            Event::Paste(part) => text.push_str(part),
-            Event::Key(key) if carries_text(key) => match key.code {
-                KeyCode::Char(character) => text.push(character),
-                KeyCode::Enter => text.push('\n'),
-                KeyCode::Tab => text.push('\t'),
+        let key = match event {
+            Event::Paste(part) => {
+                if !chunk.is_empty() && !copied && flush_text(app, store, &mut chunk, copied) {
+                    return true;
+                }
+                chunk.push_str(part);
+                copied = true;
+                continue;
+            }
+            Event::Key(key) => key,
+            _ => continue,
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        if types_text(key) {
+            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {
+                return true;
+            }
+            match key.code {
+                KeyCode::Char(character) => chunk.push(character),
+                KeyCode::Enter => chunk.push('\n'),
+                KeyCode::Tab => chunk.push('\t'),
                 _ => {}
-            },
-            _ => {}
+            }
+            copied = false;
+            continue;
+        }
+        if flush_text(app, store, &mut chunk, copied) {
+            return true;
+        }
+        let action = app.handle_key(*key);
+        if apply_action(app, store, action) {
+            return true;
         }
     }
-    text
+    flush_text(app, store, &mut chunk, copied)
+}
+
+/// Puts one run of text that a paste delivery carried into the query.
+///
+/// Copied text is folded to a line and joined, which is what a block wants.
+/// Characters that were pressed are appended exactly, or a space somebody typed
+/// would be trimmed and one invented between two words of a single word.
+fn flush_text(app: &mut App, store: &mut Store, chunk: &mut String, copied: bool) -> bool {
+    if chunk.is_empty() {
+        return false;
+    }
+    let text = std::mem::take(chunk);
+    let action = if copied || text.contains(['\n', '\t']) {
+        app.paste(&text)
+    } else {
+        app.type_text(&text)
+    };
+    apply_action(app, store, action)
 }
 
 struct TerminalGuard {

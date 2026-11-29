@@ -3406,5 +3406,23 @@
     "file": "src/setup/jsonc.rs",
     "old": "    let comment_ends_on_closer_line = text[last.end.max(closer_line)..close].contains(\"*/\");",
     "new": "    let comment_ends_on_closer_line = false;"
+  },
+  {
+    "name": "schema: a copy discarded with no other left carries on",
+    "file": "src/store/schema.rs",
+    "old": "        return a_copy_is_left(target.as_path(), copy_version(&target), from);",
+    "new": "        return Ok(());"
+  },
+  {
+    "name": "schema: any file under the final name counts as the way back",
+    "file": "src/store/schema.rs",
+    "old": "    if kept == Some(from) {\n        return Ok(());\n    }\n    Err(StoreError::Io(",
+    "new": "    if kept.is_some() {\n        return Ok(());\n    }\n    Err(StoreError::Io("
+  },
+  {
+    "name": "schema: a discarded copy that leaves no way back is not an error",
+    "file": "src/store/schema.rs",
+    "old": "    if kept == Some(from) {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!(",
+    "new": "    if kept == Some(from) {\n        return Ok(());\n    }\n    if true {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!("
   }
 ]

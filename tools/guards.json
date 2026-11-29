@@ -3514,5 +3514,29 @@
     "file": "src/store/diagnostics.rs",
     "old": "        let writable = matches!(read_only, Ok(false));",
     "new": "        let writable = true;"
+  },
+  {
+    "name": "projects: a merge is refused by a pair it inherited",
+    "file": "src/store/projects.rs",
+    "old": "            if *count > was {",
+    "new": "            if *count > 0 {"
+  },
+  {
+    "name": "projects: the count before the merge is taken as nothing",
+    "file": "src/store/projects.rs",
+    "old": "        let shared_before = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;",
+    "new": "        let shared_before: BTreeMap<(String, String), i64> = Default::default();"
+  },
+  {
+    "name": "projects: a merge that enlarges a pair is allowed",
+    "file": "src/store/projects.rs",
+    "old": "            if *count > was {",
+    "new": "            if *count < was {"
+  },
+  {
+    "name": "projects: the group count includes keys held once",
+    "file": "src/store/diagnostics.rs",
+    "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"\n    ))?;\n    let groups = statement",
+    "new": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 0\"\n    ))?;\n    let groups = statement"
   }
 ]

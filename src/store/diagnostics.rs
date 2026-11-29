@@ -1681,36 +1681,39 @@ pub(super) fn shared_topic_keys(
     )
 }
 
-/// The topic keys that hold more than one live memory, for the refusal that
-/// names them.
+/// The groups holding more than one live memory in one project, and how many
+/// each holds.
 ///
-/// `shared_topic_keys` answers how many; a merge that refuses has to say which,
-/// or the caller is told a count and set to guessing. Bounded, because a store
-/// can hold many and the sentence has to stay readable; the count in the error
-/// says how many there are when the list was cut.
-pub(super) fn shared_topic_key_names(
+/// `shared_topic_keys` answers how many such groups there are; a merge has to
+/// tell a group it made from one an older build left behind, and a count alone
+/// cannot. Asked before the sources move and again after, the difference is
+/// what this merge did, and only that is refused (#661).
+///
+/// Keyed by `(topic_key, scope)` because that and the project are the triple
+/// the revision lookup finds a memory by: two scopes are two groups.
+pub(super) fn shared_topic_key_counts(
     connection: &Connection,
     project: &str,
-    limit: usize,
-) -> Result<String, rusqlite::Error> {
+) -> Result<BTreeMap<(String, String), i64>, rusqlite::Error> {
     let not_superseded = super::relations::not_superseded();
     let mut statement = connection.prepare(&format!(
-        "SELECT o.topic_key FROM observations o
+        "SELECT o.topic_key, o.scope, COUNT(*) FROM observations o
           WHERE o.topic_key IS NOT NULL AND trim(o.topic_key) <> ''
             AND o.deleted_at IS NULL
             AND ifnull(o.project, '') = ?1
             AND {not_superseded}
           GROUP BY o.topic_key, o.project, o.scope
-         HAVING COUNT(*) > 1
-          ORDER BY o.topic_key
-          LIMIT ?2"
+         HAVING COUNT(*) > 1"
     ))?;
-    let keys = statement
-        .query_map(params![project, limit as i64], |row| {
-            row.get::<_, String>(0)
+    let groups = statement
+        .query_map([project], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, i64>(2)?,
+            ))
         })?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(keys.join(", "))
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    Ok(groups)
 }
 
 /// The relations that join a memory to itself, and the memories a chain of

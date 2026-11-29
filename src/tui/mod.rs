@@ -80,7 +80,8 @@ pub fn run(store: &mut Store) -> anyhow::Result<Exit> {
     loop {
         terminal.draw(|frame| render(frame, &app))?;
         let event = event::read()?;
-        if deliver(&mut app, store, delivery(event, queued_events()?)) {
+        let focus = app.focus;
+        if deliver(&mut app, store, delivery(event, queued_events()?, focus)) {
             break;
         }
     }
@@ -113,8 +114,9 @@ fn queued_events() -> io::Result<Vec<Event>> {
 /// One thing the terminal sent, and how the dashboard reads it.
 #[derive(Debug, PartialEq, Eq)]
 enum Delivery {
-    /// Text somebody pasted: it goes into the query and nowhere else.
-    Paste(String),
+    /// Text somebody pasted: it goes into the query, and the keys beside it
+    /// still do their own work where they arrived.
+    Paste(Vec<Event>),
     /// Keys, in the order they arrived, each handled as a key.
     Keys(Vec<KeyEvent>),
 }
@@ -126,10 +128,7 @@ enum Delivery {
 /// applied as they are produced rather than collected first.
 fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
     match delivery {
-        Delivery::Paste(text) => {
-            let action = app.paste(&text);
-            apply_action(app, store, action)
-        }
+        Delivery::Paste(events) => deliver_paste(app, store, &events),
         Delivery::Keys(keys) => {
             for key in keys {
                 let action = app.handle_key(key);
@@ -150,25 +149,40 @@ fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
 /// words after it are dashboard keys — `d` raises the delete window and `y`
 /// answers it, so pasting a bug report deleted the memory under the cursor.
 ///
-/// Two text-bearing presses in one delivery cannot be a person: the loop is
-/// between them. Everything else is keys, in order, so a held arrow or a press
-/// with its release behind it still does what it says.
-fn delivery(event: Event, waiting: Vec<Event>) -> Delivery {
+/// What a burst is depends on where it lands. While the query line has the
+/// keys, a run of characters is somebody typing: the loop reads the store on
+/// every letter, so two keystrokes queue in one delivery exactly when the query
+/// is slow, and reading them as a paste inserted a space between them, trimmed
+/// the space somebody typed and dropped the Backspace beside them (#529).
+/// Anywhere else a burst of text is read as a paste, because two letters there
+/// are two dashboard commands and the safe reading of a queue is a copy.
+///
+/// A line break overrules both: a copied block carries one and a typed query
+/// does not, so a burst that holds Enter or Tab is a paste wherever it lands,
+/// including while the query line is open. That is what keeps a bug report
+/// pasted into the input from running its own words as keys.
+fn delivery(event: Event, waiting: Vec<Event>, focus: Focus) -> Delivery {
     let mut events = Vec::with_capacity(waiting.len() + 1);
     events.push(event);
     events.extend(waiting);
 
     let mut presses = 0;
     let mut labelled = false;
+    let mut breaking = false;
     for event in &events {
         match event {
             Event::Paste(_) => labelled = true,
-            Event::Key(key) if carries_text(key) => presses += 1,
+            Event::Key(key) => {
+                if carries_text(key) {
+                    presses += 1;
+                }
+                breaking |= breaks_line(key);
+            }
             _ => {}
         }
     }
-    if labelled || presses > 1 {
-        return Delivery::Paste(pasted_text(&events));
+    if labelled || breaking || (presses > 1 && focus != Focus::Query) {
+        return Delivery::Paste(events);
     }
     Delivery::Keys(
         events
@@ -196,23 +210,62 @@ fn carries_text(key: &KeyEvent) -> bool {
         }
 }
 
-/// The text in a delivery that was taken as a paste, with every line break and
-/// tab kept as the character `fold_to_one_line` reads.
-fn pasted_text(events: &[Event]) -> String {
-    let mut text = String::new();
+/// Whether a key is the line break a copied block carries.
+///
+/// The one piece of evidence a delivery without bracketed paste still holds:
+/// the words of a query are typed between two draws and a block of text was
+/// copied whole, so Enter or Tab inside a burst says the burst was a copy.
+fn breaks_line(key: &KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press && matches!(key.code, KeyCode::Enter | KeyCode::Tab)
+}
+
+/// Applies text that was taken as a paste, in the order it arrived.
+///
+/// The characters go in as one piece — folded to a line, joined to what is
+/// already typed — and a key that is not a character does its own work where it
+/// arrived. The keys used to be dropped: an Esc or a Ctrl chord that queued up
+/// beside the text left the line open and the query untouched, so the key
+/// somebody pressed did nothing at all (#529).
+fn deliver_paste(app: &mut App, store: &mut Store, events: &[Event]) -> bool {
+    let mut chunk = String::new();
     for event in events {
-        match event {
-            Event::Paste(part) => text.push_str(part),
-            Event::Key(key) if carries_text(key) => match key.code {
-                KeyCode::Char(character) => text.push(character),
-                KeyCode::Enter => text.push('\n'),
-                KeyCode::Tab => text.push('\t'),
+        let key = match event {
+            Event::Paste(part) => {
+                chunk.push_str(part);
+                continue;
+            }
+            Event::Key(key) => key,
+            _ => continue,
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        if carries_text(key) {
+            match key.code {
+                KeyCode::Char(character) => chunk.push(character),
+                KeyCode::Enter => chunk.push('\n'),
+                KeyCode::Tab => chunk.push('\t'),
                 _ => {}
-            },
-            _ => {}
+            }
+            continue;
+        }
+        if !chunk.is_empty() {
+            let action = app.paste(&chunk);
+            chunk.clear();
+            if apply_action(app, store, action) {
+                return true;
+            }
+        }
+        let action = app.handle_key(*key);
+        if apply_action(app, store, action) {
+            return true;
         }
     }
-    text
+    if chunk.is_empty() {
+        return false;
+    }
+    let action = app.paste(&chunk);
+    apply_action(app, store, action)
 }
 
 struct TerminalGuard {

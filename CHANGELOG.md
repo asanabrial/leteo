@@ -28,6 +28,15 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A fast burst of keys in the search line is typing, not a paste.** While the
+  query line has the keys, everything that queued up in one delivery is typed
+  as it was pressed: two words no longer gain a space between them, a leading or
+  trailing space survives, and a Backspace, an Esc or a Ctrl chord inside the
+  burst still acts instead of being dropped. A burst that carries a line break
+  is still a paste wherever it lands, so a block pasted into the input stays
+  text — and a key that is not a character inside such a block now does its work
+  after the text arrives rather than vanishing (#529).
+
 - **The command line describes what it does, and refuses what it cannot.** The
   documented `session-start` example was missing its required `--directory`, and
   the guard that reads the README ran each line with a trailing `--help`, which

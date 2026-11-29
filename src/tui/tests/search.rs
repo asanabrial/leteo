@@ -281,7 +281,7 @@ fn a_pasted_question_is_text_and_never_a_command() {
         Event::Key(key(KeyCode::Char('d'))),
         Event::Key(key(KeyCode::Char('y'))),
     ];
-    let delivered = delivery(burst[0].clone(), burst[1..].to_vec());
+    let delivered = delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List);
     assert!(
         matches!(delivered, Delivery::Paste(_)),
         "the burst is one paste"
@@ -315,7 +315,7 @@ fn a_lone_key_is_still_a_command() {
     assert!(!deliver(
         &mut app,
         &mut store,
-        delivery(Event::Key(key(KeyCode::Char('d'))), Vec::new())
+        delivery(Event::Key(key(KeyCode::Char('d'))), Vec::new(), Focus::List)
     ));
     let pending = app
         .pending
@@ -347,15 +347,15 @@ fn a_release_or_repeat_does_not_turn_a_press_into_text() {
     let chord = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
 
     assert_eq!(
-        delivery(Event::Key(press), vec![Event::Key(release)]),
+        delivery(Event::Key(press), vec![Event::Key(release)], Focus::List),
         Delivery::Keys(vec![press])
     );
     assert_eq!(
-        delivery(Event::Key(press), vec![Event::Key(repeat)]),
+        delivery(Event::Key(press), vec![Event::Key(repeat)], Focus::List),
         Delivery::Keys(vec![press, repeat])
     );
     assert_eq!(
-        delivery(Event::Key(chord), vec![Event::Key(press)]),
+        delivery(Event::Key(chord), vec![Event::Key(press)], Focus::List),
         Delivery::Keys(vec![chord, press])
     );
 }
@@ -373,7 +373,7 @@ fn a_burst_of_arrows_moves_by_every_key_in_it() {
     assert!(!deliver(
         &mut app,
         &mut store,
-        delivery(down.clone(), vec![down])
+        delivery(down.clone(), vec![down], Focus::List)
     ));
     assert_eq!(app.recent_selected, 2);
 }
@@ -390,7 +390,8 @@ fn a_bracketed_paste_keeps_the_words_and_folds_the_newlines() {
         &mut store,
         delivery(
             Event::Paste("first line\r\nsecond line".to_owned()),
-            Vec::new()
+            Vec::new(),
+            Focus::List
         )
     ));
     assert_eq!(app.query, "first line second line");
@@ -411,7 +412,8 @@ fn a_confirming_key_in_the_same_burst_as_the_delete_raises_nothing() {
         &mut store,
         delivery(
             Event::Key(key(KeyCode::Char('d'))),
-            vec![Event::Key(key(KeyCode::Char('y')))]
+            vec![Event::Key(key(KeyCode::Char('y')))],
+            Focus::List
         )
     ));
     assert_eq!(app.query, "dy");
@@ -420,6 +422,192 @@ fn a_confirming_key_in_the_same_burst_as_the_delete_raises_nothing() {
         "the delete never went up for agreement"
     );
     assert_eq!(app.focus, Focus::Query);
+}
+
+/// A run of letters while the query line has the keys is somebody typing.
+///
+/// The loop draws, reads one event, then drains what queued while the last
+/// action ran, and every letter re-reads three lists. Two keystrokes landing in
+/// one delivery is the normal state of a slow query, and reading them as a
+/// paste put a space between them: `he` and then `llo` searched for `he llo`
+/// (#529).
+#[test]
+fn a_burst_of_letters_while_typing_searches_for_the_word_that_was_typed() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('h')));
+    app.handle_key(key(KeyCode::Char('e')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('l'))),
+        Event::Key(key(KeyCode::Char('l'))),
+        Event::Key(key(KeyCode::Char('o'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, "hello");
+}
+
+/// A space somebody typed is part of the query, at either end.
+///
+/// The paste path folded the text to a line and trimmed it, so a space that was
+/// a keystroke went missing and the word it separated ran into the next one.
+#[test]
+fn a_typed_space_at_either_end_survives_a_burst() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let trailing = [
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Char(' '))),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(trailing[0].clone(), trailing[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, "a ");
+
+    app.handle_key(key(KeyCode::Backspace));
+    app.handle_key(key(KeyCode::Backspace));
+    let leading = [
+        Event::Key(key(KeyCode::Char(' '))),
+        Event::Key(key(KeyCode::Char('b'))),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(leading[0].clone(), leading[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, " b");
+}
+
+/// A Backspace inside a burst deletes the letter before it, in its turn.
+///
+/// `ab<Backspace>c` in one delivery reached the query as `abc`: the burst was a
+/// paste, the paste kept only characters, and the key somebody pressed to
+/// correct themselves did nothing.
+#[test]
+fn a_backspace_inside_a_burst_deletes_the_letter_before_it() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Char('b'))),
+        Event::Key(key(KeyCode::Backspace)),
+        Event::Key(key(KeyCode::Char('c'))),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, "ac");
+}
+
+/// Esc beside the letters it arrived with still leaves the line.
+#[test]
+fn an_escape_beside_typed_letters_still_leaves_the_line() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Char('b')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('x'))),
+        Event::Key(key(KeyCode::Char('y'))),
+        Event::Key(key(KeyCode::Esc)),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, "abxy");
+    assert_eq!(app.focus, Focus::List, "the Esc was not dropped");
+}
+
+/// And a control chord beside them still does what it does.
+#[test]
+fn a_control_chord_beside_typed_letters_still_clears_the_query() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(key(KeyCode::Char('b')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('c'))),
+        Event::Key(key(KeyCode::Char('d'))),
+        Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, "", "the chord cleared what the burst typed");
+}
+
+/// The input line is not exempt from the line-break rule.
+///
+/// A block pasted while the query line is open is text, whatever has the keys:
+/// treating it as typing would make its newline an Enter and its words the
+/// dashboard commands after it, which is the delete that started all this.
+#[test]
+fn a_burst_with_a_line_break_is_text_even_in_the_query_line() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    assert_eq!(app.focus, Focus::Query);
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('m'))),
+        Event::Key(key(KeyCode::Char('e'))),
+        Event::Key(key(KeyCode::Char('m'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Char('d'))),
+        Event::Key(key(KeyCode::Char('y'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, "mem dy");
+    assert_eq!(store.count_observations(None).unwrap(), 1);
+    assert!(app.pending.is_none());
+}
+
+/// A key that is not a character still acts inside a pasted block.
+///
+/// The paste path kept only characters, so an Esc that queued up behind the
+/// text was dropped and the line stayed open after the paste went in.
+#[test]
+fn an_escape_inside_a_pasted_block_still_leaves_the_line() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Esc)),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List)
+    ));
+    assert_eq!(app.query, "a");
+    assert_eq!(app.focus, Focus::List, "the Esc was applied after the text");
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.
@@ -431,7 +619,11 @@ fn a_pasted_tab_separates_words_instead_of_disappearing() {
     deliver(
         &mut app,
         &mut store,
-        delivery(Event::Paste("first\tsecond".to_owned()), Vec::new()),
+        delivery(
+            Event::Paste("first\tsecond".to_owned()),
+            Vec::new(),
+            Focus::List,
+        ),
     );
     assert_eq!(app.query, "first second");
 }
@@ -462,7 +654,11 @@ fn a_paste_on_a_page_without_a_query_line_is_dropped() {
     assert!(!deliver(
         &mut app,
         &mut store,
-        delivery(Event::Paste("deleted by accident".to_owned()), Vec::new())
+        delivery(
+            Event::Paste("deleted by accident".to_owned()),
+            Vec::new(),
+            Focus::List
+        )
     ));
     assert!(app.query.is_empty());
     assert_eq!(app.page, Page::Help, "the paste did not move the screen");

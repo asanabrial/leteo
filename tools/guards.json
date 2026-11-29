@@ -3268,5 +3268,29 @@
     "file": "src/store/projects.rs",
     "old": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }",
     "new": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }"
+  },
+  {
+    "name": "typing: a burst in the query line is a paste again",
+    "file": "src/tui/mod.rs",
+    "old": "    if labelled || breaking || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || breaking || presses > 1 {"
+  },
+  {
+    "name": "typing: a line break stops marking a pasted block",
+    "file": "src/tui/mod.rs",
+    "old": "                breaking |= breaks_line(key);",
+    "new": "                breaking |= false;"
+  },
+  {
+    "name": "paste: the keys beside the text are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "        let action = app.handle_key(*key);\n        if apply_action(app, store, action) {\n            return true;\n        }\n    }\n    if chunk.is_empty() {",
+    "new": "    }\n    if chunk.is_empty() {"
+  },
+  {
+    "name": "keys: a burst keeps only its characters",
+    "file": "src/tui/mod.rs",
+    "old": "        Delivery::Keys(keys) => {\n            for key in keys {",
+    "new": "        Delivery::Keys(keys) => {\n            for key in keys.into_iter().filter(|key| carries_text(key)) {"
   }
 ]

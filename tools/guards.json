@@ -3562,5 +3562,17 @@
     "file": "src/tui/mod.rs",
     "old": "    events.push(event);\n    events.extend(waiting);",
     "new": "    events.extend(waiting);\n    events.push(event);"
+  },
+  {
+    "name": "projects: the refusal counts groups instead of keys",
+    "file": "src/store/projects.rs",
+    "old": "            let collisions = named.len() as i64;",
+    "new": "            let collisions = named\n                .iter()\n                .map(|key| {\n                    shared_after\n                        .iter()\n                        .filter(|((other, _), _)| other == *key)\n                        .count()\n                })\n                .sum::<usize>() as i64;"
+  },
+  {
+    "name": "projects: the refusal lists every key it counts",
+    "file": "src/store/projects.rs",
+    "old": "named.iter().take(5).map(|key| key.as_str())",
+    "new": "named.iter().take(6).map(|key| key.as_str())"
   }
 ]

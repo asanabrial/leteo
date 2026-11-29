@@ -1564,7 +1564,6 @@ fn a_cloud_configuration_that_cannot_be_used_is_named_as_a_warning() {
     );
     let detail = said.detail.clone().unwrap_or_default();
     assert!(detail.contains("could not be parsed"), "{detail}");
-    assert!(detail.contains("expected u64"), "{detail}");
     assert!(detail.contains("cloud replication is off"), "{detail}");
     assert!(
         detail.contains(&cloud.display().to_string()),
@@ -1577,6 +1576,29 @@ fn a_cloud_configuration_that_cannot_be_used_is_named_as_a_warning() {
         "a warning leaves the store healthy: {:?}",
         report.issues
     );
+
+    // Not JSON at all, and a path that cannot be read: each has its own
+    // sentence, and none of them is `serde_json`'s wording, which the doctor
+    // has no business promising.
+    std::fs::write(&cloud, b"{ not json").unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a file that is not JSON is named");
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be parsed"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+
+    std::fs::remove_file(&cloud).unwrap();
+    std::fs::create_dir(&cloud).unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a path that cannot be read is named");
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be read"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+    assert!(
+        detail.contains(&cloud.display().to_string()),
+        "naming the file to fix: {detail}"
+    );
+    std::fs::remove_dir(&cloud).unwrap();
 
     std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
     assert!(

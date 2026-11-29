@@ -97,6 +97,16 @@ All notable changes to Leteo are documented in this file.
   `leteo doctor` and `mem_doctor` (a warning: the store is healthy and every
   memory tool works), and a line in the session's opening block (#504).
 
+- **The report of a broken `cloud.json` is read from the same load that turns
+  replication off.** The servers caught `ClientConfig::load`'s error and logged
+  it, while `doctor` and the opening block read and parsed the file a second
+  time on their own, so the two could describe different failures or disagree
+  about whether there was one. `load` now returns a typed error whose sentence
+  names the file and whether it could not be read or parsed, and `problem`
+  formats that one call. A directory at the path and a file that is not JSON
+  have each a test now, in the client, in `doctor` and in the opening block
+  (#667).
+
 - **A killed hook no longer leaves debris, half a capture, or a payload it
   read as empty.** The sweep asked for a `nudge` extension, so the
   `.K2.nudge.tmp.99158.0` files a SIGKILL leaves between a state file's create

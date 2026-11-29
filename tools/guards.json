@@ -3256,5 +3256,17 @@
     "file": "src/store/wire.rs",
     "old": "    if payload.source_id == payload.target_id {",
     "new": "    if false && payload.source_id == payload.target_id {"
+  },
+  {
+    "name": "prompt replay: a hard session delete drops the tombstone first",
+    "file": "src/store/sessions.rs",
+    "old": "        for prompt in &prompts {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }\n        tx.execute(\"DELETE FROM prompts WHERE session_id = ?1\", [id])?;",
+    "new": "        for prompt in &prompts {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }\n        tx.execute(\"DELETE FROM prompts WHERE session_id = ?1\", [id])?;"
+  },
+  {
+    "name": "prompt replay: a hard project delete drops the tombstone first",
+    "file": "src/store/projects.rs",
+    "old": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }",
+    "new": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }"
   }
 ]

@@ -456,6 +456,9 @@ fn a_burst_of_letters_while_typing_searches_for_the_word_that_was_typed() {
 ///
 /// The paste path folded the text to a line and trimmed it, so a space that was
 /// a keystroke went missing and the word it separated ran into the next one.
+/// Both paths a burst can take are held here: the one where its presses are
+/// keys, and the one where a key ends the run and its characters are carried as
+/// text.
 #[test]
 fn a_typed_space_at_either_end_survives_a_burst() {
     let (_temp, mut store) = store_of(1);
@@ -485,6 +488,24 @@ fn a_typed_space_at_either_end_survives_a_burst() {
         delivery(leading[0].clone(), leading[1..].to_vec(), Focus::Query),
     );
     assert_eq!(app.query, " b");
+
+    // The Esc ends the run, so this burst is text on its way through — and its
+    // spaces are still the spaces somebody pressed.
+    app.handle_key(key(KeyCode::Backspace));
+    app.handle_key(key(KeyCode::Backspace));
+    let spaced = [
+        Event::Key(key(KeyCode::Char(' '))),
+        Event::Key(key(KeyCode::Char('c'))),
+        Event::Key(key(KeyCode::Char(' '))),
+        Event::Key(key(KeyCode::Esc)),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(spaced[0].clone(), spaced[1..].to_vec(), Focus::Query),
+    );
+    assert_eq!(app.query, " c ");
+    assert_eq!(app.focus, Focus::List);
 }
 
 /// A Backspace inside a burst deletes the letter before it, in its turn.
@@ -608,6 +629,101 @@ fn an_escape_inside_a_pasted_block_still_leaves_the_line() {
     ));
     assert_eq!(app.query, "a");
     assert_eq!(app.focus, Focus::List, "the Esc was applied after the text");
+}
+
+/// A key with nothing queued beside it is just that key.
+///
+/// The line-break rule is about a burst. Reading a lone Enter or Tab as pasted
+/// whitespace swallowed both of them: Enter stopped opening the memory under
+/// the cursor and Tab stopped moving between the lists (#529).
+#[test]
+fn a_lone_enter_or_tab_is_still_its_key() {
+    let (_temp, mut store) = store_of(2);
+    let mut app = App::load(&mut store).unwrap();
+    app.navigate(Page::Dashboard);
+
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(Event::Key(key(KeyCode::Enter)), Vec::new(), Focus::List)
+    ));
+    assert_eq!(
+        app.page,
+        Page::Detail,
+        "Enter opened the memory under the cursor"
+    );
+
+    let mut app = test_app();
+    let before = app.list;
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(Event::Key(key(KeyCode::Tab)), Vec::new(), Focus::List)
+    ));
+    assert_ne!(app.list, before, "Tab moved to the next list");
+}
+
+/// A burst that starts by leaving the line does not go on to run commands.
+///
+/// With the query line focused, `Esc`, `d` and `y` queued together used to be
+/// read as typing: Esc left the line, `d` raised the delete window and `y`
+/// answered it inside the same delivery, so a memory went without the window
+/// ever being drawn (#529). Esc ends the run, and the letters behind it are
+/// text.
+#[test]
+fn an_escape_that_leads_a_burst_does_not_delete_the_memory() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Esc)),
+        Event::Key(key(KeyCode::Char('d'))),
+        Event::Key(key(KeyCode::Char('y'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(
+        store.count_observations(None).unwrap(),
+        1,
+        "the memory under the cursor is still there"
+    );
+    assert!(app.pending.is_none(), "no delete window was raised");
+    assert_eq!(app.query, "ady", "the letters went in as text");
+}
+
+/// A held character inside a pasted block is that character, not a command.
+///
+/// A repeat is left out of the count that decides a burst, which is right, but
+/// it then reached `handle_key`: a held `d` queued beside pasted text raised
+/// the delete window and the `y` behind it answered, so the text arrived after
+/// a memory had gone (#529).
+#[test]
+fn a_repeated_character_inside_a_pasted_block_stays_text() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+
+    let burst = [
+        Event::Key(KeyEvent::new_with_kind(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE,
+            KeyEventKind::Repeat,
+        )),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Char('y'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List)
+    ));
+    assert!(app.pending.is_none(), "the held d raised no window");
+    assert_eq!(app.query, "d y");
+    assert_eq!(store.count_observations(None).unwrap(), 1);
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.

@@ -1305,6 +1305,7 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::ProjectMismatch { .. } => error_code::PROJECT_MISMATCH,
         StoreError::TopicKeyHeld { .. } => error_code::TOPIC_KEY_HELD,
         StoreError::SessionHasObservations(_, _) => "session_has_observations",
+        StoreError::SessionAlreadyEnded(_) => error_code::SESSION_ALREADY_ENDED,
         StoreError::EmptySearch => "invalid_search",
         StoreError::QueryTooLong { .. } => error_code::QUERY_TOO_LONG,
         StoreError::RelativeDatabasePath(_) => "invalid_database_path",

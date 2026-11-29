@@ -2380,6 +2380,13 @@ fn a_deleted_memory_is_told_apart_from_one_that_was_never_there() {
         said.contains("was deleted on") && said.contains("mem_get_observation"),
         "{said}"
     );
+    // And where the command line can follow. The sentence named only the MCP
+    // tool, so `leteo timeline` on a tombstone sent a terminal reader to a tool
+    // their door does not have (#516).
+    assert!(
+        said.contains("no leteo command"),
+        "the sentence does not claim the command line can read it: {said}"
+    );
 
     // And what it says about the way back is driven rather than asserted, which
     // is how it came to be wrong: it promised that saving it again brings it

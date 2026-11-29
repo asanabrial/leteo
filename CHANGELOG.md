@@ -28,6 +28,23 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **The command line describes what it does, and refuses what it cannot.** The
+  documented `session-start` example was missing its required `--directory`, and
+  the guard that reads the README ran each line with a trailing `--help`, which
+  clap answers before it enforces required arguments; it now parses every
+  documented command with the binary's own parser. An unknown `--scope`,
+  `--type` or `--status` — and the semantic scan's knobs without `--semantic`, a
+  zero thread count or timeout — is a usage error instead of being folded or
+  accepted and ignored. `conflicts scan --max-insert 0` inserts nothing, where a
+  `.max(1)` had turned it into one. `session-end` on an ended session keeps the
+  summary it has instead of overwriting it (without `--summary` it stays a
+  no-op, as a twice-run stop hook needs), an empty session delete reports the
+  prompts it removed, and `prompt`/`export` with a project the store has never
+  held are refused rather than inventing the name or writing an empty export.
+  The deleted-memory error no longer sends a terminal reader to
+  `mem_get_observation`, which only the MCP door has, and `conflicts --help` no
+  longer promises judging that only `scan --semantic` performs (#516).
+
 - **A malformed `cloud.json` no longer takes the memory tools away.** `leteo
   mcp` and `leteo serve` loaded the cloud client configuration at start and
   propagated its parse error, so a typo in an optional feature's file — `"60"`

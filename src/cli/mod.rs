@@ -778,6 +778,20 @@ pub async fn run(cli: Cli) -> Result<()> {
             session,
             project,
         } => {
+            // A prompt is filed under a project, not the thing that creates
+            // one: `--project zzz-new` used to invent the name and file the
+            // prompt under it, so a typo became a project in `projects list`
+            // (#516). A named session already owns its project, and
+            // `resolve_write_session` checks that pairing.
+            if let Some(named) = project.as_deref().filter(|name| !name.trim().is_empty())
+                && session.as_deref().is_none_or(|id| id.trim().is_empty())
+                && !store.project_exists(named)?
+            {
+                return Err(crate::store::StoreError::ProjectNotFound(
+                    crate::memory::normalize::project(named),
+                )
+                .into());
+            }
             let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;
             print_json(&store.add_prompt(AddPrompt {
                 session_id: session.id,
@@ -828,8 +842,15 @@ pub async fn run(cli: Cli) -> Result<()> {
                 }))?;
             }
             DeleteCommand::Session { id } => {
-                store.delete_session(&id)?;
-                print_json(&serde_json::json!({ "id": id, "deleted": true }))?;
+                // The count is the answer to "what else went": an empty session
+                // still takes its prompts with it, and a prompt has no tombstone
+                // to come back from (#516).
+                let prompts_deleted = store.delete_session(&id)?;
+                print_json(&serde_json::json!({
+                    "id": id,
+                    "deleted": true,
+                    "prompts_deleted": prompts_deleted,
+                }))?;
             }
             DeleteCommand::Prompt { id } => {
                 store.delete_prompt(id)?;
@@ -874,6 +895,17 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Command::Conflicts { command } => run_conflicts(&mut store, command).await?,
         Command::Export { project, output } => {
+            // An export of a name the store has never held wrote an empty file
+            // and exited 0, which reads as "this project has nothing" (#516).
+            if let Some(named) = project.as_deref()
+                && !named.trim().is_empty()
+                && !store.project_exists(named)?
+            {
+                return Err(crate::store::StoreError::ProjectNotFound(
+                    crate::memory::normalize::project(named),
+                )
+                .into());
+            }
             let data = store.export_scoped(project.as_deref())?;
             let json = serde_json::to_string_pretty(&data)?;
             match output {

@@ -552,13 +552,33 @@ impl Store {
         // `normalize::session_summary`.
         let summary = normalize::session_summary(summary, self.config.max_observation_length);
         let tx = self.write_transaction()?;
+        let current = get_session_row(&tx, id)?;
+        // Ending an ended session with a summary is a second, different
+        // summary: it used to overwrite the first and exit 0, so a stop hook or
+        // a repeated command replaced what was recorded with no trace (#516).
+        // Without a summary it stays idempotent, because that is exactly how the
+        // stop hook calls it when it runs twice.
+        if current.ended_at.is_some() {
+            match (&summary, &current.summary) {
+                // A summary already written is kept: a second one is a
+                // different story about the same session.
+                (Some(_), Some(_)) => return Err(StoreError::SessionAlreadyEnded(id.to_owned())),
+                // A stop hook closes a session with no summary, and the summary
+                // the agent writes afterwards is the first one, not a
+                // replacement — the case `COALESCE` was added for. It goes in,
+                // and the end time stays the one the hook recorded.
+                (Some(_), None) => {}
+                (None, _) => return Ok(current),
+            }
+        }
         // `COALESCE`, not a plain assignment: the stop hook ends a session with
         // no summary, and a plain `summary = ?1` would wipe one the agent had
         // already written with `mem_session_end`. The replicated path has kept
         // the existing summary since it was written (`wire.rs`, the session
         // upsert); this one was the sibling left behind.
         let changed = tx.execute(
-            "UPDATE sessions SET ended_at = datetime('now'), summary = COALESCE(?1, summary) WHERE id = ?2",
+            "UPDATE sessions SET ended_at = COALESCE(ended_at, datetime('now')), \
+                 summary = COALESCE(?1, summary) WHERE id = ?2",
             params![summary, id],
         )?;
         if changed == 0 {
@@ -720,7 +740,7 @@ impl Store {
     }
 
     /// Removes a session that holds no observations, together with its prompts.
-    pub fn delete_session(&mut self, id: &str) -> Result<(), StoreError> {
+    pub fn delete_session(&mut self, id: &str) -> Result<i64, StoreError> {
         let tx = self.write_transaction()?;
         let session = get_session_row(&tx, id)?;
         let observations = tx.query_row(
@@ -735,7 +755,9 @@ impl Store {
             ));
         }
         let project = normalize::project(&session.project);
-        for prompt in &collect_prompts_for_session_tx(&tx, id)? {
+        let prompts = collect_prompts_for_session_tx(&tx, id)?;
+        let prompts_deleted = prompts.len() as i64;
+        for prompt in &prompts {
             prompts::erase_deleted_prompt_tx(
                 &tx,
                 &prompt.sync_id,
@@ -749,7 +771,7 @@ impl Store {
         enqueue_session_delete_tx(&tx, id, &project)?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
         tx.commit()?;
-        Ok(())
+        Ok(prompts_deleted)
     }
 
     /// What deleting this session would remove, counted the way the delete

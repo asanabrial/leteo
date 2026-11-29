@@ -435,7 +435,7 @@ and records what it replaced rather than deleting it:
 ```powershell
 leteo save "SQLite architecture" "One writer, many readers" --project leteo --type architecture
 leteo consolidate 12 13 --title "SQLite architecture" --content "One writer, many readers" --type architecture
-leteo session-start session-1 --project leteo
+leteo session-start session-1 --project leteo --directory .
 leteo session-end session-1
 ```
 
@@ -505,8 +505,9 @@ in answers; with it, the row is gone and its relations are cut. A project takes
 the same flag — but its prompts go either way, because a prompt has no tombstone
 to be restored from, so a soft project delete removes them for good and the reply
 says so. A session takes none, and while it still holds memories deleting
-it is refused outright and says how many — a session goes when it is empty, not
-by taking its memories with it:
+it is refused outright and says how many; an empty one takes its prompts with it
+and names them in the reply — a session goes when it is empty, not by taking its
+memories with it:
 
 ```powershell
 leteo delete observation 42 --hard

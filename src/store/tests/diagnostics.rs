@@ -442,6 +442,34 @@ fn doctor_names_a_read_only_file_as_read_only() {
         detail.contains("read-only") && detail.contains(&path.display().to_string()),
         "the sentence has to name the file and what is wrong with it: {detail}"
     );
+
+    // The sentence says every check that writes was skipped, so the report
+    // cannot also carry the four index checks that write. Each one runs
+    // `INSERT INTO …('integrity-check')`, which answers "attempt to write a
+    // readonly database" over this file — a failure reported beside a sentence
+    // promising it was skipped (#657).
+    let (report, _) = store.doctor_scoped(None, None).unwrap();
+    assert!(
+        !report.healthy,
+        "a store that could not be inspected did not pass"
+    );
+    let codes: Vec<&str> = report
+        .checks
+        .iter()
+        .map(|check| check.code.as_str())
+        .collect();
+    assert!(codes.contains(&"store_writable"), "{codes:?}");
+    for skipped in [
+        "observation_fts_integrity",
+        "prompt_fts_integrity",
+        "observation_exact_fts_integrity",
+        "observation_stems_fts_integrity",
+    ] {
+        assert!(
+            !codes.contains(&skipped),
+            "`{skipped}` writes, and the report says the writing checks were skipped: {codes:?}"
+        );
+    }
     drop(store);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
@@ -645,26 +673,23 @@ fn the_doctor_says_what_the_store_is_at_and_what_this_build_reads() {
 /// each other in the same reply.
 #[test]
 fn an_index_that_could_not_be_checked_does_not_read_as_one_that_failed() {
-    let temp = TempDir::new().unwrap();
-    let config = StoreConfig::new(temp.path().join("readonly.db"));
-    {
-        let mut store = Store::open(config.clone()).unwrap();
-        store.create_session("s1", "leteo", "C:/repo").unwrap();
-        store
-            .add_observation(observation("s1", "A memory", "with a body"))
-            .unwrap();
-        let healthy = store.doctor().unwrap();
-        assert!(healthy.healthy, "{:?}", healthy.issues);
-    }
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "A memory", "with a body"))
+        .unwrap();
+    let healthy = store.doctor().unwrap();
+    assert!(healthy.healthy, "{:?}", healthy.issues);
 
-    // Read-only, which is a store Leteo can answer from and cannot check.
-    for entry in std::fs::read_dir(temp.path()).unwrap().flatten() {
-        let mut permissions = entry.metadata().unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(entry.path(), permissions).unwrap();
-    }
-
-    let store = Store::open(config).unwrap();
+    // A connection that can read the store and cannot write the index into it.
+    // A read-only *file* used to be this state, and `doctor` now skips the four
+    // writing checks over one instead of running them (#657); `query_only` is
+    // the same SQLite answer — "attempt to write a readonly database" — without
+    // taking away the read the rest of the report comes from.
+    store
+        .connection()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
     let report = store.doctor().unwrap();
 
     assert!(
@@ -690,13 +715,6 @@ fn an_index_that_could_not_be_checked_does_not_read_as_one_that_failed() {
     }
     for detail in integrity {
         assert!(report.issues.contains(detail), "{report:?}");
-    }
-
-    for entry in std::fs::read_dir(temp.path()).unwrap().flatten() {
-        let mut permissions = entry.metadata().unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(entry.path(), permissions).unwrap();
     }
 }
 

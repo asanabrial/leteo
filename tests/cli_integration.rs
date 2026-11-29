@@ -5438,3 +5438,73 @@ fn the_semantic_scan_knobs_need_semantic() {
         );
     }
 }
+
+/// A drifted directory is refused at the door that writes, not only in the
+/// helper that decides.
+///
+/// The gate #415 added lives in `join_or_open_manual_session`, and its own test
+/// hands the `Filing` in. Nothing proved which `Filing` a command passes, so an
+/// arm swapped for `Filing::Elsewhere` would leave every unit test green while
+/// `leteo save` filed a renamed checkout under its new name (#537). The same
+/// holds for `leteo prompt`, which was given the gate for parity.
+#[test]
+fn save_and_prompt_in_a_drifted_directory_are_refused_by_the_commands() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("drift.db");
+    let repo = temp.path().join("renamed");
+    std::fs::create_dir_all(repo.join(".git")).expect("create .git");
+    let record = |remote: &str| {
+        std::fs::write(
+            repo.join(".git").join("config"),
+            format!("[remote \"origin\"]\n\turl = https://example.com/{remote}.git\n"),
+        )
+        .expect("record the remote");
+    };
+    record("old-remote");
+
+    let before = run_json(
+        leteo(&database)
+            .current_dir(&repo)
+            .arg("save")
+            .arg("Written before the rename")
+            .arg("its body, from the folder as it was called"),
+    );
+    assert_eq!(before["observation"]["project"], json!("old-remote"));
+
+    record("new-remote");
+    let refused = leteo(&database)
+        .current_dir(&repo)
+        .arg("save")
+        .arg("Written after the rename")
+        .arg("its body, from the folder as it is called now")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("old-remote") && said.contains("new-remote") && said.contains("--project"),
+        "the refusal names both names and the flag that settles it: {said}"
+    );
+
+    let refused = leteo(&database)
+        .current_dir(&repo)
+        .arg("prompt")
+        .arg("a question asked in the meantime")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("old-remote") && said.contains("new-remote"),
+        "the prompt door refuses where the save door does: {said}"
+    );
+
+    let named = run_json(
+        leteo(&database)
+            .current_dir(&repo)
+            .arg("save")
+            .arg("Written under the recorded name")
+            .arg("its body, filed on purpose")
+            .arg("--project")
+            .arg("old-remote"),
+    );
+    assert_eq!(named["observation"]["project"], json!("old-remote"));
+}

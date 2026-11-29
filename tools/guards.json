@@ -3340,5 +3340,23 @@
     "file": "src/tui/mod.rs",
     "old": "        if types_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
     "new": "        if carries_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {"
+  },
+  {
+    "name": "typing: the query can hold a line break again",
+    "file": "src/tui/app.rs",
+    "old": "            self.query.push(if matches!(character, '\\r' | '\\n' | '\\t') {\n                ' '\n            } else {\n                character\n            });",
+    "new": "            self.query.push(character);"
+  },
+  {
+    "name": "keys: a tab in a typed burst does nothing again",
+    "file": "src/tui/mod.rs",
+    "old": "        if app.focus == Focus::Query && matches!(key.code, KeyCode::Tab) {\n            held.push(' ');\n            continue;\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "paste: the copied text and the presses beside it merge",
+    "file": "src/tui/mod.rs",
+    "old": "            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "            if !chunk.is_empty() && copied && false {"
   }
 ]

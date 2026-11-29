@@ -170,6 +170,13 @@ fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
                 _ => {}
             }
         }
+        // A Tab is a word boundary in a burst of text and has no other work
+        // while the query line has the keys, so it goes in as the space it
+        // would have been rather than doing nothing.
+        if app.focus == Focus::Query && matches!(key.code, KeyCode::Tab) {
+            held.push(' ');
+            continue;
+        }
         let action = settle(app, &mut held, joined);
         if apply_action(app, store, action) {
             return true;

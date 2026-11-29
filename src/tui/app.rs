@@ -516,13 +516,21 @@ impl App {
     ///
     /// A burst of keys is typing, so its characters are appended without the
     /// folding and joining a paste gets: no space is invented between them and
-    /// no space somebody typed is trimmed. Only the dashboard listens, for the
-    /// reason [`App::paste`] gives.
+    /// no space somebody typed is trimmed. A line break becomes the space it
+    /// would have been — the query is one line, and nothing anybody types puts
+    /// a newline in it (#529). Only the dashboard listens, for the reason
+    /// [`App::paste`] gives.
     pub(super) fn type_text(&mut self, text: &str) -> Action {
         if self.page != Page::Dashboard {
             return Action::None;
         }
-        self.query.push_str(text);
+        for character in text.chars() {
+            self.query.push(if matches!(character, '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                character
+            });
+        }
         self.focus = Focus::Query;
         self.status = None;
         self.narrowed()

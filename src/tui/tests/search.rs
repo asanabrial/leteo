@@ -923,6 +923,72 @@ fn spaces_typed_behind_an_escape_survive() {
     assert_eq!(app.query, " b ");
 }
 
+/// A line break queued behind an Esc joins the words it separated.
+///
+/// Text behind an Esc continues the line, and the query is one line: an Enter
+/// that queued up in the middle of it used to be appended as a newline, which
+/// nobody could type one key at a time (#529).
+#[test]
+fn a_line_break_queued_behind_an_escape_joins_the_words() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Esc)),
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Char('b'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, "a b");
+    assert!(!app.query.contains('\n'), "the query stays one line");
+}
+
+/// A Tab inside a typed burst separates words rather than disappearing.
+#[test]
+fn a_tab_in_a_typed_burst_separates_words() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let burst = [
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Tab)),
+        Event::Key(key(KeyCode::Char('b'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, "a b");
+}
+
+/// Copied text and pressed characters keep the order they arrived in.
+#[test]
+fn a_bracketed_paste_and_the_keys_beside_it_keep_their_order() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+
+    let burst = [
+        Event::Paste("a\nb".to_owned()),
+        Event::Key(key(KeyCode::Char('c'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Char('d'))),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::List)
+    ));
+    assert_eq!(app.query, "a b c d");
+}
+
 /// A tab is a word boundary in pasted text, the same as a line break.
 #[test]
 fn a_pasted_tab_separates_words_instead_of_disappearing() {

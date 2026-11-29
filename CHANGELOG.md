@@ -35,10 +35,12 @@ All notable changes to Leteo are documented in this file.
   inside the burst still acts instead of being dropped. Enter still leaves the
   line, and whatever queued behind it is the rest of the text rather than a
   dashboard command, so a block pasted into the input does not run its own `d`
-  and `y` and its line breaks join the words they separated. A key queued behind
-  that one still acts, a lone key is still its key, a held character beside
-  pasted text is typed rather than run as a command, and a Backspace or a Ctrl
-  chord queued with a pasted block acts after the text lands (#529).
+  and `y` and its line breaks join the words they separated. A Tab typed inside
+  a burst separates words the way a pasted one does, and the query never gains a
+  newline. A key queued behind the line-ending one still acts, a lone key is
+  still its key, a held character beside pasted text is typed rather than run as
+  a command, and a Backspace or a Ctrl chord queued with a pasted block acts
+  after the text lands (#529).
 
 - **The command line describes what it does, and refuses what it cannot.** The
   documented `session-start` example was missing its required `--directory`, and

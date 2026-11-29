@@ -33,8 +33,9 @@ All notable changes to Leteo are documented in this file.
   than turning the whole file into a diff, removing an unindented member no
   longer leaves a blank line where it was, and a comment written after the last
   member stays on that member's line while Leteo's entry is added instead of
-  moving to the new one. Uninstall also drops the `hooks` member when Leteo's
-  were the only entries in it (#552).
+  moving to the new one, and a block comment that ends on the closing brace's
+  line no longer swallows the entry it was meant to sit beside. Uninstall also
+  drops the `hooks` member when Leteo's were the only entries in it (#552).
 
 - **A fast burst of keys in the search line is typing, not a paste.** While the
   query line has the keys, the characters that queued up in one delivery go in

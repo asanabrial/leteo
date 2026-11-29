@@ -523,44 +523,45 @@ fn insert_member(text: &str, open: usize, name: &str, value: &Value, step: &str)
         ));
     }
     let last = items.last().expect("an empty list was answered above");
+    let close_indent = leading_indent(text, open);
+    // Where the new member can go without landing inside a comment.
+    //
+    // A comment after the last member annotates that member, so it stays where
+    // it was written and Leteo's member goes after it. A line comment ends its
+    // line, so the closer's line below it is already free; a block comment may
+    // end on the closer's own line, and then that line begins inside the
+    // comment. A member spliced at its start is commented out: the entry Leteo
+    // said it wrote is absent from the parsed configuration, the file keeps a
+    // comma after the last member, and the comment gained a line (#552). The
+    // closer takes a line of its own there, and the member goes above it.
+    let closer_line = line_start(bytes(text), close);
+    let comment_ends_on_closer_line = text[last.end.max(closer_line)..close].contains("*/");
+    let place = |after: usize| {
+        if comment_ends_on_closer_line {
+            (
+                close,
+                format!("{newline}{indent}{key}: {rendered}{newline}{close_indent}"),
+            )
+        } else if closer_line > after {
+            (closer_line, format!("{indent}{key}: {rendered}{newline}"))
+        } else {
+            (after, format!("{newline}{indent}{key}: {rendered}"))
+        }
+    };
     match last.comma {
         // The comma already separates this member from the new one, so the new
-        // one goes before whatever is left — which keeps a trailing comment
-        // attached to the member it was written under.
-        Some(_) => {
-            let closer_line = line_start(bytes(text), close);
-            if closer_line > last.end {
-                return Ok(format!(
-                    "{}{indent}{key}: {rendered}{newline}{}",
-                    &text[..closer_line],
-                    &text[closer_line..]
-                ));
-            }
-            let comma = last.comma.expect("the arm answered a comma");
-            Ok(format!(
-                "{}{newline}{indent}{key}: {rendered}{}",
-                &text[..comma + 1],
-                &text[comma + 1..]
-            ))
+        // one goes after it rather than at it.
+        Some(comma) => {
+            let (at, inserted) = place(comma + 1);
+            Ok(format!("{}{inserted}{}", &text[..at], &text[at..]))
         }
         None => {
-            // A comment after the last member annotates that member, so it
-            // stays on the member's line: the comma goes at the value and the
-            // new member on the closer's own line, which is the same branch a
-            // trailing comma takes above.
-            let closer_line = line_start(bytes(text), close);
-            if closer_line > last.end {
-                return Ok(format!(
-                    "{},{}{indent}{key}: {rendered}{newline}{}",
-                    &text[..last.end],
-                    &text[last.end..closer_line],
-                    &text[closer_line..]
-                ));
-            }
+            let (at, inserted) = place(last.end);
             Ok(format!(
-                "{},{newline}{indent}{key}: {rendered}{}",
+                "{},{}{inserted}{}",
                 &text[..last.end],
-                &text[last.end..]
+                &text[last.end..at],
+                &text[at..]
             ))
         }
     }
@@ -941,5 +942,49 @@ mod tests {
         let text = "{\n  \"a\": 1 // about a\n}\n";
         let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
         assert_eq!(edited, "{\n  \"a\": 1, // about a\n  \"b\": 2\n}\n");
+    }
+
+    #[test]
+    fn a_block_comment_ending_on_the_closers_line_keeps_the_new_member_out_of_it() {
+        // `line_start(close)` is inside the comment, so a member spliced there
+        // lands between `/*` and `*/`: it parses away with the comment, the
+        // file keeps a comma after the last member, and the entry Leteo said it
+        // wrote is not in the configuration (#552).
+        let text = "{\n  \"a\": 1 /* about\n  a */}";
+        let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+        assert_eq!(edited, "{\n  \"a\": 1, /* about\n  a */\n  \"b\": 2\n}");
+        assert_eq!(
+            parse(edited.as_bytes()).unwrap()["b"],
+            json!(2),
+            "the entry has to survive the comment: {edited}"
+        );
+    }
+
+    #[test]
+    fn a_block_comment_on_the_closers_line_stays_with_the_member_it_follows() {
+        let text = "{\n  \"a\": 1 /* about a */}";
+        let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+        assert_eq!(edited, "{\n  \"a\": 1, /* about a */\n  \"b\": 2\n}");
+        assert_eq!(parse(edited.as_bytes()).unwrap()["b"], json!(2));
+    }
+
+    #[test]
+    fn the_same_two_comment_shapes_hold_after_a_trailing_comma() {
+        // The arm that already has its comma spliced at the same line and had
+        // the same hole (#552): the rule is the comment, not which arm asked.
+        for (text, expected) in [
+            (
+                "{\n  \"a\": 1, /* about\n  a */}",
+                "{\n  \"a\": 1, /* about\n  a */\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"a\": 1, /* about a */}",
+                "{\n  \"a\": 1, /* about a */\n  \"b\": 2\n}",
+            ),
+        ] {
+            let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+            assert_eq!(edited, expected);
+            assert_eq!(parse(edited.as_bytes()).unwrap()["b"], json!(2), "{edited}");
+        }
     }
 }

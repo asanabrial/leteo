@@ -3270,53 +3270,45 @@
     "new": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }"
   },
   {
-    "name": "typing: pressed characters are joined like a paste again",
+    "name": "typing: any burst in the query line is a paste again",
     "file": "src/tui/mod.rs",
-    "edits": [
-      {
-        "old": "            let action = if copied || text.contains(['\\n', '\\t']) {\n                app.paste(&text)\n            } else {\n                app.type_text(&text)\n            };",
-        "new": "            let action = app.paste(&text);"
-      },
-      {
-        "old": "    let action = if copied || chunk.contains(['\\n', '\\t']) {\n        app.paste(&chunk)\n    } else {\n        app.type_text(&chunk)\n    };",
-        "new": "    let action = app.paste(&chunk);"
-      }
-    ]
-  },
-  {
-    "name": "typing: a key that ends the run stops marking the burst as text",
-    "file": "src/tui/mod.rs",
-    "old": "                ends |= ends_text(key);",
-    "new": "                ends |= false;"
-  },
-  {
-    "name": "typing: an escape stops ending the run",
-    "file": "src/tui/mod.rs",
-    "old": "        && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Tab)",
-    "new": "        && matches!(key.code, KeyCode::Enter | KeyCode::Tab)"
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || presses > 1 {"
   },
   {
     "name": "typing: a lone key is read as a burst",
     "file": "src/tui/mod.rs",
-    "old": "    if labelled || (presses > 1 && (focus != Focus::Query || ends)) {",
-    "new": "    if labelled || ends || (presses > 1 && focus != Focus::Query) {"
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || (presses >= 1 && focus != Focus::Query) {"
   },
   {
-    "name": "paste: the keys beside the text are dropped again",
+    "name": "typing: pressed characters are joined like a paste again",
     "file": "src/tui/mod.rs",
-    "old": "        let action = app.handle_key(*key);\n        if apply_action(app, store, action) {\n            return true;\n        }\n    }\n    if chunk.is_empty() {",
-    "new": "    }\n    if chunk.is_empty() {"
+    "old": "    let action = if copied || text.contains(['\\n', '\\t']) {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = app.paste(&text);"
   },
   {
-    "name": "paste: a repeated character runs as a key again",
+    "name": "keys: a key that ends the run stops ending it",
     "file": "src/tui/mod.rs",
-    "old": "        if types_text(key) {\n            match key.code {\n                KeyCode::Char(character) => chunk.push(character),",
-    "new": "        if carries_text(key) {\n            match key.code {\n                KeyCode::Char(character) => chunk.push(character),"
+    "old": "        after_leaving = typing && app.focus != Focus::Query;",
+    "new": "        after_leaving = false;"
   },
   {
     "name": "keys: a burst keeps only its characters",
     "file": "src/tui/mod.rs",
-    "old": "        Delivery::Keys(keys) => {\n            for key in keys {",
-    "new": "        Delivery::Keys(keys) => {\n            for key in keys.into_iter().filter(|key| carries_text(key)) {"
+    "old": "        Delivery::Keys(keys) => deliver_keys(app, store, keys),",
+    "new": "        Delivery::Keys(keys) => deliver_keys(app, store, keys.into_iter().filter(|key| carries_text(key)).collect()),"
+  },
+  {
+    "name": "paste: the keys beside the text are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let action = app.handle_key(*key);\n        if apply_action(app, store, action) {\n            return true;\n        }",
+    "new": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let _ = key;"
+  },
+  {
+    "name": "paste: a repeated character runs as a key again",
+    "file": "src/tui/mod.rs",
+    "old": "        if types_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "        if carries_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {"
   }
 ]

@@ -578,19 +578,51 @@ fn a_control_chord_beside_typed_letters_still_clears_the_query() {
     assert_eq!(app.query, "", "the chord cleared what the burst typed");
 }
 
-/// The input line is not exempt from the line-break rule.
+/// Enter in a typed burst leaves the line, and the letters before it are typed.
 ///
-/// A block pasted while the query line is open is text, whatever has the keys:
-/// treating it as typing would make its newline an Enter and its words the
-/// dashboard commands after it, which is the delete that started all this.
+/// Enter used to make the whole delivery a paste, so `hel` followed by the
+/// queued `l`, `o` and Enter searched for `hel lo` and never left the line.
+/// One press at a time is what the keys have to match (##529).
 #[test]
-fn a_burst_with_a_line_break_is_text_even_in_the_query_line() {
+fn letters_queued_with_enter_are_typed_and_enter_leaves_the_line() {
     let (_temp, mut store) = store_of(1);
     let mut app = test_app();
     app.handle_key(key(KeyCode::Char('/')));
-    assert_eq!(app.focus, Focus::Query);
+    app.handle_key(key(KeyCode::Char('h')));
+    app.handle_key(key(KeyCode::Char('e')));
+    app.handle_key(key(KeyCode::Char('l')));
 
     let burst = [
+        Event::Key(key(KeyCode::Char('l'))),
+        Event::Key(key(KeyCode::Char('o'))),
+        Event::Key(key(KeyCode::Enter)),
+    ];
+    assert!(!deliver(
+        &mut app,
+        &mut store,
+        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+    ));
+    assert_eq!(app.query, "hello", "the queued letters were typed");
+    assert_eq!(
+        app.focus,
+        Focus::List,
+        "Enter left the line as it does alone"
+    );
+}
+
+/// A block queued into the open query line does not run its words.
+///
+/// What follows a key that ended the run is the rest of the text somebody
+/// typed or pasted, never a dashboard command: a bug report pasted into the
+/// input carries `d` and `y`, and they must find the query rather than the
+/// memory under the cursor.
+#[test]
+fn a_block_queued_in_the_open_query_line_does_not_run_its_words() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+
+    let block = [
         Event::Key(key(KeyCode::Char('m'))),
         Event::Key(key(KeyCode::Char('e'))),
         Event::Key(key(KeyCode::Char('m'))),
@@ -601,11 +633,11 @@ fn a_burst_with_a_line_break_is_text_even_in_the_query_line() {
     assert!(!deliver(
         &mut app,
         &mut store,
-        delivery(burst[0].clone(), burst[1..].to_vec(), Focus::Query)
+        delivery(block[0].clone(), block[1..].to_vec(), Focus::Query)
     ));
-    assert_eq!(app.query, "mem dy");
     assert_eq!(store.count_observations(None).unwrap(), 1);
-    assert!(app.pending.is_none());
+    assert!(app.pending.is_none(), "no delete window was raised");
+    assert_eq!(app.query, "memdy", "the letters behind Enter are text");
 }
 
 /// A key that is not a character still acts inside a pasted block.
@@ -724,6 +756,73 @@ fn a_repeated_character_inside_a_pasted_block_stays_text() {
     assert!(app.pending.is_none(), "the held d raised no window");
     assert_eq!(app.query, "d y");
     assert_eq!(store.count_observations(None).unwrap(), 1);
+}
+
+/// A single-line burst on the list is typed without a joining space, and that
+/// is the trade this fix accepts.
+///
+/// Nothing separates a short single-line block from a person typing it, and the
+/// keys win: `bar` pasted after `foo` gives `foobar` where the paste path gave
+/// `foo bar`. A block is what a paste is made of, and it still carries the line
+/// break that marks it.
+#[test]
+fn an_unbracketed_single_line_paste_is_typed_without_a_joining_space() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('f')));
+    app.handle_key(key(KeyCode::Char('o')));
+    app.handle_key(key(KeyCode::Char('o')));
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(app.query, "foo");
+
+    let block = [
+        Event::Key(key(KeyCode::Char('b'))),
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Char('r'))),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(block[0].clone(), block[1..].to_vec(), Focus::List),
+    );
+    assert_eq!(app.query, "foobar");
+}
+
+/// An editing key and a chord inside a pasted block act, in their turn.
+///
+/// The paste path used to keep only characters, so a Backspace queued behind a
+/// block did nothing and a Ctrl-U beside it left the query as it was.
+#[test]
+fn a_backspace_and_a_chord_inside_a_pasted_block_act() {
+    let (_temp, mut store) = store_of(1);
+    let mut app = test_app();
+
+    let edited = [
+        Event::Key(key(KeyCode::Char('a'))),
+        Event::Key(key(KeyCode::Char('b'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(key(KeyCode::Char('c'))),
+        Event::Key(key(KeyCode::Backspace)),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(edited[0].clone(), edited[1..].to_vec(), Focus::List),
+    );
+    assert_eq!(app.query, "ab ", "the Backspace popped the c it followed");
+
+    let cleared = [
+        Event::Key(key(KeyCode::Char('x'))),
+        Event::Key(key(KeyCode::Enter)),
+        Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)),
+    ];
+    deliver(
+        &mut app,
+        &mut store,
+        delivery(cleared[0].clone(), cleared[1..].to_vec(), Focus::List),
+    );
+    assert_eq!(app.query, "", "the chord cleared it");
 }
 
 /// A tab is a word boundary in pasted text, the same as a line break.

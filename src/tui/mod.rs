@@ -129,16 +129,47 @@ enum Delivery {
 fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
     match delivery {
         Delivery::Paste(events) => deliver_paste(app, store, &events),
-        Delivery::Keys(keys) => {
-            for key in keys {
-                let action = app.handle_key(key);
-                if apply_action(app, store, action) {
-                    return true;
-                }
-            }
-            false
-        }
+        Delivery::Keys(keys) => deliver_keys(app, store, keys),
     }
+}
+
+/// Applies a delivery of keys, in the order it arrived.
+///
+/// A key that leaves the query line ends the run of text somebody was typing,
+/// and what follows it in the same delivery is the rest of that text rather
+/// than a command. That is the shape a queued `Esc`, `d`, `y` arrives in: Esc
+/// left the line, and the two letters behind it used to answer a delete window
+/// nobody saw (#529).
+fn deliver_keys(app: &mut App, store: &mut Store, keys: Vec<KeyEvent>) -> bool {
+    let mut after_leaving = false;
+    let mut held = String::new();
+    for key in keys {
+        if after_leaving {
+            match key.code {
+                KeyCode::Char(character)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    held.push(character);
+                }
+                KeyCode::Enter | KeyCode::Tab => held.push(' '),
+                _ => {}
+            }
+            continue;
+        }
+        let typing = app.focus == Focus::Query;
+        let action = app.handle_key(key);
+        if apply_action(app, store, action) {
+            return true;
+        }
+        after_leaving = typing && app.focus != Focus::Query;
+    }
+    if held.is_empty() {
+        return false;
+    }
+    let action = app.type_text(&held);
+    apply_action(app, store, action)
 }
 
 /// Reads one delivery: text if somebody pasted, otherwise the keys it holds.
@@ -157,12 +188,6 @@ fn deliver(app: &mut App, store: &mut Store, delivery: Delivery) -> bool {
 /// Anywhere else a burst of text is read as a paste, because two letters there
 /// are two dashboard commands and the safe reading of a queue is a copy.
 ///
-/// A key that ends the run overrules both: a burst holding Enter, Tab or Esc is
-/// text wherever it lands, including while the query line is open. Enter and
-/// Tab are what a copied block carries, and either of the three leaves the keys
-/// behind it being commands rather than the continuation of a query — so a bug
-/// report pasted into the input cannot run its own words.
-///
 /// A delivery with nothing queued beside the key is just that key: the rules
 /// above are about a burst, and a lone Enter, Tab or Esc has one press.
 fn delivery(event: Event, waiting: Vec<Event>, focus: Focus) -> Delivery {
@@ -172,20 +197,14 @@ fn delivery(event: Event, waiting: Vec<Event>, focus: Focus) -> Delivery {
 
     let mut presses = 0;
     let mut labelled = false;
-    let mut ends = false;
     for event in &events {
         match event {
             Event::Paste(_) => labelled = true,
-            Event::Key(key) => {
-                if carries_text(key) {
-                    presses += 1;
-                }
-                ends |= ends_text(key);
-            }
+            Event::Key(key) if carries_text(key) => presses += 1,
             _ => {}
         }
     }
-    if labelled || (presses > 1 && (focus != Focus::Query || ends)) {
+    if labelled || (presses > 1 && focus != Focus::Query) {
         return Delivery::Paste(events);
     }
     Delivery::Keys(
@@ -212,17 +231,6 @@ fn carries_text(key: &KeyEvent) -> bool {
             KeyCode::Enter | KeyCode::Tab => true,
             _ => false,
         }
-}
-
-/// Whether this key ends the run of text it arrived with.
-///
-/// Enter and Tab are what a copied block carries — the words of a query are
-/// typed between two draws and a block of text was copied whole — and Esc is
-/// how somebody leaves the line. Either way the presses behind it are not the
-/// continuation of a query but commands, so a burst holding one is text.
-fn ends_text(key: &KeyEvent) -> bool {
-    key.kind == KeyEventKind::Press
-        && matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Tab)
 }
 
 /// Whether this press or repeat is a character the text carries.
@@ -256,10 +264,16 @@ fn types_text(key: &KeyEvent) -> bool {
 /// nothing at all (#529).
 fn deliver_paste(app: &mut App, store: &mut Store, events: &[Event]) -> bool {
     let mut chunk = String::new();
+    // Copied text and pressed characters never share a chunk: one is folded and
+    // joined, the other is appended as it was, so a letter somebody typed
+    // beside a paste is not trimmed with it.
     let mut copied = false;
     for event in events {
         let key = match event {
             Event::Paste(part) => {
+                if !chunk.is_empty() && !copied && flush_text(app, store, &mut chunk, copied) {
+                    return true;
+                }
                 chunk.push_str(part);
                 copied = true;
                 continue;
@@ -271,38 +285,43 @@ fn deliver_paste(app: &mut App, store: &mut Store, events: &[Event]) -> bool {
             continue;
         }
         if types_text(key) {
+            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {
+                return true;
+            }
             match key.code {
                 KeyCode::Char(character) => chunk.push(character),
                 KeyCode::Enter => chunk.push('\n'),
                 KeyCode::Tab => chunk.push('\t'),
                 _ => {}
             }
+            copied = false;
             continue;
         }
-        if !chunk.is_empty() {
-            let text = std::mem::take(&mut chunk);
-            let action = if copied || text.contains(['\n', '\t']) {
-                app.paste(&text)
-            } else {
-                app.type_text(&text)
-            };
-            copied = false;
-            if apply_action(app, store, action) {
-                return true;
-            }
+        if flush_text(app, store, &mut chunk, copied) {
+            return true;
         }
         let action = app.handle_key(*key);
         if apply_action(app, store, action) {
             return true;
         }
     }
+    flush_text(app, store, &mut chunk, copied)
+}
+
+/// Puts one run of text that a paste delivery carried into the query.
+///
+/// Copied text is folded to a line and joined, which is what a block wants.
+/// Characters that were pressed are appended exactly, or a space somebody typed
+/// would be trimmed and one invented between two words of a single word.
+fn flush_text(app: &mut App, store: &mut Store, chunk: &mut String, copied: bool) -> bool {
     if chunk.is_empty() {
         return false;
     }
-    let action = if copied || chunk.contains(['\n', '\t']) {
-        app.paste(&chunk)
+    let text = std::mem::take(chunk);
+    let action = if copied || text.contains(['\n', '\t']) {
+        app.paste(&text)
     } else {
-        app.type_text(&chunk)
+        app.type_text(&text)
     };
     apply_action(app, store, action)
 }

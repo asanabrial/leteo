@@ -1431,6 +1431,65 @@ fn a_setting_that_is_read_past_is_named() {
     );
 }
 
+/// A cloud configuration the servers ignore is named, and the store stays well.
+///
+/// `leteo mcp` and `leteo serve` used to propagate the parse error, so a typo in
+/// an optional feature's file took away every memory tool with the reason on a
+/// stream most hosts hide (#504). They start without replication now. This is
+/// where the file that caused it is named — a warning, because every memory tool
+/// works and the store is not broken.
+#[test]
+fn a_cloud_configuration_that_cannot_be_used_is_named_as_a_warning() {
+    let temp = TempDir::new().unwrap();
+    let store = Store::open(StoreConfig::new(temp.path().join("cloud.db"))).unwrap();
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    let verdict = |store: &Store| -> crate::memory::model::DoctorCheck {
+        store
+            .doctor()
+            .unwrap()
+            .checks
+            .into_iter()
+            .find(|check| check.code == "cloud_config")
+            .expect("the doctor reports it")
+    };
+
+    assert!(verdict(&store).ok, "no file is not a broken file");
+
+    std::fs::write(
+        &cloud,
+        r#"{"server":"https://memory.example.com","poll_interval_seconds":"60"}"#,
+    )
+    .unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a value the schema cannot read is named");
+    assert_eq!(
+        said.severity,
+        crate::memory::model::DoctorSeverity::Warning,
+        "the memories are all still served"
+    );
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be parsed"), "{detail}");
+    assert!(detail.contains("expected u64"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+    assert!(
+        detail.contains(&cloud.display().to_string()),
+        "naming the file to fix: {detail}"
+    );
+
+    let report = store.doctor().unwrap();
+    assert!(
+        report.healthy,
+        "a warning leaves the store healthy: {:?}",
+        report.issues
+    );
+
+    std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
+    assert!(
+        verdict(&store).ok,
+        "a file that reads is not a problem, however incomplete the configuration"
+    );
+}
+
 /// A memory filed under a word no filter can ask for is found and named.
 ///
 /// The category is a search filter, and the save door folds an unknown word

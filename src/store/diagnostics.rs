@@ -713,6 +713,25 @@ impl Store {
                 ),
             });
         }
+        if want("cloud_config") {
+            // The one optional file here that used to decide whether the memory
+            // tools existed at all. `leteo mcp` and `leteo serve` propagated a
+            // parse error, so a typo in a configuration for a feature somebody
+            // may not even be using took the product's core away, with the
+            // reason on a stream most hosts hide (#504). The servers now start
+            // without replication; this is where the reason is said.
+            //
+            // A warning, not an error: the store is healthy and every memory
+            // tool works. The check is about a feature being off, which is
+            // what `doctor` exists to tell apart from a store being broken.
+            let problem = crate::cloud::ClientConfig::problem(crate::cloud::ClientConfig::path_in(
+                self.data_dir(),
+            ));
+            record(match problem {
+                Some(detail) => DoctorCheck::warned("cloud_config", detail),
+                None => DoctorCheck::passed("cloud_config"),
+            });
+        }
         if want("memory_language") {
             // The rows already in the store keep the language they were written
             // under, and which language that is is a different question from the

@@ -1288,6 +1288,7 @@ impl DoctorCheck {
         "topic_key_uniqueness",
         "supersession_cycles",
         "settings_readable",
+        "cloud_config",
         "memory_language",
         "semantic_model",
         "semantic_vectors",

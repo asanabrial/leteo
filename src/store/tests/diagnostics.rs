@@ -1370,6 +1370,172 @@ fn a_merge_that_would_share_a_key_is_refused_and_doctor_still_catches_one() {
         )
         .unwrap();
     assert_eq!(untouched, 1, "and nothing moved");
+
+    // A merge that creates a pair on another key is refused for that key alone:
+    // the pair it inherited is not this merge's doing, so it may not appear in
+    // the number or in the names (#689).
+    store.create_session("s-cinco", "cinco", "C:/repo").unwrap();
+    for (index, title) in ["The first of cinco", "The second of cinco"]
+        .iter()
+        .enumerate()
+    {
+        store
+            .add_observation(AddObservation {
+                session_id: "s-cinco".to_owned(),
+                kind: "decision".to_owned(),
+                title: (*title).to_owned(),
+                content: format!("what cinco had to say about {index}"),
+                tool_name: None,
+                project: Some("cinco".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: Some(format!("cinco/key-{index}")),
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+    store
+        .connection()
+        .execute(
+            "UPDATE observations SET topic_key = 'fresh/key'
+              WHERE ifnull(project, '') = 'cinco'",
+            [],
+        )
+        .unwrap();
+    let fresh = store
+        .merge_projects(&["cinco".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            fresh,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "fresh/key"
+        ),
+        "the pair the merge creates is the only one it names: {fresh}"
+    );
+
+    // The same key grown in two scopes is one key in the sentence. It used to be
+    // counted per (key, scope) group and named per key, so this state said
+    // "2 topic key(s) (shared/key)" (#689).
+    store.create_session("s-seis", "seis", "C:/repo").unwrap();
+    let mut other_scope = Vec::new();
+    for index in 0..2 {
+        other_scope.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: "s-seis".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: format!("The other scope, {index}"),
+                    content: "written in a second scope".to_owned(),
+                    tool_name: None,
+                    project: Some("seis".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: Some(format!("seis/key-{index}")),
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+                .id,
+        );
+    }
+    for id in &other_scope {
+        store
+            .connection()
+            .execute(
+                "UPDATE observations SET project = 'uno', scope = 'global',
+                 topic_key = 'shared/key' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+    store.create_session("s-siete", "siete", "C:/repo").unwrap();
+    for scope in ["project", "global"] {
+        store
+            .add_observation(AddObservation {
+                session_id: "s-siete".to_owned(),
+                kind: "decision".to_owned(),
+                title: format!("One more in the {scope} scope"),
+                content: "which the merge would add to that group".to_owned(),
+                tool_name: None,
+                project: Some("siete".to_owned()),
+                scope: scope.to_owned(),
+                topic_key: Some("shared/key".to_owned()),
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+    let both_scopes = store
+        .merge_projects(&["siete".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            both_scopes,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "one key grown in two scopes is one key: {both_scopes}"
+    );
+
+    // More keys than the sentence has room for: the number is all of them and
+    // the list is five, so a reader is told both (#689).
+    store.create_session("s-ocho", "ocho", "C:/repo").unwrap();
+    let mut ocho = Vec::new();
+    for index in 0..12 {
+        ocho.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: "s-ocho".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: format!("The voice {index} of ocho"),
+                    content: "which the merge would pair up".to_owned(),
+                    tool_name: None,
+                    project: Some("ocho".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+                .id,
+        );
+    }
+    for (index, pair) in ocho.chunks(2).enumerate() {
+        for id in pair {
+            store
+                .connection()
+                .execute(
+                    "UPDATE observations SET topic_key = ?1 WHERE id = ?2",
+                    rusqlite::params![format!("ocho/key-{index}"), id],
+                )
+                .unwrap();
+        }
+    }
+    let many = store
+        .merge_projects(&["ocho".to_owned()], "uno")
+        .unwrap_err();
+    let StoreError::MergeTopicKeys {
+        collisions,
+        ref keys,
+        ..
+    } = many
+    else {
+        panic!("the merge is refused for the keys it would pair: {many}");
+    };
+    assert_eq!(collisions, 6, "the number is every key it would pair");
+    assert_eq!(
+        keys.split(", ").count(),
+        5,
+        "and the list is cut where the sentence says it is: {keys}"
+    );
+    assert!(
+        keys.starts_with("ocho/key-0"),
+        "the keys are named in order: {keys}"
+    );
 }
 
 /// The live memories under one key, as (id, revision_count).

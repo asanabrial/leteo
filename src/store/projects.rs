@@ -1153,7 +1153,6 @@ impl Store {
         // not refuse it; `doctor` keeps reporting it, and the remedy for it is
         // the one that was always there (#661).
         let shared_after = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;
-        let mut worsened = 0i64;
         let mut named: Vec<&String> = Vec::new();
         for ((key, scope), count) in &shared_after {
             let was = shared_before
@@ -1161,17 +1160,22 @@ impl Store {
                 .copied()
                 .unwrap_or(0);
             if *count > was {
-                worsened += 1;
                 named.push(key);
             }
         }
-        if worsened > 0 {
+        if !named.is_empty() {
             named.sort();
             named.dedup();
+            // One per key, matching the names beside it. The count used to be one
+            // per `(topic_key, scope)` group, so a merge that grew the same key in
+            // two scopes said "2 topic key(s)" and named one, leaving the reader to
+            // work out which of the two was real (#689). A key is what somebody
+            // fixes, and fixing it fixes both scopes.
+            let collisions = named.len() as i64;
             let keys: Vec<&str> = named.iter().take(5).map(|key| key.as_str()).collect();
             return Err(StoreError::MergeTopicKeys {
                 project: canonical.clone(),
-                collisions: worsened,
+                collisions,
                 keys: keys.join(", "),
             });
         }

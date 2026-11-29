@@ -58,7 +58,10 @@ All notable changes to Leteo are documented in this file.
   and the one `doctor` reports — and the error blamed the merge for a pair it
   had not touched. A merge now compares the shared groups before and after the
   move and refuses only the ones it creates or enlarges; `doctor` keeps
-  reporting the pair that was already there (#661).
+  reporting the pair that was already there. The refusal counts the keys it
+  names, so a key it grows in two scopes is one key in the number as well as in
+  the list, and the number still says how many there are when the list is cut at
+  five (#661, #689).
 
 - **A fast burst of keys in the search line is typing, not a paste.** While the
   query line has the keys, the characters that queued up in one delivery go in

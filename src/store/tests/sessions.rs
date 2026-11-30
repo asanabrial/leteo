@@ -350,10 +350,17 @@ fn the_projects_recorded_in_a_directory_come_back_newest_first() {
     store.create_session("s4", "folded", "C:\\repo\\").unwrap();
     // Neither an empty project nor an empty directory is a choice to offer.
     store.create_session("s5", "ghost", "").unwrap();
-    store.create_session("s6", "", "C:/repo").unwrap();
 
     let database = store.database_path().to_path_buf();
     let aged = rusqlite::Connection::open(&database).unwrap();
+    // Written by hand: `create_session` refuses a blank project now, and a
+    // store that predates the refusal can still hold one. The listing is what
+    // has to skip it either way.
+    aged.execute(
+        "INSERT INTO sessions (id, project, directory) VALUES ('s6', '', 'C:/repo')",
+        [],
+    )
+    .unwrap();
     aged.execute(
         "UPDATE sessions SET started_at = '2026-01-01 00:00:00' WHERE id = 's1'",
         [],
@@ -408,12 +415,12 @@ fn the_projects_recorded_in_a_directory_come_back_newest_first() {
 }
 
 #[test]
-fn the_recent_sessions_are_the_ones_that_recorded_something() {
-    // These five go into the context every session opens with, to say what has
-    // been worked on lately. A session is created the moment a conversation
-    // starts — that is what anything saved later hangs off — so a conversation
-    // that saved nothing and wrote no summary leaves a row that carries no
-    // information at all: same project, no summary, nothing recorded.
+fn the_recent_sessions_are_the_ones_with_something_to_say() {
+    // These go into the context every session opens with, one line each, and
+    // the line is the session's summary. A session without one has nothing to
+    // print — whether it recorded nothing at all or recorded memories that are
+    // listed under their own headings — and it must not take a row the section
+    // could give to a session that has something to say.
     //
     // Measured on a real store: 59 sessions of 483 were empty that way, and of
     // the five most recent for one project, four. The section meant to say what
@@ -434,32 +441,93 @@ fn the_recent_sessions_are_the_ones_that_recorded_something() {
     store
         .end_session("summed", Some("Rewrote the candidate query"))
         .unwrap();
+    // A summary can also be a `session_summary` memory rather than the row's
+    // own column; the caller folds it on, so it has to count here too.
+    store.create_session("folded", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "folded".to_owned(),
+            kind: crate::memory::model::SESSION_SUMMARY.to_owned(),
+            title: "A summary kept as a memory".to_owned(),
+            content: "## Goal\nWhat the folded session was for".to_owned(),
+            tool_name: None,
+            project: Some("leteo".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap();
 
     let recent = store.recent_sessions(Some("leteo"), Some(5)).unwrap();
-    // Compared as a set, because which of the two comes first is not this
-    // test's business and is not stable either. `recent_sessions` orders by
+    // Compared as a set, because which comes first is not this test's business
+    // and is not stable either. `recent_sessions` orders by
     // `MAX(datetime(...)) DESC, s.id DESC`, and `datetime` keeps whole seconds:
-    // with all five written inside one second the ids break the tie and give
-    // "worked" then "summed", but let the clock turn over between the
-    // observation and the summary — which is what a loaded machine does — and
-    // the real activity order takes over and reverses them. Asserting the
-    // sequence made this test report the second hand. What it means to say is
+    // with everything written inside one second the ids break the tie, but let
+    // the clock turn over between the writes — which is what a loaded machine
+    // does — and the real activity order takes over. What it means to say is
     // which sessions are listed at all.
     let mut listed: Vec<&str> = recent.iter().map(|s| s.id.as_str()).collect();
     listed.sort_unstable();
     assert_eq!(
         listed,
-        ["summed", "worked"],
-        "a conversation that recorded nothing has nothing to say"
+        ["folded", "summed"],
+        "only a session with a summary has a line to print"
     );
 
     // Nothing was deleted: an empty session is still the anchor anything saved
-    // later hangs off, and it is still there to be found.
+    // later hangs off, and a conversation that recorded memories but never said
+    // what it was for is still there to be found.
     let all: i64 = store
         .connection
         .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(all, 5);
+    assert_eq!(all, 6);
+}
+
+/// The section fills its rows from the summarised sessions, not from the newest
+/// ones with a summary filtered out afterwards.
+///
+/// The limit used to run first, so three recent sessions with no summary took
+/// three of the five places and the block printed two lines where it had room
+/// for five.
+#[test]
+fn an_unsummarised_session_does_not_take_a_row_from_an_older_summarised_one() {
+    let (_temp, mut store) = store();
+    // Newer than every summarised session: each records a memory, so the old
+    // `HAVING` kept it and the new one does not. Their dates are pushed ahead
+    // because everything here is written inside one second, and the id
+    // tie-break would otherwise hand the newest places to the other three.
+    for (index, id) in ["blank-newest", "blank-middle", "blank-oldest"]
+        .into_iter()
+        .enumerate()
+    {
+        store.create_session(id, "leteo", "C:/repo").unwrap();
+        store
+            .add_observation(observation(id, "Something recorded", "but never a summary"))
+            .unwrap();
+        store
+            .connection()
+            .execute(
+                "UPDATE observations SET created_at = ?1 WHERE session_id = ?2",
+                rusqlite::params![format!("2030-01-01 00:00:0{index}"), id],
+            )
+            .unwrap();
+    }
+    for id in ["said-1", "said-2", "said-3"] {
+        store.create_session(id, "leteo", "C:/repo").unwrap();
+        store
+            .end_session(id, Some(&format!("What {id} was for")))
+            .unwrap();
+    }
+
+    let recent = store.recent_sessions(Some("leteo"), Some(3)).unwrap();
+    let mut listed: Vec<&str> = recent.iter().map(|s| s.id.as_str()).collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        ["said-1", "said-2", "said-3"],
+        "the three lines are three summarised sessions, not the newest three"
+    );
 }
 
 /// Ending a session with no summary keeps the one it already had.
@@ -592,6 +660,53 @@ fn a_project_name_that_spans_lines_cannot_forge_a_session() {
     );
 }
 
+/// A session a hook closed without a summary still takes the first one, and
+/// keeps the end time the hook recorded.
+///
+/// The stop hook ends a session with no summary, and the agent may write it
+/// afterwards: that was the whole reason the update uses `COALESCE`. A refusal
+/// of every summary on an ended session — the first version of #516's fix —
+/// made that first summary impossible, while its message claimed one was kept.
+#[test]
+fn an_ended_session_takes_its_first_summary_and_keeps_its_end_time() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let ended = store.end_session("s1", None).unwrap();
+    assert!(ended.ended_at.is_some(), "{ended:?}");
+    assert!(ended.summary.is_none(), "{ended:?}");
+
+    // A fixed end time, so the assertion below cannot pass by both writes
+    // landing in the same second.
+    store
+        .connection
+        .execute(
+            "UPDATE sessions SET ended_at = '2000-01-01 00:00:00' WHERE id = 's1'",
+            [],
+        )
+        .unwrap();
+
+    let summarised = store
+        .end_session("s1", Some("what the session was for"))
+        .unwrap();
+    assert_eq!(
+        summarised.summary.as_deref(),
+        Some("what the session was for"),
+        "the first summary an ended session is given is recorded"
+    );
+    assert_eq!(
+        summarised.ended_at.as_deref(),
+        Some("2000-01-01 00:00:00"),
+        "and the end time stays the one the hook recorded"
+    );
+
+    // A second one is a different story, and is refused.
+    let refused = store.end_session("s1", Some("a different story"));
+    assert!(
+        matches!(refused, Err(StoreError::SessionAlreadyEnded(_))),
+        "{refused:?}"
+    );
+}
+
 /// A session's own summary is held to the rules every other stored text gets.
 ///
 /// `<private>…</private>` is the promise that something can be written down and
@@ -620,9 +735,11 @@ fn a_session_summary_is_redacted_and_bounded_on_both_paths() {
     assert!(summary.starts_with("We closed it."), "{summary}");
 
     // And bounded, for the reason a body is: five of these are listed in every
-    // opening context.
+    // opening context. A second session, because an ended one keeps the summary
+    // it was given (#516) and this is about the write, not about replacing one.
+    store.create_session("s-flood", "leteo", "C:/repo").unwrap();
     let flood = "x ".repeat(store.config.max_observation_length);
-    let ended = store.end_session("s1", Some(&flood)).unwrap();
+    let ended = store.end_session("s-flood", Some(&flood)).unwrap();
     assert!(
         ended.summary.unwrap_or_default().len() <= store.config.max_observation_length,
         "a summary nobody bounded is one somebody can flood"
@@ -734,4 +851,241 @@ fn releasing_a_directory_leaves_only_its_own_project_recorded_there() {
         "each changed session is queued for a peer, and only those"
     );
     assert_eq!(store.release_directory_to("C:/repo", "here").unwrap(), 0);
+}
+
+/// A session id names a row and a state file, and a project name a row and a
+/// bullet in the opening block: both are refused rather than cut.
+///
+/// A cut id is a different session — `mem_session_start` with 5,000 characters
+/// was accepted and echoed — and a 10,000-character one made every later hook
+/// print `File name too long (os error 63)`; `a\0b` even shared the state file
+/// of `a_b`.
+#[test]
+fn an_id_or_a_project_that_cannot_name_a_row_is_refused() {
+    let (_temp, mut store) = store();
+    let too_long_id = "s".repeat(normalize::SESSION_ID_MAX_BYTES + 1);
+    for refused in [too_long_id.as_str(), "", "   ", "a\0b"] {
+        let error = store.create_session(refused, "leteo", "C:/repo");
+        assert!(
+            matches!(error, Err(StoreError::InvalidParameter(_))),
+            "{refused:?} was accepted"
+        );
+    }
+    assert!(store.create_session("ok", "leteo", "C:/repo").is_ok());
+
+    let too_long_project = "p".repeat(normalize::PROJECT_MAX_BYTES + 1);
+    for refused in [too_long_project.as_str(), "   ", "a\0b"] {
+        let error = store.create_session("s2", refused, "C:/repo");
+        assert!(
+            matches!(error, Err(StoreError::InvalidParameter(_))),
+            "{refused:?} was accepted"
+        );
+    }
+
+    // A memory cannot file under a project the opening block cannot hold
+    // either — on the save or on the update that moves it.
+    let mut memory = observation("ok", "Something", "body");
+    memory.project = Some(too_long_project.clone());
+    assert!(matches!(
+        store.add_observation(memory),
+        Err(StoreError::InvalidParameter(_))
+    ));
+    let saved = store
+        .add_observation(observation("ok", "Something", "body"))
+        .unwrap()
+        .observation;
+    assert!(matches!(
+        store.update_observation(
+            saved.id,
+            None,
+            UpdateObservation {
+                project: Some(too_long_project),
+                ..UpdateObservation::default()
+            },
+        ),
+        Err(StoreError::InvalidParameter(_))
+    ));
+    assert_eq!(
+        store.get_observation(saved.id).unwrap().project.as_deref(),
+        Some("leteo"),
+        "the memory stayed where it was"
+    );
+}
+
+/// A checkout the way detection reads one: a directory, a `.git/config` naming
+/// an origin, and the detection that answers for it.
+fn checkout(
+    temp: &TempDir,
+    folder: &str,
+    remote: &str,
+    project: &str,
+) -> crate::project::ProjectDetection {
+    let root = temp.path().join(folder);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(
+        root.join(".git").join("config"),
+        format!("[remote \"origin\"]\n\turl = {remote}\n"),
+    )
+    .unwrap();
+    crate::project::ProjectDetection {
+        project: project.to_owned(),
+        source: crate::project::SOURCE_GIT_REMOTE.to_owned(),
+        path: root.to_string_lossy().into_owned(),
+        available_projects: Vec::new(),
+        warning: None,
+        error_hint: None,
+    }
+}
+
+/// Two repositories whose last segment is `api` are two projects, and the
+/// second one keeps the name its owner gave it (#500).
+///
+/// `acme/api` and `otra/api` both resolved to `api`, so the second checkout's
+/// opening block listed the first one's memories and its saves joined them. No
+/// renaming is involved: the name the first one already recorded stays
+/// `api` — an existing store keeps its project names — and the newcomer is the
+/// one that moves.
+#[test]
+fn a_repository_whose_name_another_one_holds_is_filed_under_its_owner() {
+    let (temp, mut store) = store();
+    let acme = checkout(&temp, "x-api", "git@github.com:acme/api.git", "api");
+    store
+        .create_session_with_remote("a", "api", &acme.path, "github.com/acme/api")
+        .unwrap();
+
+    let otra = checkout(&temp, "y-api", "https://github.com/otra/api.git", "api");
+    let settled = store.settle_detected_project(&otra).unwrap();
+
+    assert_eq!(settled.project, "otra-api");
+    assert_eq!(settled.source, crate::project::SOURCE_REMOTE_QUALIFIED);
+    assert!(settled.qualified);
+    assert!(
+        settled
+            .warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("github.com/acme/api")),
+        "the sentence names the repository that holds the plain name: {:?}",
+        settled.warning
+    );
+    assert_eq!(
+        settled.detection.project, "otra-api",
+        "the directory a session stamps is this checkout's own project"
+    );
+}
+
+/// Another clone of the same remote is the same project, wherever it sits.
+#[test]
+fn another_clone_of_the_same_remote_keeps_the_project_name() {
+    let (temp, mut store) = store();
+    let first = checkout(&temp, "one-api", "git@github.com:acme/api.git", "api");
+    store
+        .create_session_with_remote("a", "api", &first.path, "github.com/acme/api")
+        .unwrap();
+
+    let clone = checkout(&temp, "two-api", "https://github.com/acme/api", "api");
+    let settled = store.settle_detected_project(&clone).unwrap();
+
+    assert_eq!(settled.project, "api");
+    assert!(settled.warning.is_none());
+}
+
+/// A repository whose remote changed keeps its name: that is a rename or a fork
+/// of one checkout, not two repositories colliding.
+#[test]
+fn a_remote_that_changed_in_this_directory_keeps_the_project_name() {
+    let (temp, mut store) = store();
+    let old = checkout(&temp, "api", "https://github.com/acme/api.git", "api");
+    store
+        .create_session_with_remote("a", "api", &old.path, "github.com/acme/api")
+        .unwrap();
+
+    let renamed = checkout(&temp, "api", "https://github.com/otra/api.git", "api");
+    let settled = store.settle_detected_project(&renamed).unwrap();
+
+    assert_eq!(
+        settled.project, "api",
+        "the rows carrying the old remote were opened in this very directory"
+    );
+    assert!(settled.warning.is_none());
+}
+
+/// A project name no row claims is nobody's, and the first remote to arrive
+/// keeps it.
+#[test]
+fn a_name_recorded_without_a_remote_is_left_alone() {
+    let (temp, mut store) = store();
+    let checkout = checkout(&temp, "api", "https://github.com/otra/api.git", "api");
+    store.create_session("a", "api", "C:/somewhere").unwrap();
+
+    let settled = store.settle_detected_project(&checkout).unwrap();
+
+    assert_eq!(settled.project, "api");
+    assert!(settled.warning.is_none());
+}
+
+/// In a store that already collided, the claim that names a remote wins over a
+/// history that does not: every row written before the column existed has no
+/// remote, so it cannot say which repository it belonged to, and the checkout
+/// that *can* say owns the name from then on.
+#[test]
+fn a_history_with_no_remote_gives_way_to_a_claim_that_names_one() {
+    let (temp, mut store) = store();
+    let acme = checkout(&temp, "x-api", "https://github.com/acme/api.git", "api");
+    let otra = checkout(&temp, "y-api", "https://github.com/otra/api.git", "api");
+    store
+        .create_session_with_remote("b", "api", &otra.path, "github.com/otra/api")
+        .unwrap();
+
+    let settled = store.settle_detected_project(&acme).unwrap();
+
+    assert_eq!(settled.project, "acme-api");
+    assert!(settled.qualified);
+}
+
+/// If the name built from the owner is taken too, the whole remote is used, and
+/// the fallback is stable: the same checkout is filed the same way every time.
+#[test]
+fn a_qualified_name_another_repository_already_holds_falls_through() {
+    let (temp, mut store) = store();
+    let acme = checkout(&temp, "x-api", "https://github.com/acme/api.git", "api");
+    store
+        .create_session_with_remote("a", "api", &acme.path, "github.com/acme/api")
+        .unwrap();
+    store
+        .create_session_with_remote("t", "otra-api", "C:/third", "github.com/third/api")
+        .unwrap();
+
+    let otra = checkout(&temp, "y-api", "https://github.com/otra/api.git", "api");
+    let settled = store.settle_detected_project(&otra).unwrap();
+    assert_eq!(settled.project, "github.com-otra-api");
+
+    let again = store.settle_detected_project(&otra).unwrap();
+    assert_eq!(again.project, settled.project);
+}
+
+/// The remote belongs to the session row, and a row that predates the column
+/// learns it once rather than on every open.
+#[test]
+fn a_session_records_the_repository_it_was_opened_in() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "api", "C:/one").unwrap();
+    assert_eq!(store.get_session("s1").unwrap().remote, "");
+
+    store
+        .create_session_with_remote("s1", "api", "C:/one", "github.com/acme/api")
+        .unwrap();
+    assert_eq!(
+        store.get_session("s1").unwrap().remote,
+        "github.com/acme/api"
+    );
+
+    // The first remote is the row's claim; a second one does not overwrite it,
+    // or the collision would resolve differently depending on who opened last.
+    store
+        .create_session_with_remote("s1", "api", "C:/one", "github.com/otra/api")
+        .unwrap();
+    assert_eq!(
+        store.get_session("s1").unwrap().remote,
+        "github.com/acme/api"
+    );
 }

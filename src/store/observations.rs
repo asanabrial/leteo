@@ -201,6 +201,13 @@ fn insert_observation_tx(
     fields: normalize::Fields,
 ) -> Result<Observation, StoreError> {
     let (kind, title, content, project, scope, topic_key, hash) = fields.into_parts();
+    // Both observation write paths insert through here, so a project the
+    // opening block cannot hold is refused once rather than twice.
+    if let Some(ref project) = project
+        && let Some(refusal) = normalize::project_refusal(project)
+    {
+        return Err(invalid_parameter(refusal));
+    }
     let sync_id = normalize::sync_id("obs");
     let directory = normalize::directory(directory);
     tx.execute(
@@ -347,6 +354,26 @@ fn redact_observation_journal_tx(
         observation_sync_id,
         JOURNAL_KEYS_KEPT_AFTER_HARD_DELETE,
     )
+}
+
+/// How many times `find` occurs in `body`, counting a match that starts inside
+/// another one.
+///
+/// `str::matches` counts non-overlapping occurrences, so `111` in `1111`
+/// counted once: the edit replaced the first and the published refusal — a
+/// `find` matching more than once changes nothing — did not fire. Each scan
+/// starts one character past the previous match's start, which is where an
+/// overlapping occurrence begins; a `&str` match always starts on a character
+/// boundary, so no occurrence is skipped.
+fn overlapping_occurrences(body: &str, find: &str) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    while let Some(offset) = body[from..].find(find) {
+        count += 1;
+        from += offset;
+        from += body[from..].chars().next().map_or(1, char::len_utf8);
+    }
+    count
 }
 
 impl Store {
@@ -788,7 +815,7 @@ impl Store {
         if let Some(refusal) = crate::memory::rules::refuse(fields.title(), fields.content()) {
             return Err(invalid_parameter(refusal.message()));
         }
-        let observation = insert_observation_tx(
+        let mut observation = insert_observation_tx(
             &tx,
             &input.session_id,
             input.tool_name.as_deref(),
@@ -796,6 +823,19 @@ impl Store {
             directory,
             fields,
         )?;
+        // A pin is a person's decision about a memory, and after this the
+        // replacement is the memory: the sources are hidden by the supersedes
+        // relations below, so a pin left only on them disappears from the
+        // opening block and every list that shows one. Copied rather than
+        // moved, because a pin on a hidden row costs nothing and comes back if
+        // the relation is later removed (#515).
+        if sources.iter().any(|source| source.pinned) {
+            tx.execute(
+                "UPDATE observations SET pinned = 1 WHERE id = ?1",
+                [observation.id],
+            )?;
+            observation = get_observation_row(&tx, observation.id)?;
+        }
         // One judged `supersedes` per source, through the same path every other
         // judged relation takes: the cross-project guard, the provenance and the
         // replication journal are not re-decided here.
@@ -818,6 +858,19 @@ impl Store {
             relations,
             sources: input.source_ids,
         })
+    }
+
+    /// The integer id behind a memory's sync id, for the replies that answer
+    /// in the ids `mem_save` and `mem_search` hand out.
+    pub fn observation_id_for_sync_id(&self, sync_id: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id FROM observations WHERE sync_id = ?1",
+                [sync_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?)
     }
 
     pub fn get_observation(&self, id: i64) -> Result<Observation, StoreError> {
@@ -910,7 +963,7 @@ impl Store {
                     "find and content are two ways to write the body; pass one",
                 ));
             }
-            match current.content.matches(find).count() {
+            match overlapping_occurrences(&current.content, find) {
                 0 => return Err(StoreError::EditNotFound),
                 1 => {}
                 matches => return Err(StoreError::EditAmbiguous { matches }),
@@ -920,7 +973,9 @@ impl Store {
         // Every field normalises what the caller supplied and leaves what it
         // did not. `kind` was the exception: an update could write back the
         // `bug` that a save folds to `bugfix`, so the same word meant two
-        // things depending on which call wrote it.
+        // things depending on which call wrote it. `mem_update` refuses a word
+        // the vocabulary does not name before it gets here; a synonym folds,
+        // and a caller that is not that door still gets a save's answer.
         let previous_kind = current.kind.clone();
         let kind = input
             .kind
@@ -928,8 +983,8 @@ impl Store {
             .unwrap_or_else(|| previous_kind.clone());
         let title = input
             .title
-            .map(|value| normalize::title(&value, max_length))
-            .unwrap_or(current.title);
+            .map(|value| normalize::title(&value))
+            .unwrap_or_else(|| previous_title.clone());
         // The body this write stores, and — for a find/replace — the length the
         // storage bound saw before it cut. The caller never held the edited
         // text, so this is the only place that length exists; a full-body write
@@ -948,7 +1003,7 @@ impl Store {
                 .map(|value| {
                     normalize::truncate_content(normalize::strip_private(&value), max_length)
                 })
-                .unwrap_or(current.content)
+                .unwrap_or_else(|| previous_content.clone())
         };
         // The same door as saving. Closing it on the write path alone left the
         // back way open: an update could blank a title that was already there,
@@ -964,15 +1019,42 @@ impl Store {
             .project
             .map(|value| normalize::project(&value))
             .map(|value| (!value.is_empty()).then_some(value))
-            .unwrap_or(current.project);
+            .unwrap_or_else(|| previous_project.clone());
+        if let Some(ref project) = project
+            && let Some(refusal) = normalize::project_refusal(project)
+        {
+            return Err(invalid_parameter(refusal));
+        }
         let scope = input
             .scope
             .map(|value| normalize::scope(&value).to_owned())
-            .unwrap_or(current.scope);
+            .unwrap_or_else(|| previous_placement.2.clone());
         let topic_key = input
             .topic_key
             .map(|value| normalize::topic_key(Some(&value)))
-            .unwrap_or(current.topic_key);
+            .unwrap_or_else(|| previous_placement.0.clone());
+        // An update that asks for exactly what is stored writes nothing. It
+        // used to run the UPDATE anyway, which moved `revision_count` and
+        // `updated_at` while `include_history` had no version to show — a
+        // revision nobody performed, invisible in the history and counted by
+        // every reader that trusts the number. The three placements are
+        // compared as normalised, so a field the caller sent unchanged counts
+        // as unchanged. `edited_cut` is dropped with it: a find/replace that
+        // produced the same text cut nothing.
+        let unchanged = kind == previous_kind
+            && title == previous_title
+            && content == previous_content
+            && project == previous_placement.1
+            && scope == previous_placement.2
+            && topic_key == previous_placement.0;
+        if unchanged {
+            return Ok(UpdateOutcome {
+                observation: current,
+                replaced: None,
+                edited_cut: None,
+                unchanged: true,
+            });
+        }
         // A key belongs to one live memory, per project and scope. Two live
         // holders make one of them unreachable by its own key: a save revises
         // whichever the lookup reaches first, and the other can never be
@@ -1099,6 +1181,7 @@ impl Store {
             observation,
             replaced,
             edited_cut,
+            unchanged: false,
         })
     }
 
@@ -1160,7 +1243,13 @@ impl Store {
         // Blank is absent — see `Store::search`, where the same fold narrowed
         // an answer to project scope without saying so.
         let scope = normalize::optional(scope).as_deref().map(normalize::scope);
-        let limit = limit.max(1) as i64;
+        // Zero is a request for none of this section, which is what
+        // `mem_context` documents and `leteo context --limit 0` did not get:
+        // the floor of one here put a memory in the opening block a caller had
+        // asked to be empty, because the CLI renders this list directly while
+        // the tool truncated it again afterwards. A section is not a list's own
+        // page size — `recent_observations` keeps its floor for that reason.
+        let limit = limit as i64;
         let summary = crate::memory::model::SESSION_SUMMARY;
         let mut narrowing = Narrowing::new();
         narrowing.equals("project", project.as_ref());

@@ -21,8 +21,8 @@ use crate::{
         PassiveCaptureResult, PendingPair, PendingSide, ProjectStats, ProjectSyncStatus, Prompt,
         PruneResult, Relation, RelationListItem, RelationStats, ReplacedContent,
         ReplayDeferredResult, SaveRelationParams, ScanOptions, ScanResult, SearchMode,
-        SearchOptions, SearchResult, Session, SessionSummary, Stats, SyncMutation, SyncState,
-        TimelineEntry, TimelineResult, UpdateObservation, UpdateOutcome,
+        SearchOptions, SearchResult, Session, SessionSummary, Stats, StoredHarnessPrompts,
+        SyncMutation, SyncState, TimelineEntry, TimelineResult, UpdateObservation, UpdateOutcome,
     },
     memory::normalize,
 };
@@ -230,6 +230,17 @@ impl<'a> Narrowing<'a> {
         }
     }
 
+    /// `AND <column> <> ?n` when there is a value, and nothing when there is
+    /// not. The mirror of [`Self::equals`], for the one query that has to leave
+    /// a row out rather than pick rows in.
+    fn not_equals(&mut self, column: &str, value: Option<&'a impl rusqlite::ToSql>) {
+        if let Some(value) = value {
+            self.values.push(value);
+            let index = self.values.len();
+            self.clauses.push_str(&format!(" AND {column} <> ?{index}"));
+        }
+    }
+
     /// A value every call binds, such as `LIMIT`. Returns its placeholder
     /// number, because that depends on how many narrowings came first.
     fn bind(&mut self, value: &'a dyn rusqlite::ToSql) -> usize {
@@ -342,6 +353,26 @@ const CAVEAT_LOOKUP_CHUNK: usize = 400;
 pub const JUDGMENT_STATUS_PENDING: &str = "pending";
 pub const JUDGMENT_STATUS_JUDGED: &str = "judged";
 pub const JUDGMENT_STATUS_ORPHANED: &str = "orphaned";
+
+/// Every status a relation can carry, as `conflicts list --status` names it.
+///
+/// One list for the three constants and the command's parser, so a status the
+/// store can write is always one the CLI can ask for, and a word outside the
+/// three is a usage error instead of a filter that matches nothing (#516).
+pub const JUDGMENT_STATUSES: [&str; 3] = [
+    JUDGMENT_STATUS_PENDING,
+    JUDGMENT_STATUS_JUDGED,
+    JUDGMENT_STATUS_ORPHANED,
+];
+
+/// The statuses a deferred mutation can carry in its `apply_status` column.
+///
+/// An applied row is deleted rather than kept as `applied`, so these two are the
+/// only values `sync_deferred_mutations` holds. The list is what
+/// `conflicts deferred --status` accepts.
+pub const DEFERRED_APPLY_DEFERRED: &str = "deferred";
+pub const DEFERRED_APPLY_DEAD: &str = "dead";
+pub const DEFERRED_APPLY_STATUSES: [&str; 2] = [DEFERRED_APPLY_DEFERRED, DEFERRED_APPLY_DEAD];
 
 /// The judgment statuses the replication journal carries.
 ///
@@ -543,8 +574,32 @@ impl StoreError {
 pub enum StoreError {
     #[error("database path must be absolute: {0}")]
     RelativeDatabasePath(PathBuf),
+    /// A store that is not there, and was not created because nothing asked.
+    ///
+    /// Before this, every open created the directory and the database, so a
+    /// read in a mistyped data directory answered `[]` against a store it had
+    /// just made, and `leteo.db` emptied by an editor was filled with a fresh
+    /// schema and reported healthy (#513). The sentence names the path, the
+    /// two things that did not happen, and the two ways to get a store: a
+    /// command that writes, or `--data-dir` naming the one that is already
+    /// there.
+    #[error(
+        "no Leteo store at {}: nothing was read and nothing was created; a command that writes, or `leteo setup`, makes one, and --data-dir names where an existing one is",
+        path.display()
+    )]
+    NoStore { path: PathBuf },
     #[error("session not found: {0}")]
     SessionNotFound(String),
+    /// An ended session cannot be ended again with a summary.
+    ///
+    /// `leteo session-end` on a session that had already ended overwrote the
+    /// summary and exited 0, so a stop hook or a second run silently replaced
+    /// what the first one recorded (#516). Ending again without a summary stays
+    /// idempotent, because that is what a stop hook does when it runs twice.
+    #[error(
+        "session {0} has already ended, and its summary is kept as written; start a new session, or call this without --summary"
+    )]
+    SessionAlreadyEnded(String),
     #[error("observation not found: {0}")]
     ObservationNotFound(i64),
     #[error("search query cannot be empty")]
@@ -638,7 +693,7 @@ pub enum StoreError {
     /// would follow the advice, get a different memory, and have no way to know
     /// the old id had not moved.
     #[error(
-        "observation {id} was deleted on {deleted_at}; its body is still readable with mem_get_observation, and saving the same thing again writes a new memory rather than restoring this one"
+        "observation {id} was deleted on {deleted_at}; its body is still stored and the MCP tool mem_get_observation returns it, while no leteo command does, and saving the same thing again writes a new memory rather than restoring this one"
     )]
     ObservationDeleted { id: i64, deleted_at: String },
     /// A find/replace whose `find` is not in the stored body.
@@ -669,6 +724,28 @@ pub enum StoreError {
     /// refusals the protocol layer makes before the tool runs.
     #[error("cannot consolidate: {reason}")]
     ConsolidationSources { reason: String },
+    /// A merge that would create or enlarge a group of memories sharing a key.
+    ///
+    /// A key names one live memory per project and scope, which is what makes a
+    /// revision find the memory it revises; two of them make `doctor` report
+    /// the store unhealthy and leave one of the pair unreachable by its own
+    /// key. Which of the two is the memory and which is its twin is a judgment
+    /// about what they say, so the merge refuses rather than choosing, and
+    /// nothing is moved. Named keys, because "1 collision" leaves the caller to
+    /// find it.
+    ///
+    /// The count is the groups *this* merge would create or grow, not every
+    /// group the store holds: a pair an older build committed, or a hand edit,
+    /// is `doctor`'s finding and not a reason to refuse a merge that touches
+    /// nothing near it (#661).
+    #[error(
+        "merging into {project} would create or enlarge {collisions} topic key(s) holding more than one live memory ({keys}); change one memory's topic key or consolidate the pair, then merge again — nothing was moved"
+    )]
+    MergeTopicKeys {
+        project: String,
+        collisions: i64,
+        keys: String,
+    },
     #[error(
         "this database is at schema version {found}, but this build of Leteo understands {supported}; upgrade Leteo to open it"
     )]
@@ -748,6 +825,38 @@ pub struct Store {
     process_deadline: Option<std::time::Instant>,
 }
 
+/// What an open is allowed to do to the file it is given.
+///
+/// Three behaviours that used to be one, and the one that became three
+/// separate constructors rather than a boolean on `open`: a store somebody
+/// asked to create, a store that has to be there already, and a store that is
+/// to be reported on and not touched. `store::open_with` is the one body, so
+/// the deadline, the language and the connection flags cannot drift apart
+/// between them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Creation {
+    /// Make the directory and the file when they are not there.
+    Create,
+    /// Refuse when there is no store, and never write a schema into one that
+    /// holds none. Everything a real store needs — pragmas, migration — still
+    /// happens.
+    Existing,
+    /// Open read-write but write nothing: no pragmas, no migration, no schema.
+    Diagnose,
+}
+
+/// The language a new memory is recorded under, from the config or the setting
+/// beside the database.
+fn memory_language_for(config: &StoreConfig) -> Option<crate::settings::Interface> {
+    config.memory_language.or_else(|| {
+        crate::stemming::named_language(
+            crate::settings::load_beside(&config.database_path)
+                .language
+                .as_deref(),
+        )
+    })
+}
+
 impl Store {
     /// The most results a search will return, whatever it was asked for.
     ///
@@ -794,11 +903,66 @@ impl Store {
     }
 
     pub fn open(config: StoreConfig) -> Result<Self, StoreError> {
+        Self::open_with(config, Creation::Create)
+    }
+
+    /// Opens a store that already exists, and never brings one into being.
+    ///
+    /// A missing file, a path that is not a file, an SQLite file holding no
+    /// Leteo schema: each is refused with [`StoreError::NoStore`] and none of
+    /// them is created. This is what a command that only reads the store uses,
+    /// so `leteo search` in a mistyped `--data-dir` answers "there is no store"
+    /// instead of creating the directory and the database and returning `[]` —
+    /// a confident empty result with the mistake now on disk (#513).
+    ///
+    /// An existing store is still migrated and still has its pragmas set: a
+    /// read after an upgrade brings the schema forward the way it always has.
+    /// What is refused is creation, not maintenance.
+    pub fn open_existing(config: StoreConfig) -> Result<Self, StoreError> {
+        Self::open_with(config, Creation::Existing)
+    }
+
+    /// Opens a store for diagnosis, writing nothing at all.
+    ///
+    /// `doctor` is the command people run when something is wrong, and it was
+    /// the one that failed worst: a malformed page made the schema pass fail,
+    /// so the command exited with an empty stdout and a line of SQLite's text
+    /// while the store stayed unreadable (#513). This connection skips the
+    /// schema pass entirely. It can read the store, run `PRAGMA integrity_check`
+    /// and answer whether the file is writable; it cannot migrate it, and a
+    /// diagnostic that migrated the store it was asked about would be writing
+    /// while reporting.
+    ///
+    /// Used for `doctor` when the ordinary existing open refuses the store.
+    /// Repairing is a write and opens through [`Store::open`], and a store the
+    /// ordinary open accepts is diagnosed through it, in the shape every other
+    /// command sees.
+    pub fn open_diagnostic(config: StoreConfig) -> Result<Self, StoreError> {
+        Self::open_with(config, Creation::Diagnose)
+    }
+
+    fn open_with(config: StoreConfig, creation: Creation) -> Result<Self, StoreError> {
         if !config.database_path.is_absolute() {
             return Err(StoreError::RelativeDatabasePath(config.database_path));
         }
-        if let Some(parent) = config.database_path.parent() {
-            fs::create_dir_all(parent)?;
+        match creation {
+            Creation::Create => {
+                if let Some(parent) = config.database_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
+            // Before SQLite is given the path. `SQLITE_OPEN_READ_WRITE`
+            // without `CREATE` refuses a missing file with "unable to open
+            // database file", which names no path, and a path that is a
+            // directory gets a permissions sentence on some platforms and not
+            // on others.
+            Creation::Existing | Creation::Diagnose => {
+                if !config.database_path.is_file() {
+                    return Err(StoreError::NoStore {
+                        path: config.database_path,
+                    });
+                }
+            }
         }
         // One deadline for the whole open, not one per thing that waits.
         //
@@ -809,19 +973,27 @@ impl Store {
         // the write — which is over the three seconds its agent allows before
         // killing it. So the second wait gets what the first one left.
         let deadline = std::time::Instant::now() + config.busy_timeout;
-        let connection = Connection::open(&config.database_path)?;
+        let connection = match creation {
+            Creation::Create => Connection::open(&config.database_path)?,
+            // The flag this drops is the whole of one half of #513: with
+            // `CREATE`, a mistyped path and an emptied file both became a store.
+            Creation::Existing | Creation::Diagnose => Connection::open_with_flags(
+                &config.database_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )?,
+        };
         connection.busy_timeout(config.busy_timeout)?;
         // Before the schema is prepared, not after: migration 21 stems the rows
         // that exist, and every trigger on `observations` calls these.
-        let named = config.memory_language.or_else(|| {
-            crate::stemming::named_language(
-                crate::settings::load_beside(&config.database_path)
-                    .language
-                    .as_deref(),
-            )
-        });
+        let named = memory_language_for(&config);
         crate::stemming::register(&connection, named)?;
-        prepare(&connection, config.busy_timeout, &config.database_path)?;
+        match creation {
+            Creation::Create => prepare(&connection, config.busy_timeout, &config.database_path)?,
+            Creation::Existing => {
+                prepare_existing(&connection, config.busy_timeout, &config.database_path)?
+            }
+            Creation::Diagnose => {}
+        }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         connection.busy_timeout(left)?;
         Ok(Self {
@@ -1397,6 +1569,7 @@ mod replication;
 pub use replication::{PROJECT_SYNC_CURRENT, PROJECT_SYNC_PENDING, PROJECT_SYNC_REFUSED};
 
 mod diagnostics;
+pub use diagnostics::report_without_store;
 
 #[cfg(test)]
 mod tests;

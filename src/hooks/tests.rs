@@ -63,6 +63,13 @@ fn hook_input_tolerates_empty_and_partial_payloads() {
     assert_eq!(read_input("   \n".as_bytes()).unwrap().cwd, "");
     let parsed = read_input(r#"{"session_id":"abc","unknown_field":true}"#.as_bytes()).unwrap();
     assert_eq!(parsed.session_id, "abc");
+    // PowerShell writes UTF-8 with a byte-order mark on some configurations.
+    // `serde_json` refuses the mark, and the hook used to run as an empty
+    // payload: the prompt was never stored and a subagent's capture was lost.
+    let marked = read_input("\u{feff}{\"session_id\":\"abc\",\"prompt\":\"hola\"}".as_bytes())
+        .expect("a leading byte-order mark is not part of the JSON");
+    assert_eq!(marked.session_id, "abc");
+    assert_eq!(marked.prompt, "hola");
     assert!(read_input("{".as_bytes()).is_err());
 }
 
@@ -487,6 +494,46 @@ fn session_start_creates_the_session_and_injects_protocol_and_memory() {
 }
 
 #[test]
+fn a_cloud_file_the_servers_ignore_is_said_in_the_opening_block() {
+    let (temp, mut store) = store();
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    std::fs::write(&cloud, r#"{"poll_interval_seconds":"60"}"#).unwrap();
+
+    let outcome = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = outcome.additional_context.as_deref().unwrap();
+    assert!(
+        context.contains("cloud replication is off"),
+        "the session is where the person is looking: {context}"
+    );
+    assert!(context.contains("could not be parsed"), "{context}");
+
+    // The read-error branch, which only the opening block used to reach through
+    // a report nobody had written a test for. A directory at the path is the
+    // portable shape of a file that cannot be read.
+    std::fs::remove_file(&cloud).unwrap();
+    std::fs::create_dir(&cloud).unwrap();
+    let unreadable = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = unreadable.additional_context.as_deref().unwrap();
+    assert!(context.contains("could not be read"), "{context}");
+    assert!(context.contains("cloud replication is off"), "{context}");
+    std::fs::remove_dir(&cloud).unwrap();
+
+    // A file that reads adds no line: a session has no business hearing about
+    // a feature that is simply not configured.
+    std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
+    let quiet = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    assert!(
+        !quiet
+            .additional_context
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cloud replication is off"),
+        "{:?}",
+        quiet.additional_context
+    );
+}
+
+#[test]
 fn post_compaction_recovers_context_without_the_full_protocol() {
     let (temp, mut store) = store();
     run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
@@ -499,7 +546,81 @@ fn post_compaction_recovers_context_without_the_full_protocol() {
     assert!(!context.contains("### Save important work"));
 }
 
-/// Pi stores the compaction summary before it runs the hook, and was then told
+/// A store whose reads fail, and the connection holding it that way.
+///
+/// WAL lets a reader through a writer's lock, so the journal goes back to a
+/// rollback one and the holder takes the exclusive lock that stops reads. The
+/// store's wait is short so the test is about the answer, not the budget.
+fn unreadable_store(database: &Path) -> (Store, rusqlite::Connection) {
+    let store = Store::open(StoreConfig {
+        busy_timeout: Duration::from_millis(50),
+        ..StoreConfig::new(database)
+    })
+    .unwrap();
+    store
+        .connection()
+        .execute_batch("PRAGMA journal_mode = DELETE")
+        .unwrap();
+    let holder = rusqlite::Connection::open(database).unwrap();
+    holder.busy_timeout(Duration::from_secs(30)).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    (store, holder)
+}
+
+/// A store that cannot be read is not an empty project.
+///
+/// The post-compaction block answered a read failure with "No previous memory
+/// found for this project." — the same sentence as a project nobody has saved
+/// under. An agent told there is nothing proceeds as if starting fresh, when
+/// the memories it needed may be there and the store simply could not answer.
+#[test]
+fn a_store_that_cannot_be_read_says_so_after_a_compaction() {
+    let (temp, mut store) = store();
+    run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let database = store.database_path().to_path_buf();
+    drop(store);
+
+    let (mut store, holder) = unreadable_store(&database);
+    let said = run(&mut store, HookEvent::PostCompaction, &input(temp.path()))
+        .expect("a store that cannot be read is an answer, not a failed hook")
+        .additional_context
+        .unwrap();
+    holder.execute_batch("ROLLBACK").unwrap();
+
+    assert!(
+        said.contains("could not read its store"),
+        "a read failure has to say so: {said}"
+    );
+    assert!(
+        !said.contains("No previous memory found"),
+        "and must not be reported as an empty project: {said}"
+    );
+}
+
+/// The session opening says it too, rather than leaving the section out.
+///
+/// A missing section reads exactly like a fresh install, and it is the first
+/// thing an agent learns about the store.
+#[test]
+fn a_store_that_cannot_be_read_says_so_when_the_session_opens() {
+    let (temp, store) = store();
+    let database = store.database_path().to_path_buf();
+    drop(store);
+
+    let (mut store, holder) = unreadable_store(&database);
+    let said = run(&mut store, HookEvent::SessionStart, &input(temp.path()))
+        .expect("a store that cannot be read is an answer, not a failed hook")
+        .additional_context
+        .unwrap();
+    holder.execute_batch("ROLLBACK").unwrap();
+
+    assert!(
+        said.contains("could not read its store"),
+        "the opening has to say the store could not be read: {said}"
+    );
+}
+
+/// Pi stores the compaction summary before it runs the hook, and was then told/// Pi stores the compaction summary before it runs the hook, and was then told
 /// to persist it again. A host that says it already did gets a recovery that
 /// leaves the instruction out and keeps everything else.
 #[test]
@@ -1010,6 +1131,55 @@ fn a_guessed_project_gives_way_to_the_one_the_directory_recorded() {
     assert_eq!(outcome.project, "real-project", "{outcome:?}");
     assert_eq!(store.get_session("later").unwrap().project, "real-project");
     assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+}
+
+/// A refused id is derived again when the drift fold changes the project.
+///
+/// The id is derived from the name detection gives the checkout, and then the
+/// directory's history replaces that name with the project it recorded.
+/// Re-deriving only a blank payload id left the refused one pointing at
+/// detection's name, while the spool replay — which marks a refused id as
+/// derived — used the recorded project. One capture could land in two sessions.
+#[test]
+fn a_refused_session_id_is_derived_from_the_project_the_directory_recorded() {
+    let temp = TempDir::new().unwrap();
+    let workspace = temp.path().join("api");
+    std::fs::create_dir_all(&workspace).unwrap();
+    // Detection reads the remote, so the name it gives is not a guess and the
+    // only thing that can move the project is the directory's history.
+    git_remote(&workspace, "new-name");
+    let mut store = Store::open(StoreConfig::new(temp.path().join("hooks.db"))).unwrap();
+    store
+        .create_session("earlier", "old-name", &workspace.to_string_lossy())
+        .unwrap();
+
+    let outcome = run(
+        &mut store,
+        HookEvent::SessionStart,
+        &HookInput {
+            session_id: "s".repeat(10_000),
+            cwd: workspace.to_string_lossy().into_owned(),
+            ..HookInput::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(outcome.project, "old-name", "{outcome:?}");
+    let expected = crate::mcp::manual_session_id("old-name");
+    assert_eq!(outcome.session_id, expected, "{outcome:?}");
+    assert_eq!(
+        store.get_session(&expected).unwrap().project,
+        "old-name",
+        "the capture and its session are under the recorded project"
+    );
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("at most 128 bytes")),
+        "{:?}",
+        outcome.warnings
+    );
 }
 
 /// With no history the guess stands, because dropping the session would drop
@@ -1655,6 +1825,10 @@ fn a_session_opening_hands_over_the_pairs_it_used_to_only_count() {
         handed.contains("(style/indentation)"),
         "the topic key is the cheapest thing a verdict turns on, so it is carried: {handed}"
     );
+    assert!(
+        !handed.contains("waiting since"),
+        "a verdict does not depend on how old the pair is: {handed}"
+    );
     // And the bodies are not, which is the whole of why this block is affordable
     // enough to send unasked. Two previews of 300 characters cost about four
     // times the rest of a pair's entry, on a surface whose point is to cost less
@@ -1732,11 +1906,55 @@ fn the_pairs_handed_over_are_the_ones_that_have_waited_longest() {
             if handed_over { "was" } else { "was not" }
         );
     }
-    // And what is not in front of the agent is said rather than left to be
-    // inferred from a block that happens to hold three.
+    // The sixth is not handed over and is not counted at the agent either: a
+    // backlog number names work no tool can list, and the rest arrive at later
+    // openings because the oldest come first.
     assert!(
-        handed.contains("1 more waiting"),
-        "the rest are counted where the pairs are: {handed}"
+        !handed.contains("more waiting"),
+        "the backlog is not a number the agent can act on: {handed}"
+    );
+}
+
+/// The block rebuilt after a compaction leaves out the prompts of the session
+/// it is rebuilding.
+///
+/// They are the conversation the host just summarised, so listing them back is
+/// text the agent has already read. Prompts from other sessions are what the
+/// section is for.
+#[test]
+fn a_compaction_leaves_out_the_prompts_of_the_session_it_rebuilds() {
+    let (temp, mut store) = store();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    store
+        .add_prompt(crate::memory::model::AddPrompt {
+            session_id: "agent-session".to_owned(),
+            content: "the question this session already holds".to_owned(),
+            project: Some("hook-project".to_owned()),
+        })
+        .unwrap();
+    store
+        .create_session("older", "hook-project", "C:/elsewhere")
+        .unwrap();
+    store
+        .add_prompt(crate::memory::model::AddPrompt {
+            session_id: "older".to_owned(),
+            content: "a question from an older session".to_owned(),
+            project: Some("hook-project".to_owned()),
+        })
+        .unwrap();
+
+    let rebuilt = run(&mut store, HookEvent::PostCompaction, &payload)
+        .unwrap()
+        .additional_context
+        .expect("a compaction carries the block");
+    assert!(
+        !rebuilt.contains("the question this session already holds"),
+        "this conversation's own prompt comes back: {rebuilt}"
+    );
+    assert!(
+        rebuilt.contains("a question from an older session"),
+        "another session's prompt is what the section is for: {rebuilt}"
     );
 }
 
@@ -1835,18 +2053,21 @@ fn a_pair_mem_judge_can_never_settle_is_counted_and_never_offered() {
         "a cross-project pair is what mem_judge will not take"
     );
 
-    let context = run(&mut store, HookEvent::SessionStart, &payload)
-        .unwrap()
+    let opened = run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let context = opened
         .additional_context
+        .as_deref()
         .expect("a session opening carries context");
-    let handed = verdict_block(&context);
     assert!(
-        !handed.contains(&stuck),
-        "it is never offered as work: {handed}"
+        !context.contains(&stuck) && !context.contains("Waiting on a verdict"),
+        "it is never offered as work: {context}"
     );
+    // Not hidden either: the one sentence that names it goes to the person,
+    // who is the only one who can do anything with it.
+    let person = opened.system_message.unwrap_or_default();
     assert!(
-        handed.contains("1 that mem_judge cannot settle at all"),
-        "and it is not hidden either, because silence is what this block exists to end: {handed}"
+        person.contains("1 pending pair") && person.contains("mem_judge cannot settle"),
+        "the person is told what the queue holds: {person}"
     );
 
     // And a judgeable pair filed later still gets its turn, which is the whole
@@ -1860,13 +2081,25 @@ fn a_pair_mem_judge_can_never_settle_is_counted_and_never_offered() {
         .unwrap()
         .observation;
     let fresh = propose(&mut store, &a.sync_id, &b.sync_id);
-    let context = run(&mut store, HookEvent::SessionStart, &payload)
-        .unwrap()
+    let opened = run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let context = opened
         .additional_context
+        .as_deref()
         .expect("a session opening carries context");
     assert!(
-        verdict_block(&context).contains(&fresh),
+        verdict_block(context).contains(&fresh),
         "the older stuck pair does not hold the queue: {context}"
+    );
+    assert!(
+        !verdict_block(context).contains(&stuck),
+        "and it is still not offered beside the work: {context}"
+    );
+    assert!(
+        opened
+            .system_message
+            .unwrap_or_default()
+            .contains("1 pending pair"),
+        "the person is told about it once"
     );
 }
 #[test]
@@ -2127,6 +2360,75 @@ fn an_agent_is_told_which_language_to_remember_in() {
     assert!(recovered.contains("español"), "{recovered}");
 }
 
+/// A hook cannot ask a person to fix a name, so an id or a project it cannot
+/// use is replaced by one it can, and the sentence says which.
+///
+/// The replacement is the point: a 10,000-character id was stored and then
+/// named the hint state file, so every later hook in that session printed
+/// `File name too long (os error 63)` and lost it; a 100,000-character project
+/// made every session-start in that directory print a 100 KB warning.
+#[test]
+fn an_unusable_session_id_or_project_is_replaced_and_says_so() {
+    let detection = crate::project::ProjectDetection {
+        project: "leteo".to_owned(),
+        source: crate::project::SOURCE_GIT_ROOT.to_owned(),
+        path: "H:/REPO/leteo".to_owned(),
+        available_projects: Vec::new(),
+        warning: None,
+        error_hint: None,
+    };
+
+    let input = HookInput {
+        session_id: "s".repeat(10_000),
+        ..HookInput::default()
+    };
+    let (id, reason) = resolve_session_id(&input, "leteo");
+    assert_eq!(id, crate::mcp::manual_session_id("leteo"));
+    assert!(
+        reason.unwrap().contains("at most 128 bytes"),
+        "the refusal names the bound"
+    );
+
+    let input = HookInput {
+        project: Some("p".repeat(100_000)),
+        ..HookInput::default()
+    };
+    let (project, reason) = resolve_project(&input, &detection);
+    assert_eq!(project, "leteo");
+    assert!(reason.unwrap().contains("at most 128 bytes"));
+
+    // A blank or control-bearing id is the same refusal, and an id a host
+    // actually sends is kept as it is.
+    for unusable in ["", "   ", "a\0b", "a\tb"] {
+        let input = HookInput {
+            session_id: unusable.to_owned(),
+            ..HookInput::default()
+        };
+        let (id, _) = resolve_session_id(&input, "leteo");
+        assert_eq!(id, crate::mcp::manual_session_id("leteo"));
+    }
+    let input = HookInput {
+        session_id: "abc-123".to_owned(),
+        ..HookInput::default()
+    };
+    assert_eq!(
+        resolve_session_id(&input, "leteo"),
+        ("abc-123".to_owned(), None)
+    );
+
+    // The spool replay derives the fallback id too. A refused id kept in the
+    // entry would make `create_session` refuse the replay and drop it, which
+    // is the one copy of a subagent's learning that the spool holds.
+    let input = HookInput {
+        session_id: "s".repeat(10_000),
+        stdout: "a learning".to_owned(),
+        cwd: "C:/repo".to_owned(),
+        ..HookInput::default()
+    };
+    let (_, _, unsettled) = crate::hooks::pending_capture(&input).expect("a capture");
+    assert!(unsettled.derived_session);
+}
+
 #[test]
 fn an_agent_that_names_no_project_falls_back_to_the_detected_one() {
     // An agent may send `project` and leave it empty — a template filled in
@@ -2148,7 +2450,7 @@ fn an_agent_that_names_no_project_falls_back_to_the_detected_one() {
             ..HookInput::default()
         };
         assert_eq!(
-            resolve_project(&input, &detection),
+            resolve_project(&input, &detection).0,
             "leteo",
             "{empty:?} must not become the project"
         );
@@ -2160,7 +2462,7 @@ fn an_agent_that_names_no_project_falls_back_to_the_detected_one() {
         project: Some("  Chosen-Project  ".to_owned()),
         ..HookInput::default()
     };
-    assert_eq!(resolve_project(&input, &detection), "chosen-project");
+    assert_eq!(resolve_project(&input, &detection).0, "chosen-project");
 }
 
 #[test]
@@ -2637,6 +2939,18 @@ fn a_hook_gives_up_early_enough_that_the_overshoot_still_fits() {
             "{event:?}: waiting {:?} can take {worst:?} against {patience:?} of patience",
             event.store_wait()
         );
+        if event == HookEvent::UserPromptSubmit {
+            // The one event whose text survives a refusal: the hook keeps it
+            // beside the store, so it does not wait out the patience that the
+            // ladder exists to spend. It still waits long enough to ride a
+            // normal write rather than giving up at once.
+            assert_eq!(event.store_wait(), crate::hooks::PROMPT_STORE_WAIT);
+            assert!(
+                event.store_wait() >= std::time::Duration::from_millis(250),
+                "a prompt hook must still ride a write that takes a moment"
+            );
+            continue;
+        }
         // And it still waits for most of what it is allowed, or the ladder
         // would be trading a killed hook for one that gives up at once.
         assert!(
@@ -3128,6 +3442,54 @@ fn the_hint_state_is_written_without_leaving_a_temporary_file() {
     assert_eq!(beside.len(), 1, "{beside:?}");
 }
 
+/// A stale nudge temporary is the sweep's business too.
+///
+/// Thirty SIGKILLs of the prompt hook left twelve `.K2.nudge.tmp.99158.0`
+/// files in the hooks directory, and the sweep skipped every one of them: it
+/// asked for a `nudge` extension, and a temporary's extension is the sequence
+/// number. A stale `dead.nudge` beside one was removed, which is what made the
+/// omission look like an accident of naming rather than a rule (#501).
+#[test]
+fn the_sweep_removes_a_stale_nudge_temporary_and_leaves_the_rest() {
+    let (_temp, store) = store();
+    let hooks = store.data_dir().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    let aged = |name: &str| {
+        let path = hooks.join(name);
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        path
+    };
+
+    let gone = aged("gone.nudge");
+    let debris = aged(".gone.nudge.tmp.123.0");
+    let fresh = hooks.join(".live.nudge.tmp.123.0");
+    std::fs::write(&fresh, "{}").unwrap();
+    let other = aged("notes.txt");
+
+    sweep_stale_nudges(&store);
+
+    assert!(!gone.exists(), "a state file past its age is still removed");
+    assert!(
+        !debris.exists(),
+        "the temporary a killed write left is debris too"
+    );
+    assert!(
+        fresh.exists(),
+        "a temporary whose writer may still be alive is left alone"
+    );
+    assert!(
+        other.exists(),
+        "the sweep removes what is Leteo's, not everything in the directory"
+    );
+}
+
 /// The block a session opens with is the third surface to answer with silence.
 ///
 /// `mem_search` and `mem_context` were taught to say whether the words or the
@@ -3162,7 +3524,11 @@ fn an_opening_block_with_nothing_in_it_says_whether_the_store_is_empty_too() {
         block.contains("elsewhere"),
         "an empty block has to say the store is not what is empty: {block:?}"
     );
-    assert!(block.contains("--all-projects"), "{block:?}");
+    assert!(block.contains("all_projects"), "{block:?}");
+    assert!(
+        !block.contains("--all-projects"),
+        "the block is read by an agent, whose tool argument has no dashes: {block:?}"
+    );
 }
 
 /// A busy store reads as busy, not as a broken one.
@@ -3200,11 +3566,29 @@ fn a_hook_warning_says_a_busy_store_can_be_tried_again() {
     };
     let outcome = run(&mut store, HookEvent::UserPromptSubmit, &asking).unwrap();
     assert!(!outcome.warnings.is_empty(), "a held store has to warn");
+    // The prompt is the event that no longer waits: its words go to the spool,
+    // and its warning says so instead of asking to try again.
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("kept beside it")),
+        "the prompt is kept rather than dropped: {:?}",
+        outcome.warnings
+    );
+    assert_eq!(
+        crate::hooks::spool::pending(&crate::hooks::spool::directory(store.data_dir()))
+            .unwrap()
+            .entries,
+        1,
+        "and it is beside the store, not only in a sentence"
+    );
     for warning in &outcome.warnings {
         assert!(
-            warning.ends_with(crate::store::StoreError::BUSY_ADVICE),
-            "a warning about a store in use must carry the one sentence the three surfaces share: \
-             {warning:?}"
+            warning.ends_with(crate::store::StoreError::BUSY_ADVICE)
+                || warning.contains("kept beside it"),
+            "a warning about a store in use must carry the one sentence the three surfaces share \
+             or say what was kept instead: {warning:?}"
         );
         assert!(
             !warning.contains("database is locked"),
@@ -3577,6 +3961,112 @@ fn a_capture_that_meets_a_held_store_is_kept_once_it_is_free() {
     );
 }
 
+/// A busy store with nowhere to spool says the text is gone, not kept.
+///
+/// The capture is written beside the database before the store is asked to keep
+/// it, and the busy path reuses that entry rather than writing a second copy.
+/// When there is no entry — the spool could not be written at all — the fallback
+/// write fails the same way, and the report must not promise a replay that has
+/// nothing to replay (#665).
+#[test]
+fn a_capture_with_no_entry_to_keep_says_the_text_is_gone() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let database = store.database_path().to_path_buf();
+    let data_dir = store.data_dir().to_path_buf();
+    // The spool is `hooks/spool` under the data directory, and a file at
+    // `hooks` leaves no directory for either the first or the second write.
+    std::fs::write(data_dir.join("hooks"), b"not a directory").unwrap();
+    drop(store);
+
+    let holder = rusqlite::Connection::open(&database).unwrap();
+    holder
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut store = Store::open(StoreConfig {
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..StoreConfig::new(&database)
+    })
+    .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning with nowhere to wait for the store"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("mem_capture_passive"),
+        "the only thing the agent can do is send the words it still has: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "nothing was kept, so nothing may be promised: {said:?}"
+    );
+    assert!(
+        !spool::directory(&data_dir).exists(),
+        "and there is no entry to replay"
+    );
+
+    holder.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A refusal a retry cannot mend takes the entry back with it.
+///
+/// The capture is spooled before the store is asked so that a killed hook keeps
+/// the whole text. A cause a retry cannot mend is the one case where that entry
+/// would be replayed for ever against a store that will refuse it the same way,
+/// so the entry goes with the capture, and the report says the words are gone
+/// rather than kept (#665).
+#[test]
+fn a_capture_refused_for_a_reason_a_retry_cannot_mend_leaves_no_entry() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let spool_dir = spool::directory(store.data_dir());
+    // Read-only rather than busy: no retry mends it, and `is_busy` answers
+    // false, which is the arm under test.
+    store
+        .connection()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning the store cannot take at all"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("run `leteo doctor`"),
+        "a cause a retry cannot mend points at the repair: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "and does not promise a replay: {said:?}"
+    );
+    assert_eq!(
+        spool::pending(&spool_dir).unwrap().entries,
+        0,
+        "the entry went back with the capture"
+    );
+}
+
 /// A spooled capture can name a session that does not exist yet, and replay
 /// creates it from the entry. An entry written by a build that recorded `.`
 /// must not bring the relative directory back.
@@ -3854,6 +4344,95 @@ fn a_spooled_capture_drained_twice_is_stored_once() {
             .len(),
         1
     );
+}
+
+/// A capture killed between two learnings is completed by the next drain.
+///
+/// The live path writes the whole capture to the spool before it asks the store
+/// to keep any of it, so a SIGKILL at a subagent's timeout leaves the text
+/// beside the database rather than the three of eighty learnings it managed to
+/// commit. The drain then stores the rest, and the hash check keeps the ones
+/// already committed from doubling — the same check the double-drain test above
+/// exercises with no time window under it.
+///
+/// The kill itself is not reproducible in-process; this drives the state it
+/// leaves, which is what the next drain reads.
+#[test]
+fn a_capture_killed_between_learnings_is_completed_by_the_next_drain() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let data_dir = store.data_dir().to_path_buf();
+    let full = PassiveCapture {
+        session_id: "agent-session".to_owned(),
+        project: "hook-project".to_owned(),
+        content: "## Key Learnings:
+1. The first learning a killed capture commits
+2. The second one a kill would have lost
+3. The third one waiting beside the database"
+            .to_owned(),
+        source: "subagent-stop".to_owned(),
+    };
+
+    // What the hook does before it opens the capture: the whole text is on
+    // disk. Then the kill, after one learning was committed and before the
+    // other two.
+    let pending = spool::spool(&data_dir, "SubagentStop", &full, "").unwrap();
+    let first_only = PassiveCapture {
+        content: "## Key Learnings:
+1. The first learning a killed capture commits"
+            .to_owned(),
+        ..full.clone()
+    };
+    let committed = store.passive_capture_from(first_only, None).unwrap();
+    assert_eq!(committed.saved, 1, "{committed:?}");
+    assert!(pending.exists(), "the entry outlives the killed process");
+
+    let drained = spool::drain(&mut store, Instant::now() + Duration::from_secs(5));
+    assert_eq!(drained.dropped, 0, "{drained:?}");
+    assert_eq!(
+        drained.stored, 2,
+        "the two the kill never reached are stored: {drained:?}"
+    );
+    let stored = store
+        .recent_observations(Some("hook-project"), Some(10), true)
+        .unwrap();
+    let titles: Vec<&str> = stored.iter().map(|memory| memory.title.as_str()).collect();
+    assert_eq!(
+        titles.len(),
+        3,
+        "the capture is whole, and the committed learning is not a copy: {titles:?}"
+    );
+    for expected in [
+        "The first learning a killed capture commits",
+        "The second one a kill would have lost",
+        "The third one waiting beside the database",
+    ] {
+        assert!(
+            titles.contains(&expected),
+            "{expected:?} missing from {titles:?}"
+        );
+    }
+}
+
+/// A capture that lands takes its spool entry back.
+#[test]
+fn a_capture_that_lands_leaves_nothing_for_the_next_drain() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    let mut payload = input(&directory);
+    payload.last_assistant_message = "## Key Learnings:
+1. A capture that the store accepts needs no replay"
+        .to_owned();
+    // `run_event`, not `run`: `run` drains the spool afterwards, which would
+    // take the entry whether or not the capture settled it.
+    let outcome = run_event(&mut store, HookEvent::SubagentStop, &payload).unwrap();
+    assert_eq!(outcome.observations_captured, 1, "{outcome:?}");
+    let spool_dir = store.data_dir().join("hooks").join("spool");
+    let left: Vec<_> = std::fs::read_dir(&spool_dir)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "the entry was settled: {left:?}");
 }
 
 /// Runs the two-drainer race over `entries` freshly spooled captures, in one
@@ -4319,7 +4898,7 @@ fn doctor_counts_the_spool() {
 /// An entry nothing can read is dropped, and the report says how many went and
 /// why.
 ///
-/// `doctor --repair` is the command somebody runs when a capture has gone
+/// `doctor --repair` is the command somebody runs when an entry has gone
 /// missing, and `dropped: 1` with no reason tells them only that it did. The
 /// count and the map move together through the same call, so a report cannot
 /// say one was dropped and name reasons for none.
@@ -4331,7 +4910,7 @@ fn a_drain_reports_the_entries_it_dropped_and_why() {
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
         directory.join("00000000000000000001.json"),
-        b"not a capture",
+        b"not hook text",
     )
     .unwrap();
 
@@ -4341,7 +4920,7 @@ fn a_drain_reports_the_entries_it_dropped_and_why() {
     assert_eq!(
         report
             .dropped_reasons
-            .get("the entry could not be read as a capture"),
+            .get("the entry could not be read as hook text"),
         Some(&1),
         "{report:?}"
     );
@@ -5012,4 +5591,172 @@ fn a_hint_whose_caveat_lookup_failed_says_so_once_and_still_names_the_memory() {
         "{hint}"
     );
     assert!(hint.contains(&format!("- #{}", listed.id)), "{hint}");
+}
+
+/// A prompt the store is too busy for is kept, not dropped.
+///
+/// The issue measured three prompts sent while an import held the write lock
+/// and two stored: the hook waited out its patience, warned, and the words were
+/// gone. They are the person's text, so a busy failure writes them beside the
+/// database and the next event that replays the spool stores them through the
+/// same `add_prompt` door the live path would have used.
+#[test]
+fn a_prompt_that_meets_a_held_store_is_kept_once_it_is_free() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let database = store.database_path().to_path_buf();
+    let data_dir = store.data_dir().to_path_buf();
+    drop(store);
+
+    let holder = rusqlite::Connection::open(&database).unwrap();
+    holder
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut store = Store::open(StoreConfig {
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..StoreConfig::new(&database)
+    })
+    .unwrap();
+    let asking = HookInput {
+        prompt: "a question the import was still holding the store for".to_owned(),
+        ..input(&directory)
+    };
+    // The busy-open path in the CLI works the same description out without a
+    // store; it has to name the same session and project the live path used.
+    let pending = crate::hooks::pending_prompt(&asking).expect("a prompt to keep");
+    assert_eq!(pending.0, "agent-session");
+    assert_eq!(pending.1, "hook-project");
+    let refused = run(&mut store, HookEvent::UserPromptSubmit, &asking).unwrap();
+    assert!(!refused.prompt_saved, "{refused:?}");
+    let spool_dir = spool::directory(&data_dir);
+    assert_eq!(
+        spool::pending(&spool_dir).unwrap().entries,
+        1,
+        "the prompt is kept beside the store"
+    );
+
+    holder.execute_batch("ROLLBACK").unwrap();
+
+    // The next event that replays the spool stores it, through `add_prompt`.
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    assert_eq!(
+        spool::pending(&spool_dir).unwrap().entries,
+        0,
+        "and the replay drains the spool once the store can take it"
+    );
+    let prompts = store
+        .recent_distinct_prompts(Some("hook-project"), Some(10), None)
+        .unwrap();
+    assert!(
+        prompts
+            .iter()
+            .any(|prompt| prompt.content.contains("a question the import")),
+        "with the person's words in the store: {prompts:?}"
+    );
+}
+
+/// A message the harness wrote is not a prompt and is not spooled.
+///
+/// The live path refuses one before it stores it; the busy path has to refuse
+/// it before it keeps it, or a replay would file a machine's words as somebody
+/// asking.
+#[test]
+fn a_harness_message_is_not_spooled_as_a_prompt() {
+    let (temp, store) = store();
+    let directory = temp.path().to_path_buf();
+    let database = store.database_path().to_path_buf();
+    let data_dir = store.data_dir().to_path_buf();
+    drop(store);
+
+    let holder = rusqlite::Connection::open(&database).unwrap();
+    holder
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut store = Store::open(StoreConfig {
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..StoreConfig::new(&database)
+    })
+    .unwrap();
+    let asking = HookInput {
+        prompt: "<task-notification>a subagent finished</task-notification>".to_owned(),
+        ..input(&directory)
+    };
+    assert!(
+        crate::hooks::pending_prompt(&asking).is_none(),
+        "the busy-open path refuses it too, before it writes anything"
+    );
+    run(&mut store, HookEvent::UserPromptSubmit, &asking).unwrap();
+    assert_eq!(
+        spool::pending(&spool::directory(&data_dir))
+            .unwrap()
+            .entries,
+        0,
+        "a harness message is neither stored nor kept"
+    );
+    holder.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A checkout detection names after its remote.
+fn repo_with_remote(temp: &TempDir, folder: &str, remote: &str) -> PathBuf {
+    let root = temp.path().join(folder);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(
+        root.join(".git").join("config"),
+        format!("[remote \"origin\"]\n\turl = {remote}\n"),
+    )
+    .unwrap();
+    root
+}
+
+/// A checkout whose repository name another one already holds opens under a
+/// name of its own, and says which repository has the plain one (#500).
+///
+/// A hook cannot ask, and joining the recorded name is what made the collision
+/// permanent: every later write through this session would have gone into the
+/// other repository's project, and its opening block would have listed that
+/// repository's memories.
+#[test]
+fn a_repository_whose_name_another_one_holds_opens_under_its_own_name() {
+    let (temp, mut store) = store();
+    let acme = repo_with_remote(&temp, "acme-api", "git@github.com:acme/api.git");
+    let otra = repo_with_remote(&temp, "otra-api", "https://github.com/otra/api.git");
+    store
+        .create_session_with_remote(
+            "earlier",
+            "api",
+            &acme.to_string_lossy(),
+            "github.com/acme/api",
+        )
+        .unwrap();
+
+    let outcome = run(
+        &mut store,
+        HookEvent::SessionStart,
+        &HookInput {
+            session_id: "later".to_owned(),
+            cwd: otra.to_string_lossy().into_owned(),
+            ..HookInput::default()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(outcome.project, "otra-api", "{outcome:?}");
+    assert!(
+        outcome
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("otra-api") && warning.contains("github.com/acme/api")),
+        "the person is told which repository holds the name: {:?}",
+        outcome.warnings
+    );
+    let session = store.get_session("later").unwrap();
+    assert_eq!(session.project, "otra-api");
+    assert_eq!(
+        session.remote, "github.com/otra/api",
+        "the session says which repository it was opened in, so the next one is told apart"
+    );
 }

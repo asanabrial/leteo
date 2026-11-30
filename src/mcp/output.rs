@@ -39,11 +39,13 @@ pub(super) fn storage_truncation(
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct SaveOutput {
     pub(super) status: String,
-    /// Said when a summary was saved without a name anybody could find it by.
+    /// Set by `mem_session_summary` when a summary was saved without a name
+    /// anybody could find it by; `mem_save` never sets it.
     ///
     /// A summary takes its title from the first line of its body that is not a
-    /// heading. When there is no such line — a heading and a date, which is
-    /// what the server instructions warn about in as many words — the memory
+    /// heading, is not a bare date, and is at least four words long. When there
+    /// is no such line — a heading and a date, which is what the server
+    /// instructions warn about in as many words — the memory
     /// falls back to `Session summary: <project>`, which is what several
     /// hundred of them were called before they had headlines, and what made
     /// them unfindable: 9.6% could be retrieved by their own words against
@@ -54,6 +56,11 @@ pub(super) struct SaveOutput {
     /// then rather than left to notice months later that a summary has no name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
+    /// Set when the title bound cut the title: what was stored is shorter
+    /// than what was written. The title is a name, so the cut is reported
+    /// beside the body's rather than folded into it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) title_storage_truncation: Option<Truncation>,
     #[serde(flatten)]
     pub(super) project_context: ProjectEnvelope,
     pub(super) observation: SavedMemory,
@@ -158,6 +165,7 @@ impl SaveOutput {
             judgment_id,
             candidates: candidates.into_iter().map(Into::into).collect(),
             storage_truncation: None,
+            title_storage_truncation: None,
             replaced_bytes: value.replaced.map(|replaced| replaced.bytes),
             session_id: None,
             caveats: Vec::new(),
@@ -201,6 +209,47 @@ impl From<Observation> for SavedMemory {
     }
 }
 
+/// What a write answers: the memory it wrote, named.
+///
+/// `mem_save` has answered this way since its reply was bounded, and this is
+/// the same shape. The other five write tools each handed the caller's own text
+/// back — a preview of the body or summary it had just sent — which is bytes
+/// spent on something already in its context. What it cannot know is which row
+/// now holds the text and what the graph says against that row, so that is the
+/// whole reply.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct WrittenMemory {
+    #[serde(flatten)]
+    pub(super) memory: SavedMemory,
+    /// Where the memory is filed, which an update can move.
+    ///
+    /// Omitted when it has no project, which is only a store that never knew
+    /// one. A caller that left `project` out of an update does not know which
+    /// project the store resolved, and this is the sentence that tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) project: Option<String>,
+    /// When it comes round for a reread, when that is set.
+    ///
+    /// Marking a memory reviewed is the write that winds this clock, so the
+    /// new date is the one thing that write produces and the caller did not
+    /// already have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) review_after: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) caveats: Vec<CaveatOutput>,
+}
+
+impl WrittenMemory {
+    pub(super) fn new(value: Observation, caveats: Vec<crate::memory::model::Caveat>) -> Self {
+        Self {
+            project: value.project.clone(),
+            review_after: value.review_after.clone(),
+            memory: value.into(),
+            caveats: caveats.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct CandidateOutput {
     pub(super) id: i64,
@@ -226,91 +275,48 @@ impl From<Candidate> for CandidateOutput {
     }
 }
 
+/// What a verdict answers, in the ids the agent gave and can check.
+///
+/// The full relation record repeated the request — relation, confidence,
+/// session and the caller's own reason and evidence — and named the two
+/// memories by sync ids the agent never holds, so a wrong direction in a
+/// `supersedes` verdict could not be seen. This says the verdict, whether it
+/// was stored, and which integer id replaced which.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct JudgeOutput {
-    pub(super) relation: RelationOutput,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(super) struct CompareOutput {
-    pub(super) sync_id: String,
-}
-
-#[derive(Debug, Serialize, schemars::JsonSchema)]
-pub(super) struct RelationOutput {
-    pub(super) id: i64,
-    pub(super) sync_id: String,
-    pub(super) source_id: String,
-    pub(super) target_id: String,
+    /// The verdict, in the vocabulary `mem_judge` accepts.
     pub(super) relation: String,
-    /// Why the verdict was given, cut like every other body this surface
-    /// sends. Read back rather than echoed: this is the stored form, with any
-    /// private markers already removed.
+    /// `judged` once the verdict is stored; a pair is `pending` until then.
+    pub(super) status: String,
+    /// On a `supersedes` verdict, the integer id of the memory that replaces
+    /// the other — the same id `mem_save` and `mem_search` give.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) reason: Option<String>,
-    /// Whether `reason` was cut. Absent when it was not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) reason_truncated: bool,
-    /// What the verdict rests on, cut the same way.
+    pub(super) superseding_id: Option<i64>,
+    /// On a `supersedes` verdict, the integer id of the memory it hides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) evidence: Option<String>,
-    /// Whether `evidence` was cut. Absent when it was not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) evidence_truncated: bool,
-    /// Set when the storage bound cut the reason: what was stored is shorter
-    /// than what was written.
+    pub(super) superseded_id: Option<i64>,
+    /// Set when the storage bound cut the reason before it was stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reason_storage_truncation: Option<Truncation>,
     /// The same, for the evidence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) evidence_storage_truncation: Option<Truncation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) confidence: Option<f64>,
-    pub(super) judgment_status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) marked_by_actor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) marked_by_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) marked_by_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) session_id: Option<String>,
-    pub(super) created_at: String,
-    pub(super) updated_at: String,
 }
 
-impl From<Relation> for RelationOutput {
-    fn from(value: Relation) -> Self {
-        let reason = value.reason.map(preview_of);
-        let evidence = value.evidence.map(preview_of);
-        Self {
-            id: value.id,
-            sync_id: value.sync_id,
-            source_id: value.source_id,
-            target_id: value.target_id,
-            relation: value.relation,
-            // The caller wrote both of these in the same call, and they are
-            // bounded by the memory budget rather than by a preview — so a
-            // judgment with 12,000 bytes of reason and 12,000 of evidence came
-            // back as 24,359 bytes of the caller's own words. `mem_compare`,
-            // beside it, answers with the id alone and nothing else; this one
-            // has a verdict to confirm, so it previews rather than drops.
-            reason: reason.clone().map(|(text, _)| text),
-            reason_truncated: reason.is_some_and(|(_, cut)| cut),
-            evidence: evidence.clone().map(|(text, _)| text),
-            evidence_truncated: evidence.is_some_and(|(_, cut)| cut),
-            reason_storage_truncation: None,
-            evidence_storage_truncation: None,
-            confidence: value.confidence,
-            judgment_status: value.judgment_status,
-            marked_by_actor: value.marked_by_actor,
-            marked_by_kind: value.marked_by_kind,
-            marked_by_model: value.marked_by_model,
-            session_id: value.session_id,
-            created_at: value.created_at,
-            updated_at: value.updated_at,
-        }
-    }
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct CompareOutput {
+    /// The relation's id, absent on `not_conflict`, which stores nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sync_id: Option<String>,
+    /// On `supersedes`, the integer id of the memory that replaces the other —
+    /// `memory_id_a` on this door, the same integer `mem_save` and `mem_search`
+    /// give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseding_id: Option<i64>,
+    /// On `supersedes`, the integer id of the memory it hides — `memory_id_b`
+    /// on this door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseded_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -345,13 +351,21 @@ pub(super) struct ReviewOutput {
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub(super) due_omitted: usize,
     pub(super) observations: Vec<ObservationOutput>,
+    /// The memory that was marked, when this is the answer to marking one.
+    ///
+    /// It used to be a preview of the body, which the list action had already
+    /// sent for the caller to read before marking — a body it already had. One
+    /// marked memory came back at 5,499 bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) observation: Option<ObservationOutput>,
+    pub(super) observation: Option<WrittenMemory>,
     /// Said when the relation graph could not be read, so the memories here
     /// carry no caveats because none were looked up and not because none
     /// exist. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
+    /// The limits this answer had to change from what the caller asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) clamped: Vec<ClampedLimit>,
 }
 
 impl ReviewOutput {
@@ -379,16 +393,11 @@ impl ReviewOutput {
             observations,
             observation: None,
             hint: None,
+            clamped: Vec::new(),
         }
     }
 
     pub(super) fn marked(value: Observation, caveats: Vec<crate::memory::model::Caveat>) -> Self {
-        // Previewed and carrying its caveats exactly as the listing above does:
-        // the description publishes a 400-byte preview for this tool, and
-        // marking a memory reviewed handed back the whole body, 5,499 bytes for
-        // one that had been overturned, with nothing saying so.
-        let mut observation = ObservationOutput::from(value).preview();
-        observation.caveats = caveats.into_iter().map(Into::into).collect();
         Self {
             action: "mark_reviewed".to_owned(),
             count: 0,
@@ -397,8 +406,9 @@ impl ReviewOutput {
             // is for, and a number here would be the same mistake `count` made.
             due_omitted: 0,
             observations: Vec::new(),
-            observation: Some(observation),
+            observation: Some(WrittenMemory::new(value, caveats)),
             hint: None,
+            clamped: Vec::new(),
         }
     }
 }
@@ -417,12 +427,13 @@ pub(super) struct DeleteOutput {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct ConsolidateOutput {
-    pub(super) observation: ObservationOutput,
-    /// One judged `supersedes` relation per source, from the replacement to the
-    /// memory it replaced. Reversing one restores that source.
-    pub(super) relations: Vec<RelationOutput>,
-    /// The source ids that were replaced, in the order they were asked for.
-    pub(super) source_ids: Vec<i64>,
+    pub(super) observation: WrittenMemory,
+    /// Set when the storage bound cut the new body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) storage_truncation: Option<Truncation>,
+    /// Set when the title bound cut the new title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) title_storage_truncation: Option<Truncation>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -449,6 +460,9 @@ pub(super) struct TimelineOutput {
     /// Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
+    /// The limits this answer had to change from what the caller asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) clamped: Vec<ClampedLimit>,
 }
 
 impl TimelineOutput {
@@ -499,6 +513,7 @@ impl TimelineOutput {
             before_total: value.before_total,
             after_total: value.after_total,
             hint: None,
+            clamped: Vec::new(),
         }
     }
 }
@@ -922,12 +937,24 @@ pub(super) const NOTHING_EXTRACTED_HINT: &str = "No learnings were extracted. Th
     Clave` - followed by a numbered or bulleted list, and keeps items of at least \
     four words. To save one fact you already have, call mem_save instead.";
 
+/// What to say when an update asked for what the memory already holds.
+///
+/// The write used to run anyway, so `revision_count` and `updated_at` moved and
+/// `include_history` showed nothing new — a revision nobody performed, counted
+/// by every reader that trusts the number. Nothing is written now, and the
+/// reply says so rather than looking like an ordinary update that happened to
+/// change nothing visible.
+pub(super) const UNCHANGED_UPDATE_HINT: &str = "Nothing you asked for differs from \
+    what the memory already holds, so it was left as it was: its revision count did \
+    not move and no version was written.";
+
 /// What to say when a summary could not be named after itself.
 pub(super) const UNNAMED_SUMMARY_HINT: &str = "This summary was saved without a \
     headline, so it is called after its project and nobody will find it by what it \
     was about. A summary takes its title from the first line of its body that is \
-    not a heading and is not a date. Call mem_update on it with a title, or save \
-    it again opening with a line that says what the session was for.";
+    not a heading, is not a bare date, and is at least four words long. Call \
+    mem_update on it with a title, or save it again opening with a line that says \
+    what the session was for.";
 
 /// What to say when the scope somebody sent is not one of the three.
 ///
@@ -1028,6 +1055,42 @@ pub(crate) fn no_match_here_hint(
     )
 }
 
+/// A limit the caller sent and the value the store actually applied.
+///
+/// The schemas publish their maxima, and every one of them was enforced by
+/// quietly reducing the number: `limit: 21` became twenty, `before: 21` became
+/// twenty, `byte_limit: 49001` became the setting's ceiling. A caller comparing
+/// counts had no way to tell a short answer from a shortened request, and a
+/// number the tool chose for itself is one it has to say. Structured rather
+/// than a hint sentence, because a hint carries one line of advice and the
+/// search's own is already spoken for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
+pub(super) struct ClampedLimit {
+    /// The argument, as the schema names it.
+    pub(super) field: String,
+    /// What the caller asked for.
+    pub(super) requested: usize,
+    /// What the store applied.
+    pub(super) applied: usize,
+}
+
+/// Every limit the answer had to change, in argument order.
+///
+/// `requested != applied` rather than `>`: the published minimums are floors
+/// too, and `limit: 0` on a page was raised to one without a word, which is the
+/// same silent substitution at the other end of the range.
+pub(super) fn clamped_limits(asked: &[(&str, usize, usize)]) -> Vec<ClampedLimit> {
+    asked
+        .iter()
+        .filter(|(_, requested, applied)| requested != applied)
+        .map(|(field, requested, applied)| ClampedLimit {
+            field: (*field).to_owned(),
+            requested: *requested,
+            applied: *applied,
+        })
+        .collect()
+}
+
 /// What to say when the caller's own limit is what ended the list.
 ///
 /// A full page and an exhausted one are the same shape, and the reply only ever
@@ -1115,6 +1178,54 @@ pub(crate) fn corrected_terms_hint(corrections: &[crate::store::Correction]) -> 
     )
 }
 
+/// One row of a search page, cut the way both doors show it.
+///
+/// The first three rows carry a 400-byte preview and the rest carry the title,
+/// type and id only. The rule lived inside `SearchOutput::new` while
+/// `leteo search` printed the whole body of every row — a measured 55,529-byte
+/// reply for one memory where the tool sent 400 — so it moved here and both
+/// surfaces read it.
+fn search_row(
+    result: SearchResult,
+    rank: usize,
+    envelope_project: Option<&str>,
+) -> (SearchHit, bool, bool) {
+    let (partial, semantic) = (result.partial, result.semantic);
+    let mut observation = ObservationOutput::from(result.observation);
+    if rank < crate::mcp::SEARCH_PREVIEW_ROWS {
+        observation = observation.preview();
+    } else {
+        observation.content = String::new();
+        observation.content_truncated = false;
+    }
+    (
+        SearchHit::new(observation, envelope_project),
+        partial,
+        semantic,
+    )
+}
+
+/// The page `leteo search` prints: the tool's rows, as JSON.
+///
+/// As JSON rather than as [`SearchHit`] so the terminal and the tool cannot
+/// drift apart without a test failing, and so the CLI does not have to grow a
+/// second copy of the preview rule.
+pub(crate) fn search_page(results: Vec<SearchResult>) -> Vec<serde_json::Value> {
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(rank, result)| {
+            let (observation, partial, semantic) = search_row(result, rank, None);
+            serde_json::to_value(SearchResultOutput {
+                observation,
+                partial,
+                semantic,
+            })
+            .unwrap_or(serde_json::Value::Null)
+        })
+        .collect()
+}
+
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct SearchOutput {
     #[serde(flatten)]
@@ -1134,6 +1245,10 @@ pub(super) struct SearchOutput {
     /// link arrives there as brackets around a name that resolves to nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
+    /// The limits this answer had to change from what the caller asked for:
+    /// a value above the published maximum, or below its minimum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) clamped: Vec<ClampedLimit>,
 }
 
 impl SearchOutput {
@@ -1174,17 +1289,11 @@ impl SearchOutput {
                     .get(&result.observation.sync_id)
                     .cloned()
                     .unwrap_or_default();
-                let (partial, semantic) = (result.partial, result.semantic);
-                let mut observation = ObservationOutput::from(result.observation);
-                if rank < crate::mcp::SEARCH_PREVIEW_ROWS {
-                    observation = observation.preview();
-                } else {
-                    observation.content = String::new();
-                    observation.content_truncated = false;
-                }
+                let (mut observation, partial, semantic) =
+                    search_row(result, rank, Some(&envelope_project));
                 observation.caveats = said.into_iter().map(Into::into).collect();
                 SearchResultOutput {
-                    observation: SearchHit::new(observation, &envelope_project),
+                    observation,
                     partial,
                     semantic,
                 }
@@ -1223,6 +1332,7 @@ impl SearchOutput {
             count: results.len(),
             hint,
             results,
+            clamped: Vec::new(),
         }
     }
 }
@@ -1305,15 +1415,27 @@ pub(super) struct SearchHit {
 }
 
 impl SearchHit {
-    fn new(value: ObservationOutput, envelope_project: &str) -> Self {
+    /// `envelope_project` is the project the reply names, when the reply names
+    /// one. A row from it omits the project and the default scope, because the
+    /// envelope already carries them; `None` keeps both, for the terminal,
+    /// which prints an array with no envelope above it.
+    fn new(value: ObservationOutput, envelope_project: Option<&str>) -> Self {
+        let project = match envelope_project {
+            Some(envelope) => value.project.filter(|project| project != envelope),
+            None => value.project,
+        };
+        let scope = match envelope_project {
+            Some(_) => Some(value.scope).filter(|scope| scope != "project"),
+            None => Some(value.scope),
+        };
         Self {
             id: value.id,
             kind: value.kind,
             title: value.title,
             content: value.content,
             tool_name: value.tool_name,
-            project: value.project.filter(|project| project != envelope_project),
-            scope: Some(value.scope).filter(|scope| scope != "project"),
+            project,
+            scope,
             topic_key: value.topic_key,
             revision_count: value.revision_count,
             duplicate_count: value.duplicate_count,
@@ -1356,6 +1478,9 @@ pub(super) struct ObservationResultOutput {
     /// than what was written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) storage_truncation: Option<Truncation>,
+    /// Set when the title bound cut a new title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) title_storage_truncation: Option<Truncation>,
     /// Bytes of the body this update replaced, when it changed the title or
     /// body. Absent for a read, and for a change that only moved metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1370,6 +1495,26 @@ pub(super) struct ObservationResultOutput {
     /// unless the read asked for history with include_history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) versions: Vec<ObservationVersionOutput>,
+}
+
+/// What revising a memory answers.
+///
+/// The body and the ids came back before — a preview of text the caller had
+/// just sent, and the fields it had just set — for 550 bytes on a one-line
+/// edit. It answers with the memory's name now, and with what the write could
+/// not keep: a body or title the storage bound cut, how much it replaced, and
+/// the hint a shrink or an unreadable graph produces.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct UpdateOutput {
+    pub(super) observation: WrittenMemory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) storage_truncation: Option<Truncation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) title_storage_truncation: Option<Truncation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) replaced_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hint: Option<String>,
 }
 
 /// One title and body a later write replaced.
@@ -1504,6 +1649,9 @@ pub(super) struct ContextOutput {
     /// than reporting a bound it did not keep.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) byte_limit_unmet: bool,
+    /// The limits this answer had to change from what the caller asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) clamped: Vec<ClampedLimit>,
 }
 
 /// The bytes a `mem_context` answer carries before it holds any memory, session
@@ -1655,6 +1803,7 @@ impl ContextOutput {
             prompts_omitted: 0,
             sessions_omitted: 0,
             byte_limit_unmet: false,
+            clamped: Vec::new(),
         }
     }
 
@@ -1921,15 +2070,7 @@ pub(super) struct PromptResultOutput {
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct PromptOutput {
     pub(super) id: i64,
-    pub(super) sync_id: String,
     pub(super) session_id: String,
-    // Not described, for the reason the other two are not: the name says it,
-    // and the tool that previews says so in its own description.
-    //
-    // Whether `content` was cut. Absent when it was not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(super) content_truncated: bool,
-    pub(super) content: String,
     /// The project the prompt was asked in, when it carries one.
     ///
     /// `Option` for the same reason as [`ProjectEnvelope::project_path`]: serde
@@ -1942,29 +2083,33 @@ pub(super) struct PromptOutput {
 
 impl From<Prompt> for PromptOutput {
     fn from(value: Prompt) -> Self {
-        let preview = preview_of(value.content);
+        // The words are the caller's own — it typed them in this call, and a
+        // long paste comes back at 13,974 bytes on a real store. The `sync_id`
+        // is not returned either: no tool takes one from the caller, and the
+        // link it was meant for is made by `mem_save` from the session's last
+        // prompt. What it cannot know is the row the text landed in.
         Self {
             id: value.id,
-            sync_id: value.sync_id,
             session_id: value.session_id,
-            // Cut, like the prompts a context hands over.
-            //
-            // This is the reply to `mem_save_prompt`, so the caller typed these
-            // words a moment ago and echoing them whole bills for them twice.
-            // People paste: on a real store the longest prompt is 13,974 bytes,
-            // and carrying prompts in full is what made one `mem_context` reply
-            // 52,765 bytes with 87% of it pasted text. That was fixed for the
-            // listing and left here.
-            //
-            // What the caller needs back is the `sync_id`, so a save made while
-            // answering this prompt can say what it was answering. The words
-            // are its own.
-            content_truncated: preview.1,
-            content: preview.0,
             project: Some(value.project).filter(|project| !project.is_empty()),
             created_at: value.created_at,
         }
     }
+}
+
+/// What ending a session answers: the one thing it changed.
+///
+/// The caller knows the session's id, project and start; it cannot know when
+/// the end was recorded, nor whether the summary it attached was stored whole.
+/// The summary itself is its own text and is not echoed.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct SessionEndOutput {
+    pub(super) id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) ended_at: Option<String>,
+    /// Set when the storage bound cut the summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) storage_truncation: Option<Truncation>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

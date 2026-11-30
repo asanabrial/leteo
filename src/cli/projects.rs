@@ -9,32 +9,62 @@ pub(super) fn run_projects(store: &mut Store, command: ProjectsCommand) -> Resul
             apply,
         } => {
             let stats = store.list_projects_with_stats()?;
+            // One grouping answers both flags: `--all` shows every group it
+            // found, `--project` shows the group that names this project. It
+            // used to be two, and they disagreed about the same store — the
+            // flag made the project named on the command line the canonical
+            // whatever the memories said, so running the remedy from the
+            // directory that needed it folded the project that held the work
+            // into the name that held an empty session.
             let groups = if all {
                 similar_project_groups(&stats)
             } else {
-                let canonical = resolve_project(project)?;
-                let sources = similar_projects(&canonical, &stats);
-                if sources.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![(canonical, sources)]
-                }
+                let named = resolve_project(store, project)?;
+                groups_naming(&stats, &named)
             };
             let mut merges = Vec::new();
-            for (canonical, candidates) in &groups {
+            for group in &groups {
                 // The preview and the merge read the same scope, so what the
                 // dry run lists is what the answer will name. Passing the
                 // scope back to the merge also keeps the fold closed: asking
                 // to merge the names the preview showed moves the same set
                 // again and no more.
-                let sources = store.project_merge_scope(candidates, canonical)?;
+                let sources = store.project_merge_scope(&group.sources, &group.canonical)?;
                 let mut entry = serde_json::json!({
-                    "canonical": canonical,
+                    "canonical": group.canonical,
                     "sources": sources,
                 });
+                if !group.skipped.is_empty() {
+                    // One entry per source rather than one for the group: a
+                    // source refused here is the only thing that does not
+                    // move, and the source the remedy exists to fold still
+                    // goes with the others.
+                    entry["skipped"] = serde_json::Value::Array(
+                        group
+                            .skipped
+                            .iter()
+                            .map(|refused| {
+                                serde_json::json!({
+                                    "project": refused.project,
+                                    "reason": refused.reason,
+                                })
+                            })
+                            .collect(),
+                    );
+                }
                 if apply {
-                    entry["result"] =
-                        serde_json::to_value(store.merge_projects(&sources, canonical)?)?;
+                    // One group can be refused while the ones beside it are
+                    // fine: the refusal names the topic keys the merge would
+                    // leave shared, and aborting the run would leave the groups
+                    // after it unmerged with nothing said about the ones already
+                    // done. Recorded in this group's entry instead (#515).
+                    match store.merge_projects(&sources, &group.canonical) {
+                        Ok(result) => entry["result"] = serde_json::to_value(result)?,
+                        Err(error @ crate::store::StoreError::MergeTopicKeys { .. }) => {
+                            entry["refused"] = serde_json::Value::String(error.to_string());
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 merges.push(entry);
             }
@@ -76,35 +106,58 @@ pub(super) fn run_projects(store: &mut Store, command: ProjectsCommand) -> Resul
     }
 }
 
-/// Returns the projects that should be consolidated into `canonical`: those
-/// with similar names and those recorded under one of its directories.
-fn similar_projects(canonical: &str, stats: &[ProjectStats]) -> Vec<String> {
-    let names = stats
-        .iter()
-        .map(|entry| entry.name.clone())
-        .collect::<Vec<_>>();
-    let mut sources = crate::project::find_similar(canonical, &names, 3)
+/// One fold the store's own evidence proposes: the name that keeps the work and
+/// the names that would move into it.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct ProjectGroup {
+    pub(super) canonical: String,
+    /// The sources this run would move, after the refusals below.
+    pub(super) sources: Vec<String>,
+    /// Sources that would be moved out of a folder they belong to, with the
+    /// reason. Nothing in this list moves, and the preview and the apply both
+    /// say so.
+    pub(super) skipped: Vec<RefusedSource>,
+}
+
+/// A source a fold leaves where it is, because folding it would move a project
+/// out of the folder that folder belongs to.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct RefusedSource {
+    pub(super) project: String,
+    pub(super) reason: String,
+}
+/// The group a named project belongs to: the same one `--all` reports for it.
+///
+/// `--project` used to name the canonical itself, so the two forms of the
+/// preview could disagree about one store: `--all` chose the name holding the
+/// memories and the flag chose the argument. Naming a project that turns out to
+/// be a source therefore means its group, whose canonical keeps the work. A
+/// project in no group has nothing to fold, which is what an empty answer says.
+///
+/// A name the refusal leaves in place answers with the group and no sources:
+/// the person is told which fold was considered and why their project is not in
+/// it, and `--apply` changes nothing. Naming the canonical or a source that
+/// does move applies the fold whole, which is what naming a member of it asks
+/// for.
+fn groups_naming(stats: &[ProjectStats], named: &str) -> Vec<ProjectGroup> {
+    let named = crate::memory::normalize::project(named);
+    let names = |project: &str| crate::memory::normalize::project(project) == named;
+    similar_project_groups(stats)
         .into_iter()
-        .map(|matched| matched.name)
-        .collect::<Vec<_>>();
-    let directories = stats
-        .iter()
-        .find(|entry| entry.name == canonical)
-        .map(|entry| entry.directories.clone())
-        .unwrap_or_default();
-    for entry in stats {
-        if entry.name == canonical || sources.contains(&entry.name) {
-            continue;
-        }
-        // A relative directory is every directory at once, so two projects that
-        // both recorded `.` are not thereby the same project.
-        if entry.directories.iter().any(|directory| {
-            crate::project::is_absolute_spelling(directory) && directories.contains(directory)
-        }) {
-            sources.push(entry.name.clone());
-        }
-    }
-    sources
+        .filter_map(|group| {
+            if names(&group.canonical) || group.sources.iter().any(|source| names(source)) {
+                return Some(group);
+            }
+            group
+                .skipped
+                .iter()
+                .any(|refused| names(&refused.project))
+                .then(|| ProjectGroup {
+                    sources: Vec::new(),
+                    ..group
+                })
+        })
+        .collect()
 }
 
 /// Groups projects around the one they each resemble, biggest first.
@@ -124,12 +177,20 @@ fn similar_projects(canonical: &str, stats: &[ProjectStats]) -> Vec<String> {
 /// claimed once — the largest claimant first, so a small project cannot pull a
 /// large one into its own group.
 ///
+/// A source the refusal below leaves in place is claimed like any other. It is
+/// reported once, in the group that asked, and it is not made the canonical of
+/// a later group — which is what keeps a project that was left alone from then
+/// swallowing a larger one. Two projects that share a folder and nothing else
+/// are related, so leaving the source unclaimed would let the lighter of the
+/// two become the name that survives, and that is the direction error this
+/// command exists to stop.
+///
 /// A directory shared by more than two projects is also no longer evidence of
 /// anything. `H:\REPO` on that store is the parent folder of every repository
 /// on the machine and three projects had a session there; a folder people work
 /// in says nothing about what a project is, while a directory two projects
 /// share is the ordinary shape of one project renamed.
-fn similar_project_groups(stats: &[ProjectStats]) -> Vec<(String, Vec<String>)> {
+fn similar_project_groups(stats: &[ProjectStats]) -> Vec<ProjectGroup> {
     let names = stats
         .iter()
         .map(|entry| entry.name.clone())
@@ -151,11 +212,29 @@ fn similar_project_groups(stats: &[ProjectStats]) -> Vec<(String, Vec<String>)> 
             }
         }
     }
-    let mut by_directory: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    let mut by_directory: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, entry) in stats.iter().enumerate() {
         for directory in &entry.directories {
-            by_directory.entry(directory).or_default().push(index);
+            // A relative directory is every directory at once, so two projects
+            // that both recorded `.` are not thereby the same project. The
+            // single-project form has always refused that evidence; `--all`
+            // did not read it the same way, and folded the two.
+            if !crate::project::is_absolute_spelling(directory) {
+                continue;
+            }
+            by_directory
+                .entry(crate::project::comparable(directory))
+                .or_default()
+                .push(index);
         }
+    }
+    for indexes in by_directory.values_mut() {
+        // One project that recorded the same folder under two spellings is one
+        // project. Without this a bucket of one project and one other counts
+        // three and the rule below drops the evidence, which is the rename it
+        // was meant to find.
+        indexes.sort_unstable();
+        indexes.dedup();
     }
     for indexes in by_directory.values() {
         if indexes.len() != 2 {
@@ -185,20 +264,63 @@ fn similar_project_groups(stats: &[ProjectStats]) -> Vec<(String, Vec<String>)> 
             .copied()
             .filter(|other| !claimed[*other])
             .collect::<Vec<_>>();
-        let mut sources = Vec::with_capacity(taken.len());
-        for other in taken {
-            claimed[other] = true;
-            sources.push(stats[other].name.clone());
-        }
-        if sources.is_empty() {
+        if taken.is_empty() {
             continue;
+        }
+        let mut sources = Vec::with_capacity(taken.len());
+        let mut skipped = Vec::new();
+        for other in taken {
+            // Judged one source at a time: a source that is a project of its
+            // own is not folded, and the empty name the remedy exists for still
+            // goes with the others.
+            claimed[other] = true;
+            match two_projects(&stats[index], &stats[other]) {
+                Some(reason) => skipped.push(RefusedSource {
+                    project: stats[other].name.clone(),
+                    reason,
+                }),
+                None => sources.push(stats[other].name.clone()),
+            }
         }
         claimed[index] = true;
         sources.sort();
-        groups.push((stats[index].name.clone(), sources));
+        skipped.sort_by(|left, right| left.project.cmp(&right.project));
+        groups.push(ProjectGroup {
+            canonical: stats[index].name.clone(),
+            sources,
+            skipped,
+        });
     }
-    groups.sort_by(|left, right| left.0.cmp(&right.0));
+    groups.sort_by(|left, right| left.canonical.cmp(&right.canonical));
     groups
+}
+
+/// Why folding `source` into `canonical` would move a project out of its home.
+///
+/// A name is a spelling of another when the folder or the memories are shared:
+/// a repository that gained a remote, or a project renamed without moving,
+/// keeps one of the two. A source that holds memories *and* records a directory
+/// the canonical does not is neither — it is a second project that happens to
+/// resemble the first. A merge has no undo, and the issue that produced this
+/// rule is a session-start warning whose advice emptied a project in four runs
+/// out of four. `mem_merge_projects` remains the deliberate door: it names both
+/// sides and the direction, which is what a person who means it can answer.
+fn two_projects(canonical: &ProjectStats, source: &ProjectStats) -> Option<String> {
+    if source.observation_count == 0 {
+        return None;
+    }
+    let own = source.directories.iter().find(|directory| {
+        crate::project::is_absolute_spelling(directory)
+            && !canonical.directories.iter().any(|shared| {
+                crate::project::comparable(shared) == crate::project::comparable(directory)
+            })
+    })?;
+    Some(format!(
+        "{:?} holds {} memories and records {:?}, which {:?} does not: these are two projects, \
+         not one name twice, and folding them would move work out of the folder it belongs to. \
+         It is left where it is; use `mem_merge_projects` with both names if they really are one",
+        source.name, source.observation_count, own, canonical.name
+    ))
 }
 
 /// Which project a listing answers about: the one named, the one this
@@ -229,7 +351,7 @@ pub(super) struct ReadScope {
     pub(super) inferred: bool,
 }
 
-pub(super) fn read_scope(explicit: Option<String>, all_projects: bool) -> ReadScope {
+pub(super) fn read_scope(store: &Store, explicit: Option<String>, all_projects: bool) -> ReadScope {
     if all_projects {
         return ReadScope {
             project: None,
@@ -243,17 +365,35 @@ pub(super) fn read_scope(explicit: Option<String>, all_projects: bool) -> ReadSc
         };
     }
     let detection = crate::project::detect_current_project();
-    let project = (detection.error_hint.is_none() && !detection.project.is_empty())
-        .then_some(detection.project);
+    if detection.error_hint.is_some() || detection.project.is_empty() {
+        return ReadScope {
+            project: None,
+            inferred: false,
+        };
+    }
+    // The block this scopes is the one a save from here would join, so a name
+    // another repository already recorded is settled first, and the person is
+    // told why the name is not the folder's.
+    let project = match store.settle_detected_project(&detection) {
+        Ok(settled) => {
+            if let Some(warning) = &settled.warning {
+                eprintln!("leteo: {warning}");
+            }
+            settled.project
+        }
+        // The read this scopes is about to fail on the same connection and say
+        // so; the detected name is the answer that is still true.
+        Err(_) => crate::memory::normalize::project(&detection.project),
+    };
     ReadScope {
-        inferred: project.is_some(),
-        project,
+        inferred: true,
+        project: Some(project),
     }
 }
 
 /// Resolves the project a read-only command applies to, falling back to
 /// detection from the current directory.
-pub(super) fn resolve_project(explicit: Option<String>) -> Result<String> {
+pub(super) fn resolve_project(store: &Store, explicit: Option<String>) -> Result<String> {
     if let Some(project) = explicit {
         let project = crate::memory::normalize::project(&project);
         if project.is_empty() {
@@ -272,7 +412,13 @@ pub(super) fn resolve_project(explicit: Option<String>) -> Result<String> {
                 .unwrap_or("cannot determine the current project")
         );
     }
-    Ok(project)
+    // The same settlement the write doors apply, so a command that reads one
+    // project does not read another repository's memories of the same name.
+    let settled = store.settle_detected_project(&detection)?;
+    if let Some(warning) = &settled.warning {
+        eprintln!("leteo: {warning}");
+    }
+    Ok(settled.project)
 }
 
 pub(super) struct WriteSession {
@@ -352,46 +498,54 @@ fn join_or_open_manual_session(
     filing: Filing,
     detection: crate::project::ProjectDetection,
 ) -> Result<WriteSession> {
-    let project = match explicit_project {
-        Some(project) => {
-            let project = crate::memory::normalize::project(&project);
-            if project.is_empty() {
-                anyhow::bail!("{}", crate::project::EMPTY_NAME);
-            }
-            project
+    let names_another_project = explicit_project.is_some();
+    let mut settled = crate::project::SettledProject::plain(&detection);
+    let project = if let Some(project) = explicit_project {
+        let project = crate::memory::normalize::project(&project);
+        if project.is_empty() {
+            anyhow::bail!("{}", crate::project::EMPTY_NAME);
         }
-        None => {
-            let project = crate::memory::normalize::project(&detection.project);
-            if project.is_empty() {
+        project
+    } else {
+        let project = crate::memory::normalize::project(&detection.project);
+        if project.is_empty() {
+            anyhow::bail!(
+                "{}; pass --project PROJECT or --session SESSION",
+                detection
+                    .error_hint
+                    .as_deref()
+                    .unwrap_or("cannot determine the current project")
+            );
+        }
+        // What the MCP door refuses, so the same directory cannot take a
+        // memory through one door and reject it through the other: the
+        // sessions already recorded here are evidence this directory used to
+        // resolve to another name, and filing under the new one splits the
+        // project in two.
+        if filing == Filing::Detection {
+            let recorded = store.drifted_projects(&detection, crate::mcp::is_manual_session_id)?;
+            if !recorded.is_empty() {
                 anyhow::bail!(
-                    "{}; pass --project PROJECT or --session SESSION",
-                    detection
-                        .error_hint
-                        .as_deref()
-                        .unwrap_or("cannot determine the current project")
+                    "this directory's sessions were recorded under {}, but it now resolves \
+                     to {project:?}; pass --project PROJECT (one of the recorded names) to \
+                     save under that name, or run `leteo projects consolidate` if the two \
+                     names are one project",
+                    recorded.join(", ")
                 );
             }
-            // What the MCP door refuses, so the same directory cannot take a
-            // memory through one door and reject it through the other: the
-            // sessions already recorded here are evidence this directory used
-            // to resolve to another name, and filing under the new one splits
-            // the project in two.
-            if filing == Filing::Detection {
-                let recorded =
-                    store.drifted_projects(&detection, crate::mcp::is_manual_session_id)?;
-                if !recorded.is_empty() {
-                    anyhow::bail!(
-                        "this directory's sessions were recorded under {}, but it now resolves \
-                         to {project:?}; pass --project PROJECT (one of the recorded names) to \
-                         save under that name, or run `leteo projects consolidate` if the two \
-                         names are one project",
-                        recorded.join(", ")
-                    );
-                }
+            settled = store.settle_detected_project(&detection)?;
+            if let Some(warning) = &settled.warning {
+                eprintln!("leteo: {warning}");
             }
-            project
         }
+        settled.project.clone()
     };
+    // The repository this command is standing in is only this project's when
+    // the project came from here; a `--project` naming somewhere else would
+    // claim this checkout for it.
+    let remote = (!names_another_project && filing == Filing::Detection)
+        .then(|| crate::project::detected_remote(&detection).map(|remote| remote.key))
+        .flatten();
     let directory = if detection.path.is_empty() {
         // An explicit project can still be written when the working directory
         // cannot be read; the session then carries no directory, not a guess.
@@ -414,8 +568,14 @@ fn join_or_open_manual_session(
         Some(session) => session.id,
         None => {
             let id = crate::mcp::manual_session_id(&project);
-            let recorded = crate::project::session_directory(&project, &detection, &directory);
-            store.create_session(&id, &project, recorded)?;
+            let recorded =
+                crate::project::session_directory(&project, &settled.detection, &directory);
+            match remote.as_deref() {
+                Some(remote) => {
+                    store.create_session_with_remote(&id, &project, recorded, remote)?
+                }
+                None => store.create_session(&id, &project, recorded)?,
+            };
             id
         }
     };
@@ -468,8 +628,8 @@ mod tests {
         let canonical_of = |name: &str| {
             groups
                 .iter()
-                .find(|(_, sources)| sources.iter().any(|source| source == name))
-                .map(|(canonical, _)| canonical.clone())
+                .find(|group| group.sources.iter().any(|source| source == name))
+                .map(|group| group.canonical.clone())
         };
         assert_eq!(
             canonical_of(r"h:\repo\nas.archive").as_deref(),
@@ -482,12 +642,236 @@ mod tests {
             "and so does the other one"
         );
         assert!(
-            !groups.iter().any(|(canonical, _)| canonical == "almanac"),
+            !groups.iter().any(|group| group.canonical == "almanac"),
             "nothing is folded into a project that only shares a parent folder: {groups:?}"
         );
         assert!(
             canonical_of("nas.archive").is_none(),
             "a project with 46 memories is not somebody else's source: {groups:?}"
+        );
+    }
+
+    /// The memories decide which name survives, whatever was asked for.
+    ///
+    /// The shape the issue reports, from the store after `mem_merge_projects`
+    /// moved `alpha` into `beta`: `beta` holds all the work and records the
+    /// folder it was moved from, and `alpha` holds one session and no memories.
+    /// The remedy run from that folder used to name `alpha` the canonical,
+    /// because that is what the directory resolves to, and `--all` named
+    /// `beta`. Both forms now read the same group.
+    #[test]
+    fn the_name_holding_the_work_is_the_one_that_survives() {
+        let stats = vec![
+            project("beta", 11, &["/work/alpha", "/work/beta"]),
+            project("alpha", 0, &["/work/alpha"]),
+        ];
+        let expected = vec![ProjectGroup {
+            canonical: "beta".to_owned(),
+            sources: vec!["alpha".to_owned()],
+            skipped: Vec::new(),
+        }];
+        assert_eq!(similar_project_groups(&stats), expected, "under `--all`");
+        assert_eq!(
+            groups_naming(&stats, "alpha"),
+            expected,
+            "and when the directory's own name is the one named"
+        );
+        assert_eq!(
+            groups_naming(&stats, "beta"),
+            expected,
+            "naming the other side answers the same group"
+        );
+        assert_eq!(
+            groups_naming(&stats, " ALPHA "),
+            expected,
+            "a name reaches its group however the store spelled it"
+        );
+        assert!(
+            groups_naming(&stats, "something-else").is_empty(),
+            "a project in no group has nothing to fold"
+        );
+    }
+
+    /// Two projects that each hold memories in a folder of their own are not
+    /// one project spelled twice.
+    ///
+    /// `leteo` and `leteo-old` resemble each other, and folding either would
+    /// move real work out of the folder it belongs to with no undo. The group
+    /// is still reported, so the preview says why nothing happens instead of
+    /// looking like a store with nothing to fold.
+    #[test]
+    fn a_source_with_memories_in_a_folder_of_its_own_is_refused() {
+        let stats = vec![
+            project("leteo", 9, &["/work/leteo"]),
+            project("leteo-old", 3, &["/work/leteo-old"]),
+        ];
+        let groups = similar_project_groups(&stats);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].canonical, "leteo");
+        assert!(
+            groups[0].sources.is_empty(),
+            "nothing moves: {:?}",
+            groups[0].sources
+        );
+        let refusal = groups[0]
+            .skipped
+            .first()
+            .expect("a source with a home of its own is refused");
+        assert_eq!(refusal.project, "leteo-old");
+        assert!(refusal.reason.contains("/work/leteo-old"), "{refusal:?}");
+        assert!(refusal.reason.contains("mem_merge_projects"), "{refusal:?}");
+
+        // Naming the refused side reaches the same group, so the person who
+        // asked to fold it is told why nothing happened.
+        assert_eq!(groups_naming(&stats, "leteo-old"), groups);
+    }
+
+    /// A fold never makes the lighter project the name that survives.
+    ///
+    /// The chain the panel built: `almanac` resembles `almanac-old` and refuses
+    /// it, because `almanac-old` holds memories in a folder `almanac` does not
+    /// record; and `almanac-old` shares that folder with a larger project. Leave
+    /// the refused source free to be a canonical and the larger project is
+    /// taken by the smaller one, which is the direction error this command
+    /// exists to stop.
+    #[test]
+    fn a_refused_source_never_becomes_the_canonical_of_a_larger_project() {
+        let stats = vec![
+            project("almanac", 11, &["/work/almanac"]),
+            project("delta", 7, &["/work/c"]),
+            project("almanac-old", 3, &["/work/c"]),
+        ];
+        let groups = similar_project_groups(&stats);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].canonical, "almanac");
+        assert!(groups[0].sources.is_empty());
+        assert_eq!(groups[0].skipped[0].project, "almanac-old");
+
+        // The invariant behind that: a source never holds more than the name it
+        // moves into.
+        for group in &groups {
+            let canonical = stats
+                .iter()
+                .find(|stats| stats.name == group.canonical)
+                .expect("a canonical from the stats");
+            for source in &group.sources {
+                let source = stats
+                    .iter()
+                    .find(|stats| stats.name == *source)
+                    .expect("a source from the stats");
+                assert!(
+                    canonical.observation_count >= source.observation_count,
+                    "{:?} holds more than {:?} and would move into it: {groups:?}",
+                    source.name,
+                    canonical.name
+                );
+            }
+        }
+    }
+
+    /// One refused source does not stop the fold the remedy exists for.
+    ///
+    /// A group can hold the empty name a merge left behind and a second project
+    /// that only resembles the canonical. Judged together, the second one would
+    /// call the fold off and leave the drift in place; judged one at a time,
+    /// only it stays.
+    #[test]
+    fn a_refused_source_does_not_call_off_the_rest_of_the_group() {
+        let stats = vec![
+            project("beta", 11, &["/work/alpha", "/work/beta"]),
+            project("beta-old", 4, &["/work/beta-old"]),
+            project("alpha", 0, &["/work/alpha"]),
+        ];
+        let groups = similar_project_groups(&stats);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].canonical, "beta");
+        assert_eq!(groups[0].sources, vec!["alpha".to_owned()]);
+        assert_eq!(groups[0].skipped.len(), 1);
+        assert_eq!(groups[0].skipped[0].project, "beta-old");
+
+        // Naming the source that moves answers the whole fold.
+        assert_eq!(groups_naming(&stats, "alpha"), groups);
+
+        // Naming the one left in place answers the same group with nothing to
+        // move, so a run scoped to it changes nothing.
+        let scoped = groups_naming(&stats, "beta-old");
+        assert_eq!(scoped.len(), 1, "{scoped:?}");
+        assert_eq!(scoped[0].canonical, "beta");
+        assert!(
+            scoped[0].sources.is_empty(),
+            "a run scoped to a project the fold leaves alone applies nothing: {scoped:?}"
+        );
+        assert_eq!(scoped[0].skipped[0].project, "beta-old");
+    }
+
+    /// A source with memories but no recorded folder is a name variant.
+    ///
+    /// The refusal needs a home to protect. A project whose sessions recorded
+    /// no absolute directory — or only `.` — has no folder to be moved out of,
+    /// and folding it by its name is the ordinary rename.
+    #[test]
+    fn a_source_with_memories_and_no_folder_of_its_own_is_folded() {
+        let stats = vec![
+            project("leteo", 9, &["/work/leteo"]),
+            project("leteo-old", 3, &["."]),
+        ];
+        let groups = similar_project_groups(&stats);
+        assert_eq!(
+            groups,
+            vec![ProjectGroup {
+                canonical: "leteo".to_owned(),
+                sources: vec!["leteo-old".to_owned()],
+                skipped: Vec::new(),
+            }]
+        );
+    }
+
+    /// Two spellings of one folder are one folder.
+    ///
+    /// The session matcher has always folded a trailing separator and, on
+    /// Windows, case. The consolidation reads the same fold, so a project whose
+    /// folder arrived with a trailing slash is still the project that already
+    /// records that folder rather than a second one to refuse.
+    #[test]
+    fn two_spellings_of_one_folder_are_one_folder() {
+        let stats = vec![
+            project("alpha-service", 10, &["/work/shared"]),
+            project("omega-worker", 5, &["/work/shared/"]),
+        ];
+        assert_eq!(
+            similar_project_groups(&stats),
+            vec![ProjectGroup {
+                canonical: "alpha-service".to_owned(),
+                sources: vec!["omega-worker".to_owned()],
+                skipped: Vec::new(),
+            }]
+        );
+
+        // And the same fold decides the refusal: a source whose only folder is
+        // the canonical's, spelled differently, has no home of its own.
+        let stats = vec![
+            project("leteo", 9, &["/work/leteo"]),
+            project("leteo-old", 3, &["/work/leteo/"]),
+        ];
+        assert_eq!(
+            similar_project_groups(&stats)[0].sources,
+            vec!["leteo-old".to_owned()],
+            "one folder under two spellings is not a second home"
+        );
+
+        // One project that recorded the folder under both spellings is still
+        // one project, so the shared-directory rule counts two, not three.
+        let stats = vec![
+            project("alpha-service", 10, &["/work/shared", "/work/shared/"]),
+            project("omega-worker", 5, &["/work/shared"]),
+        ];
+        assert_eq!(
+            similar_project_groups(&stats),
+            vec![ProjectGroup {
+                canonical: "alpha-service".to_owned(),
+                sources: vec!["omega-worker".to_owned()],
+                skipped: Vec::new(),
+            }]
         );
     }
 
@@ -500,14 +884,21 @@ mod tests {
             project("alpha-service", 10, &["."]),
             project("omega-worker", 5, &["."]),
         ];
-        assert!(similar_projects("alpha-service", &stats).is_empty());
+        assert!(
+            similar_project_groups(&stats).is_empty(),
+            "the grouped preview reads the same rule as the single one"
+        );
         let stats = vec![
             project("alpha-service", 10, &["/work/shared"]),
             project("omega-worker", 5, &["/work/shared"]),
         ];
         assert_eq!(
-            similar_projects("alpha-service", &stats),
-            vec!["omega-worker".to_owned()],
+            similar_project_groups(&stats),
+            vec![ProjectGroup {
+                canonical: "alpha-service".to_owned(),
+                sources: vec!["omega-worker".to_owned()],
+                skipped: Vec::new(),
+            }],
             "an absolute shared directory still does"
         );
     }
@@ -525,6 +916,14 @@ mod tests {
             "three projects in one folder are three projects"
         );
 
+        // Equal memories: the name decides, so the same store groups the same
+        // way twice.
+        let tied = vec![
+            project("nombre-b", 2, &[r"H:\REPO\cosa"]),
+            project("nombre-a", 2, &[r"H:\REPO\cosa"]),
+        ];
+        assert_eq!(similar_project_groups(&tied)[0].canonical, "nombre-a");
+
         // Two is the ordinary shape of one project renamed, and still counts.
         let renamed = vec![
             project("nombre-nuevo", 10, &[r"H:\REPO\cosa"]),
@@ -532,7 +931,11 @@ mod tests {
         ];
         assert_eq!(
             similar_project_groups(&renamed),
-            vec![("nombre-nuevo".to_owned(), vec!["nombre-viejo".to_owned()])]
+            vec![ProjectGroup {
+                canonical: "nombre-nuevo".to_owned(),
+                sources: vec!["nombre-viejo".to_owned()],
+                skipped: Vec::new(),
+            }]
         );
     }
 

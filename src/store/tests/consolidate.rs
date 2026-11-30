@@ -214,10 +214,19 @@ fn a_consolidation_hides_its_sources_and_a_reversal_restores_them() {
             .all(|observation| observation.id != older.id && observation.id != other.id),
         "the context leaves both sources out: {recent:?}"
     );
+    // The pin followed the replacement (#515). A pinned memory is listed by
+    // the opening block's Pinned section, not by the recent list it is cut
+    // from — and the source it used to sit on is hidden, so a pin left there is
+    // a pin nobody sees.
+    assert!(
+        outcome.observation.pinned,
+        "the pin follows the replacement: {outcome:?}"
+    );
     assert!(
         recent
             .iter()
-            .any(|observation| observation.id == outcome.observation.id)
+            .all(|observation| observation.id != outcome.observation.id),
+        "a pinned memory is in the pinned list, not this one: {recent:?}"
     );
 
     // The raw recent listing — the CLI `recent` command, the Obsidian view and
@@ -248,6 +257,12 @@ fn a_consolidation_hides_its_sources_and_a_reversal_restores_them() {
             .iter()
             .any(|observation| observation.id == bystander.id),
         "and the pins that stand are still listed: {pinned:?}"
+    );
+    assert!(
+        pinned
+            .iter()
+            .any(|observation| observation.id == outcome.observation.id),
+        "the pin the source carried is on the replacement now: {pinned:?}"
     );
 
     // Hidden from the listings, not from a direct read: the memory comes back

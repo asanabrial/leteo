@@ -464,6 +464,117 @@ fn error_payload(result: &CallToolResult) -> serde_json::Value {
         .expect("structured error payload")
 }
 
+/// A title is a name, and the save says when its bound cut one.
+///
+/// It used to share the body's fifty thousand bytes, so `mem_save` with a
+/// 60,000-character title answered with 50,319 bytes and nothing said the title
+/// had been touched.
+#[test]
+fn a_long_title_is_cut_and_the_save_says_so() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("long-title", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let long = "palabra".repeat(10_000);
+    let saved = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "long-title",
+                "title": long,
+                "content": "body",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let cut = saved
+        .title_storage_truncation
+        .expect("the save says the title was cut");
+    assert_eq!(cut.original_bytes, long.len());
+    assert_eq!(cut.stored_bytes, saved.observation.title.len());
+    assert!(
+        saved.observation.title.len() <= crate::memory::normalize::TITLE_MAX_BYTES,
+        "{}",
+        saved.observation.title.len()
+    );
+    assert!(
+        saved.observation.title.ends_with("... [truncated]"),
+        "{}",
+        saved.observation.title
+    );
+}
+
+/// The update door reports a title cut the way the save door does.
+///
+/// `mem_update` is the other full-body write, and it had the same body-only
+/// bound on the field beside the body. A reply that cut a title and said
+/// nothing leaves the caller believing the name it sent is the name stored.
+#[test]
+fn a_long_title_is_cut_on_update_and_the_reply_says_so() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("update-title", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let saved = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "update-title",
+                "title": "A short name",
+                "content": "body",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let long = "palabra".repeat(10_000);
+    let updated = server
+        .mem_update(Parameters(
+            serde_json::from_value(json!({
+                "id": saved.observation.id,
+                "expected_project": "leteo",
+                "title": long,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let cut = updated
+        .title_storage_truncation
+        .expect("the update says the title was cut");
+    assert_eq!(cut.original_bytes, long.len());
+    assert_eq!(cut.stored_bytes, updated.observation.memory.title.len());
+    assert!(
+        updated.observation.memory.title.len() <= crate::memory::normalize::TITLE_MAX_BYTES,
+        "{}",
+        updated.observation.memory.title.len()
+    );
+}
+
+/// An id that cannot name a row is refused with the bound in the message.
+#[test]
+fn a_session_id_past_its_bound_is_refused_by_session_start() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let long = "s".repeat(5_000);
+    let refused = match server.mem_session_start(Parameters(
+        serde_json::from_value(json!({ "id": long })).unwrap(),
+    )) {
+        Ok(_) => panic!("a 5,000-character session id was accepted"),
+        Err(refused) => refused,
+    };
+    let payload = error_payload(&refused);
+    let said = payload.to_string();
+    assert!(
+        said.contains("at most 128 bytes"),
+        "the refusal names the bound: {said}"
+    );
+}
+
 #[test]
 fn listings_preview_the_body_and_only_mem_get_observation_returns_it_whole() {
     let (_temp, server) = test_server(McpOptions::default());
@@ -798,6 +909,14 @@ fn every_tool_declares_behavior_annotations() {
     }
 }
 
+/// The name and source a settled write answers with.
+///
+/// The tests here are about which project a door picks, not about the sentence
+/// that explains a qualified one; this keeps them reading as before.
+fn pair(settled: crate::project::SettledProject) -> (String, String) {
+    (settled.project, settled.source)
+}
+
 fn explicit_project_resolution(
     server: &LeteoMcpServer,
     store: &Store,
@@ -811,12 +930,14 @@ fn explicit_project_resolution(
         warning: None,
         error_hint: None,
     };
-    server.resolve_write_project(
-        store,
-        Some(requested.to_owned()),
-        &detection,
-        ProjectChoice::default(),
-    )
+    server
+        .resolve_write_project(
+            store,
+            Some(requested.to_owned()),
+            &detection,
+            ProjectChoice::default(),
+        )
+        .map(pair)
 }
 
 #[test]
@@ -933,6 +1054,7 @@ fn explicit_projects_must_be_backed_by_known_context() {
     assert_eq!(
         server
             .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+            .map(pair)
             .unwrap(),
         (
             "leteo".to_owned(),
@@ -947,6 +1069,7 @@ fn explicit_projects_must_be_backed_by_known_context() {
                 &detection,
                 ProjectChoice::default()
             )
+            .map(pair)
             .unwrap(),
         (
             "leteo".to_owned(),
@@ -961,6 +1084,7 @@ fn explicit_projects_must_be_backed_by_known_context() {
                 &detection,
                 ProjectChoice::default()
             )
+            .map(pair)
             .unwrap(),
         ("known-project".to_owned(), SOURCE_KNOWN_PROJECT.to_owned())
     );
@@ -972,6 +1096,7 @@ fn explicit_projects_must_be_backed_by_known_context() {
             &detection,
             ProjectChoice::default(),
         )
+        .map(pair)
         .expect_err("invented projects are refused");
     let payload = error_payload(&error);
     assert_eq!(payload["error"]["code"], "unknown_project");
@@ -984,6 +1109,7 @@ fn explicit_projects_must_be_backed_by_known_context() {
             &detection,
             ProjectChoice::default(),
         )
+        .map(pair)
         .expect_err("blank projects are refused");
     assert_eq!(error_payload(&error)["error"]["code"], "invalid_project");
 }
@@ -1021,6 +1147,7 @@ fn a_remote_that_changed_makes_the_write_ask_which_project() {
 
     let error = server
         .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+        .map(pair)
         .expect_err("a silent pick would split the project in two");
     let payload = error_payload(&error);
     assert_eq!(payload["error"]["code"], "ambiguous_project");
@@ -1056,6 +1183,7 @@ fn a_remote_that_changed_makes_the_write_ask_which_project() {
                 &detection,
                 ProjectChoice::default()
             )
+            .map(pair)
             .unwrap(),
         ("old-remote".to_owned(), SOURCE_KNOWN_PROJECT.to_owned())
     );
@@ -1067,6 +1195,7 @@ fn a_remote_that_changed_makes_the_write_ask_which_project() {
                 &detection,
                 ProjectChoice::default()
             )
+            .map(pair)
             .unwrap(),
         (
             "new-remote".to_owned(),
@@ -1267,6 +1396,7 @@ fn a_directory_that_holds_the_detected_project_is_not_drifted() {
 
     let (project, _) = server
         .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+        .map(pair)
         .expect("the directory's own project is already recorded here");
     assert_eq!(project, "here");
 
@@ -1297,6 +1427,7 @@ fn a_directory_that_holds_the_detected_project_is_not_drifted() {
     };
     let error = server
         .resolve_write_project(&store, None, &renamed, ProjectChoice::default())
+        .map(pair)
         .expect_err("a visit is not an answer to the rename");
     assert_eq!(error_payload(&error)["error"]["code"], "ambiguous_project");
 }
@@ -1334,6 +1465,7 @@ fn a_relative_recorded_directory_is_not_offered_as_a_candidate() {
 
     let (project, _) = server
         .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+        .map(pair)
         .expect("a relative spelling is not a drifted directory");
     assert_eq!(project, "real-repo");
 }
@@ -1349,6 +1481,7 @@ fn a_write_from_an_unreadable_working_directory_is_refused() {
 
     let error = server
         .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+        .map(pair)
         .expect_err("there is no project to file the memory under");
     let payload = error_payload(&error);
     assert_eq!(payload["error"]["code"], "project_detection_failed");
@@ -1391,6 +1524,7 @@ fn the_process_override_wins_over_the_drift_gate() {
         assert_eq!(
             server
                 .resolve_write_project(&store, requested, &detection, ProjectChoice::default())
+                .map(pair)
                 .unwrap(),
             (
                 "old-remote".to_owned(),
@@ -1450,6 +1584,7 @@ fn a_directory_whose_sessions_agree_is_not_asked_which_project() {
     assert_eq!(
         server
             .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+            .map(pair)
             .unwrap(),
         (
             "leteo".to_owned(),
@@ -1636,6 +1771,145 @@ fn a_repeated_session_start_in_a_drifted_directory_returns_the_session_unchanged
     );
 }
 
+/// A second start naming another project is the case the write door refuses,
+/// and this door answers it the same way.
+///
+/// The session owns its project for the rest of the conversation. Returning the
+/// row while dropping the name the caller gave told an agent it had opened a
+/// session where none was opened, and its saves then went to the session's
+/// project — the silent mismatch `session_project_mismatch` exists to stop.
+#[test]
+fn a_session_start_naming_another_project_is_refused_like_a_write() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("shared-id", "alpha", "C:/alpha")
+            .unwrap();
+    }
+
+    let Err(refused) = server.mem_session_start(Parameters(
+        serde_json::from_value(json!({"id": "shared-id", "project": "beta"})).unwrap(),
+    )) else {
+        panic!("a session that belongs to alpha is not beta's");
+    };
+    assert_eq!(
+        error_payload(&refused)["error"]["code"],
+        "session_project_mismatch"
+    );
+
+    let started = server
+        .mem_session_start(Parameters(
+            serde_json::from_value(json!({"id": "shared-id", "project": "alpha"})).unwrap(),
+        ))
+        .expect("the same project is the repeat the description publishes")
+        .0;
+    assert_eq!(started.session.id, "shared-id");
+    assert_eq!(started.session.project, "alpha");
+}
+
+/// Ending a session is the same case `mem_pin`, `mem_update` and `mem_delete`
+/// answer: an id from another project is a misattribution, not a close.
+#[test]
+fn a_session_end_names_the_project_it_expects() {
+    let (_temp, server) = test_server(McpOptions::default());
+    server
+        .lock_store()
+        .unwrap()
+        .create_session("s-end", "alpha", "C:/alpha")
+        .unwrap();
+
+    let Err(refused) = server.mem_session_end(Parameters(
+        serde_json::from_value(json!({"id": "s-end", "expected_project": "beta"})).unwrap(),
+    )) else {
+        panic!("beta cannot close alpha's session");
+    };
+    assert_eq!(error_payload(&refused)["error"]["code"], "project_mismatch");
+    assert!(
+        server
+            .lock_store()
+            .unwrap()
+            .get_session("s-end")
+            .unwrap()
+            .ended_at
+            .is_none(),
+        "a refused end leaves the session open"
+    );
+
+    let ended = server
+        .mem_session_end(Parameters(
+            serde_json::from_value(json!({"id": "s-end", "expected_project": "alpha"})).unwrap(),
+        ))
+        .expect("the project the session belongs to may close it")
+        .0;
+    assert!(ended.ended_at.is_some());
+}
+
+/// The compatibility names are aliases, and an alias that is also sent as
+/// itself is refused rather than resolved by whichever the code read first.
+#[test]
+fn an_input_named_twice_under_two_names_is_refused() {
+    let both = serde_json::from_value::<SaveParams>(json!({
+        "title": "Two bodies",
+        "content": "the first body",
+        "observation": "the second body",
+    }));
+    assert!(
+        both.is_err(),
+        "content and observation are one input, and sending both asks which to keep"
+    );
+
+    let aliased = serde_json::from_value::<SaveParams>(json!({
+        "title": "One body",
+        "observation": "the body under its Engram name",
+    }))
+    .expect("the old name still works");
+    assert_eq!(
+        aliased.content.as_deref(),
+        Some("the body under its Engram name")
+    );
+
+    let both = serde_json::from_value::<ReviewParams>(json!({
+        "action": "mark_reviewed",
+        "observation_id": 1,
+        "id": 2,
+    }));
+    assert!(
+        both.is_err(),
+        "observation_id and id are one input, and sending both asks which to review"
+    );
+
+    let aliased = serde_json::from_value::<ReviewParams>(json!({
+        "action": "mark_reviewed",
+        "id": 7,
+    }))
+    .expect("the old name still works");
+    assert_eq!(aliased.observation_id, Some(7));
+}
+
+/// A project listing that failed is not a store that holds no projects.
+#[test]
+fn a_failed_project_listing_is_reported_as_failed() {
+    let failed = super::unknown_project_error(
+        "missing",
+        "here",
+        Err(crate::store::StoreError::Database(
+            rusqlite::Error::InvalidQuery,
+        )),
+    );
+    let payload = error_payload(&failed);
+    assert_eq!(payload["error"]["code"], "store_error");
+    assert!(
+        payload.get("available_projects").is_none(),
+        "an unread listing must not be published as an empty one: {payload}"
+    );
+
+    let listed = super::unknown_project_error("missing", "here", Ok(vec!["alpha".to_owned()]));
+    let payload = error_payload(&listed);
+    assert_eq!(payload["error"]["code"], "unknown_project");
+    assert_eq!(payload["available_projects"][0], "alpha");
+}
+
 #[test]
 fn ambiguous_projects_require_a_replayed_recovery_token() {
     let (_temp, server) = test_server(McpOptions::default());
@@ -1644,6 +1918,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
 
     let error = server
         .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+        .map(pair)
         .expect_err("ambiguous directories block writes");
     let payload = error_payload(&error);
     assert_eq!(payload["error"]["code"], "ambiguous_project");
@@ -1661,6 +1936,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
             &detection,
             ProjectChoice::default(),
         )
+        .map(pair)
         .expect_err("a bare choice is not enough");
     assert_eq!(error_payload(&error)["error"]["code"], "ambiguous_project");
 
@@ -1674,6 +1950,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
                 recovery_token: None,
             },
         )
+        .map(pair)
         .expect_err("the token is required");
     assert_eq!(
         error_payload(&error)["error"]["code"],
@@ -1690,6 +1967,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
                 recovery_token: Some("rec-0000000000000000".to_owned()),
             },
         )
+        .map(pair)
         .expect_err("unknown tokens are refused");
     assert_eq!(
         error_payload(&error)["error"]["code"],
@@ -1706,6 +1984,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
                 recovery_token: Some(token.clone()),
             },
         )
+        .map(pair)
         .expect_err("projects outside the candidate list are refused");
     assert_eq!(
         error_payload(&error)["error"]["code"],
@@ -1723,6 +2002,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
                     recovery_token: Some(token.clone()),
                 }
             )
+            .map(pair)
             .unwrap(),
         (
             "alpha".to_owned(),
@@ -1739,6 +2019,7 @@ fn ambiguous_projects_require_a_replayed_recovery_token() {
                 recovery_token: Some(token),
             },
         )
+        .map(pair)
         .expect_err("a redeemed token cannot switch projects");
     assert_eq!(
         error_payload(&error)["error"]["code"],
@@ -1785,6 +2066,7 @@ fn the_process_override_resolves_writes_and_current_project() {
         assert_eq!(
             server
                 .resolve_write_project(&store, None, &detection, ProjectChoice::default())
+                .map(pair)
                 .unwrap(),
             (
                 "override-project".to_owned(),
@@ -1802,6 +2084,78 @@ fn the_process_override_resolves_writes_and_current_project() {
         current.project_source,
         crate::project::SOURCE_PROCESS_OVERRIDE.to_owned()
     );
+}
+
+/// The MCP answer to "which project is this?" is the name a write would file
+/// under, not the plain one another repository already recorded.
+#[test]
+fn current_project_settles_a_name_another_repository_holds() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let detection = crate::project::detect_current_project();
+    assert_eq!(
+        detection.source,
+        crate::project::SOURCE_GIT_REMOTE,
+        "the fixture needs a checkout whose name comes from its remote"
+    );
+    let remote = crate::project::detected_remote(&detection).expect("read this origin");
+    let owner = remote.owner.clone().expect("this origin names an owner");
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session_with_remote(
+                "foreign",
+                &detection.project,
+                "/elsewhere/the-same-name",
+                &format!("example.com/other-owner/{}", remote.name),
+            )
+            .unwrap();
+    }
+
+    let current = server
+        .mem_current_project(Parameters(NoParams {}))
+        .unwrap()
+        .0;
+    assert_eq!(current.project, format!("{owner}-{}", remote.name));
+    assert_eq!(
+        current.project_source,
+        crate::project::SOURCE_REMOTE_QUALIFIED
+    );
+    assert!(
+        current
+            .warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("already recorded for another repository")),
+        "the answer has to say why the name changed: {:?}",
+        current.warning
+    );
+}
+
+/// A store that cannot be reached does not fail this tool and does not present
+/// the plain name as settled either: the detection is what is left.
+#[test]
+fn current_project_answers_the_plain_name_when_the_store_cannot_be_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(crate::store::StoreConfig::new(temp.path().join("mcp.db"))).unwrap();
+    let shared = Arc::new(Mutex::new(store));
+    let envenenar = Arc::clone(&shared);
+    let _ = std::thread::spawn(move || {
+        let _guard = envenenar.lock().unwrap();
+        panic!("the store failed while the lock was held");
+    })
+    .join();
+    assert!(
+        shared.is_poisoned(),
+        "the store's lock has to stay poisoned"
+    );
+    let server = LeteoMcpServer::with_options(shared, McpOptions::default());
+    let detection = crate::project::detect_current_project();
+
+    let current = server
+        .mem_current_project(Parameters(NoParams {}))
+        .unwrap()
+        .0;
+    assert_eq!(current.project, detection.project);
+    assert_eq!(current.project_source, detection.source);
 }
 
 #[test]
@@ -1835,7 +2189,15 @@ fn a_save_records_the_prompt_this_process_is_answering() {
             .unwrap(),
         ))
         .unwrap();
-    let prompt_sync_id = prompt.0.prompt.sync_id;
+    assert_eq!(prompt.0.prompt.session_id, "linked");
+    // No tool hands a prompt's sync id back any more; the store is where the
+    // link is made from, and this is the row that link names.
+    let prompt_sync_id = server
+        .lock_store()
+        .unwrap()
+        .latest_session_prompt_sync_id("linked")
+        .unwrap()
+        .expect("the prompt was just written");
 
     let linked = server
         .mem_save(Parameters(
@@ -2005,6 +2367,242 @@ fn the_override_is_reported_as_the_authority_on_reads() {
     );
 }
 
+/// The three reads refuse a project the store does not hold.
+///
+/// A write has always been refused one; a read answered as though the name were
+/// an empty project, so a mistyped project came back as "nothing matched" and
+/// sent the agent to rephrase a query that was never the problem. The refusal
+/// names the projects the store does hold, and a name that exists is still read.
+#[test]
+fn a_read_refuses_a_project_the_store_does_not_hold() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store =
+        Store::open(crate::store::StoreConfig::new(temp.path().join("mcp.db"))).unwrap();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(crate::memory::model::AddObservation {
+            session_id: "s1".to_owned(),
+            kind: "decision".to_owned(),
+            title: "Chose SQLite".to_owned(),
+            content: "one writer, many readers".to_owned(),
+            tool_name: None,
+            project: Some("leteo".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let server = LeteoMcpServer::with_options(Arc::new(Mutex::new(store)), McpOptions::default());
+
+    let search = server.mem_search(Parameters(
+        serde_json::from_value(json!({"query": "sqlite", "project": "invented"})).unwrap(),
+    ));
+    let Err(search) = search else {
+        panic!("a read naming an unknown project answered about an empty one");
+    };
+    let payload = error_payload(&search);
+    assert_eq!(payload["error"]["code"], "unknown_project");
+    assert_eq!(
+        payload["available_projects"],
+        json!(["leteo"]),
+        "the refusal says what does exist: {payload}"
+    );
+
+    let context = server.mem_context(Parameters(
+        serde_json::from_value(json!({"project": "invented"})).unwrap(),
+    ));
+    let Err(context) = context else {
+        panic!("a context naming an unknown project answered about an empty one");
+    };
+    assert_eq!(error_payload(&context)["error"]["code"], "unknown_project");
+
+    let review = server.mem_review(Parameters(
+        serde_json::from_value(json!({"action": "list", "project": "invented"})).unwrap(),
+    ));
+    let Err(review) = review else {
+        panic!("a review naming an unknown project answered about an empty one");
+    };
+    assert_eq!(error_payload(&review)["error"]["code"], "unknown_project");
+
+    // And the name the store does hold is read, so this is the project that is
+    // refused and not the act of naming one.
+    let found = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({"query": "sqlite", "project": "leteo"})).unwrap(),
+        ))
+        .expect("a project the store holds is readable")
+        .0;
+    assert_eq!(found.count, 1);
+}
+
+/// A limit of zero is a request for none of a section, not a finding that the
+/// project is empty.
+///
+/// With all three at zero the store was never asked about this project, and the
+/// answer said "Nothing in proj-alpha … but 1 elsewhere" — telling a caller who
+/// had just switched the listing off to widen the project, which answers a
+/// question it never asked.
+#[test]
+fn a_zero_limit_is_not_reported_as_an_empty_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store =
+        Store::open(crate::store::StoreConfig::new(temp.path().join("mcp.db"))).unwrap();
+    store.create_session("s1", "eleven", "C:/eleven").unwrap();
+    for index in 0..12 {
+        store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "s1".to_owned(),
+                kind: "discovery".to_owned(),
+                title: format!("Something in eleven {index}"),
+                content: format!("a memory in the project the caller asked about {index}"),
+                tool_name: None,
+                project: Some("eleven".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+    store.create_session("s2", "twelve", "C:/twelve").unwrap();
+    store
+        .add_observation(crate::memory::model::AddObservation {
+            session_id: "s2".to_owned(),
+            kind: "discovery".to_owned(),
+            title: "Somewhere else".to_owned(),
+            content: "a memory in another project".to_owned(),
+            tool_name: None,
+            project: Some("twelve".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    // The project is inferred rather than named, which is the shape the
+    // sentence about another project belongs to.
+    let server = LeteoMcpServer::with_options(
+        Arc::new(Mutex::new(store)),
+        McpOptions {
+            default_project: Some("empty-project".to_owned()),
+            ..McpOptions::default()
+        },
+    );
+
+    let answered = |value: serde_json::Value| {
+        server
+            .mem_context(Parameters(serde_json::from_value(value).unwrap()))
+            .expect("a context read is not refused for its limits")
+            .0
+            .hint
+            .unwrap_or_default()
+    };
+
+    let full = answered(json!({}));
+    assert!(
+        full.contains("elsewhere"),
+        "the control: an empty project with memories elsewhere says so: {full:?}"
+    );
+
+    let nothing_asked = answered(json!({"limit": 0, "session_limit": 0, "prompt_limit": 0}));
+    assert!(
+        !nothing_asked.contains("elsewhere"),
+        "a zero limit must not be read as an empty store: {nothing_asked:?}"
+    );
+}
+
+/// A blank project reads the project the reply names.
+///
+/// Agents send `""` for an optional field. The envelope resolved it to the
+/// detected project and the reply said so, but the project handed to the store
+/// was `Some("")`: the read narrowed to a project named nothing, found nothing,
+/// and answered that nothing matched. The search, the context and the review
+/// list each took that path.
+#[test]
+fn a_blank_project_reads_the_project_the_reply_names() {
+    let (_temp, server) = test_server(McpOptions {
+        default_project: Some("leteo".to_owned()),
+        ..McpOptions::default()
+    });
+    let memory = {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("blank", "leteo", "C:/workspace")
+            .unwrap();
+        store
+            .add_observation(AddObservation {
+                session_id: "blank".to_owned(),
+                kind: "decision".to_owned(),
+                title: "The caching decision".to_owned(),
+                content: "cache sentinel".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation
+    };
+
+    let searched = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({ "query": "caching", "project": "" })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(searched.project_context.project, "leteo");
+    // Blank is not a request: the envelope says the project came from where an
+    // absent field would have taken it.
+    assert_eq!(
+        searched.project_context.project_source,
+        crate::project::SOURCE_PROCESS_OVERRIDE
+    );
+    assert_eq!(
+        searched
+            .results
+            .iter()
+            .map(|result| result.observation.id)
+            .collect::<Vec<_>>(),
+        vec![memory.id],
+        "a blank project is the detected one, not an empty one: {:?}",
+        searched.hint
+    );
+
+    let context = server
+        .mem_context(Parameters(
+            serde_json::from_value(json!({ "project": "" })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(context.project_context.project, "leteo");
+    assert!(
+        context
+            .observations
+            .iter()
+            .any(|observation| observation.id == memory.id),
+        "the context narrowed to the empty name"
+    );
+
+    make_due(&server, memory.id);
+    let due = server
+        .mem_review(Parameters(
+            serde_json::from_value(json!({ "action": "list", "project": "" })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(due.count, 1);
+    assert_eq!(due.observations[0].id, memory.id);
+
+    // A whitespace-only project is the same field sent blank.
+    let spaced = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({ "query": "caching", "project": "  " })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(spaced.project_context.project, "leteo");
+    assert_eq!(spaced.results.len(), 1);
+}
+
 #[test]
 fn context_includes_recent_sessions_and_prompts() {
     let (_temp, server) = test_server(McpOptions::default());
@@ -2032,6 +2630,11 @@ fn context_includes_recent_sessions_and_prompts() {
                 content: "What did we decide?".to_owned(),
                 project: Some("leteo".to_owned()),
             })
+            .unwrap();
+        // The session line prints a summary; a session without one has no line
+        // and does not take a row of the section.
+        store
+            .end_session("context", Some("What the context was for"))
             .unwrap();
     }
 
@@ -2867,6 +3470,28 @@ fn every_write_surface_reports_the_storage_cut() {
         .0;
     assert_storage_cut(updated.storage_truncation, bound, "update");
 
+    // The merge is the fifth full-body write and reported no cut at all: a
+    // 40 kB replacement was stored short with the reply saying nothing.
+    let long_title = "palabra".repeat(10_000);
+    let merged = server
+        .mem_consolidate(Parameters(
+            serde_json::from_value(json!({
+                "expected_project": "leteo",
+                "source_ids": [saved.observation.id, short.observation.id],
+                "type": "note",
+                "title": long_title,
+                "content": over.clone(),
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_storage_cut(merged.storage_truncation, bound, "consolidate");
+    let cut = merged
+        .title_storage_truncation
+        .expect("the merge says the title was cut");
+    assert_eq!(cut.original_bytes, long_title.len());
+
     let prompt = server
         .mem_save_prompt(Parameters(
             serde_json::from_value(json!({
@@ -2927,6 +3552,169 @@ fn every_write_surface_reports_the_storage_cut() {
     assert_storage_cut(ended.storage_truncation, bound, "session end");
 }
 
+/// A server with session `echo` and two memories in `leteo`, for the five
+/// replies that must not repeat the text they were given.
+fn echo_fixture() -> (tempfile::TempDir, LeteoMcpServer, i64, i64, String) {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("echo", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let body = format!(
+        "the-sent-text-must-not-come-back {}",
+        "words that were already typed. ".repeat(40)
+    );
+    assert!(body.len() > PREVIEW_BYTES);
+    let save = |title: &str, content: &str| {
+        server
+            .mem_save(Parameters(
+                serde_json::from_value(json!({
+                    "session_id": "echo",
+                    "type": "decision",
+                    "title": title,
+                    "content": content,
+                }))
+                .unwrap(),
+            ))
+            .unwrap()
+            .0
+            .observation
+            .id
+    };
+    // The second memory holds the marker itself, so the reply to marking it is
+    // the one that would show a body it was not sent.
+    let first = save("The first", "seed");
+    let second = save("The second", &body);
+    (_temp, server, first, second, body)
+}
+
+/// Asserts a write reply carries none of the text it was sent, and stays a
+/// reply rather than a record.
+fn assert_no_echo<T: serde::Serialize>(reply: &T, marker: &str, surface: &str) {
+    let bytes = serde_json::to_vec(reply).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(
+        !text.contains(marker),
+        "the {surface} reply spent {} bytes echoing the request: {text}",
+        bytes.len()
+    );
+    assert!(
+        bytes.len() <= 400,
+        "the {surface} reply is a record again at {} bytes: {text}",
+        bytes.len()
+    );
+}
+
+/// A write answers with the name of what it wrote, not the text it was given.
+///
+/// `mem_save` has answered that way since its reply was bounded; the five other
+/// write tools each sent back a preview of the caller's own words. Measured on
+/// a one-line update: 550 bytes, every one of them text already in the agent's
+/// context, and a marked memory came back at 5,499 bytes.
+#[test]
+fn an_update_does_not_echo_the_text_it_was_given() {
+    let (_temp, server, first, _, body) = echo_fixture();
+    let updated = server
+        .mem_update(Parameters(
+            serde_json::from_value(json!({
+                "id": first,
+                "expected_project": "leteo",
+                "content": body,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(updated.observation.memory.id, first);
+    assert_no_echo(&updated, "the-sent-text-must-not-come-back", "update");
+}
+
+#[test]
+fn saving_a_prompt_does_not_echo_the_text_it_was_given() {
+    let (_temp, server, _, _, body) = echo_fixture();
+    let prompt = server
+        .mem_save_prompt(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "echo",
+                "project": "leteo",
+                "content": body,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(prompt.prompt.session_id, "echo");
+    assert_no_echo(&prompt, "the-sent-text-must-not-come-back", "prompt save");
+}
+
+#[test]
+fn marking_a_memory_reviewed_does_not_echo_its_body() {
+    let (_temp, server, _, second, _) = echo_fixture();
+    let marked = server
+        .mem_review(Parameters(
+            serde_json::from_value(json!({
+                "action": "mark_reviewed",
+                "observation_id": second,
+                "expected_project": "leteo",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let memory = marked
+        .observation
+        .as_ref()
+        .expect("the memory that was marked");
+    assert_eq!(memory.memory.id, second);
+    assert!(memory.review_after.is_some(), "marking winds the clock");
+    assert_no_echo(&marked, "the-sent-text-must-not-come-back", "review");
+}
+
+#[test]
+fn a_consolidation_does_not_echo_the_text_or_ids_it_was_given() {
+    let (_temp, server, first, second, body) = echo_fixture();
+    let merged = server
+        .mem_consolidate(Parameters(
+            serde_json::from_value(json!({
+                "expected_project": "leteo",
+                "source_ids": [first, second],
+                "type": "note",
+                "title": "Both of them",
+                "content": body,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(merged.observation.memory.title, "Both of them");
+    assert_no_echo(&merged, "the-sent-text-must-not-come-back", "consolidate");
+    let reply = serde_json::to_value(&merged).unwrap();
+    assert!(
+        reply.get("source_ids").is_none(),
+        "the reply lists the sources it was given: {reply}"
+    );
+    assert!(
+        reply.get("relations").is_none(),
+        "the reply carries the relation records at {} bytes: {reply}",
+        serde_json::to_vec(&merged).unwrap().len()
+    );
+}
+
+#[test]
+fn ending_a_session_does_not_echo_its_summary() {
+    let (_temp, server, _, _, body) = echo_fixture();
+    let ended = server
+        .mem_session_end(Parameters(
+            serde_json::from_value(json!({ "id": "echo", "summary": body })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(ended.id, "echo");
+    assert_no_echo(&ended, "the-sent-text-must-not-come-back", "session end");
+}
+
 /// And so does a judgment, for both texts it stores.
 #[test]
 fn a_judgment_reports_the_storage_cut_on_both_texts() {
@@ -2978,8 +3766,7 @@ fn a_judgment_reports_the_storage_cut_on_both_texts() {
             .unwrap(),
         ))
         .unwrap()
-        .0
-        .relation;
+        .0;
     assert_storage_cut(verdict.reason_storage_truncation, bound, "judgment reason");
     assert_storage_cut(
         verdict.evidence_storage_truncation,
@@ -3927,7 +4714,7 @@ fn comparing_two_memories_asks_only_for_what_the_store_keeps() {
         "confidence": 0.9, "reasoning": "the later one changes the number",
     }))
     .expect("a complete verdict is accepted");
-    assert!(!full.0.sync_id.is_empty());
+    assert!(full.0.sync_id.is_some());
 
     let bare = compare(json!({
         "memory_id_a": second, "memory_id_b": first, "relation": "supersedes",
@@ -3971,9 +4758,16 @@ fn comparing_two_memories_asks_only_for_what_the_store_keeps() {
     }))
     .expect("not_conflict is a successful no-op");
     assert!(
-        nothing.0.sync_id.is_empty(),
+        nothing.0.sync_id.is_none(),
         "nothing to file: {:?}",
         nothing.0.sync_id
+    );
+    assert!(
+        serde_json::to_value(&nothing.0)
+            .unwrap()
+            .get("sync_id")
+            .is_none(),
+        "a no-op reply does not carry an empty id either"
     );
 }
 
@@ -4108,6 +4902,108 @@ fn mem_update_refuses_a_memory_filed_under_another_project() {
         queued,
         "a refused update still queued a sync mutation"
     );
+}
+
+#[test]
+fn mem_update_refuses_an_unknown_type_and_reports_a_folded_scope() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (id, sync_id) = {
+        let mut store = server.lock_store().unwrap();
+        store.enroll_project("leteo").unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let saved = store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "s1".to_owned(),
+                kind: "decision".to_owned(),
+                title: "Rotate the tokens quarterly".to_owned(),
+                content: "the old ones stay valid for a week after the roll".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation;
+        (saved.id, saved.sync_id)
+    };
+    let before = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert!(before.review_after.is_some(), "{before:?}");
+    let queued = pending_mutations(&server, &sync_id);
+
+    let update = |value: serde_json::Value| {
+        server.mem_update(Parameters(serde_json::from_value(value).unwrap()))
+    };
+
+    let Err(error) = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "type": "banana",
+    })) else {
+        panic!("an unknown type on an existing memory has to be refused");
+    };
+    let payload = error_payload(&error);
+    assert_eq!(payload["error"]["code"], "invalid_params");
+    let message = payload["error"]["message"].as_str().unwrap();
+    assert!(message.contains("banana"), "{message}");
+    assert!(message.contains("decision"), "{message}");
+    assert!(message.contains("bug"), "{message}");
+
+    let after = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert_eq!(after.kind, "decision", "the refusal changed the type");
+    assert_eq!(
+        after.review_after, before.review_after,
+        "a decision keeps the review date that brings it back"
+    );
+    assert_eq!(after.revision_count, before.revision_count);
+    assert_eq!(after.title, before.title, "and nothing else moved");
+    assert_eq!(
+        pending_mutations(&server, &sync_id),
+        queued,
+        "a refused update queued nothing"
+    );
+
+    // The scope answer `mem_save` gives, on the door that did not give it.
+    let refiled = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "scope": "team",
+    }))
+    .expect("an unknown scope is folded, not refused")
+    .0;
+    assert_eq!(
+        server
+            .lock_store()
+            .unwrap()
+            .get_observation(id)
+            .unwrap()
+            .scope,
+        "project",
+        "an unknown scope is filed where almost all of them belong"
+    );
+    let hint = refiled.hint.expect("the caller is told where it went");
+    assert!(hint.contains("\"team\""), "{hint}");
+    assert!(hint.contains("filed as project"), "{hint}");
+
+    // And an update that asks for what is already stored says so instead of
+    // counting a revision nobody performed.
+    let noop = update(json!({
+        "id": id,
+        "expected_project": "leteo",
+        "title": "Rotate the tokens quarterly",
+        "type": "decision",
+    }))
+    .expect("asking for what is stored is not an error")
+    .0;
+    assert_eq!(
+        noop.hint.as_deref(),
+        Some(crate::mcp::output::UNCHANGED_UPDATE_HINT),
+        "the reply says nothing moved"
+    );
+    let unchanged = server.lock_store().unwrap().get_observation(id).unwrap();
+    assert_eq!(unchanged.revision_count, before.revision_count);
+    assert_eq!(unchanged.updated_at, before.updated_at);
+    assert_eq!(pending_mutations(&server, &sync_id), queued);
 }
 
 #[test]
@@ -4293,20 +5189,22 @@ fn judging_a_pair_replaces_the_verdict_and_refuses_what_the_graph_cannot_read() 
         "reason": "the later one replaces it", "confidence": 0.8,
     }))
     .expect("a verdict on a pair that exists")
-    .0
-    .relation;
+    .0;
     assert_eq!(verdict.relation, "supersedes");
-    assert_eq!(verdict.judgment_status, "judged");
-    assert_eq!(verdict.reason.as_deref(), Some("the later one replaces it"));
+    assert_eq!(verdict.status, "judged");
+    // The direction the agent asked for, in the ids it holds: the saved memory
+    // replaces the one it was a candidate against.
+    assert_eq!(verdict.superseding_id, Some(second.id));
+    assert_eq!(verdict.superseded_id, Some(first.id));
 
     let revised = judge(json!({ "judgment_id": judgment, "relation": "related" }))
         .expect("a pair can be judged again")
-        .0
-        .relation;
+        .0;
     assert_eq!(revised.relation, "related");
     assert_eq!(
-        revised.reason, None,
-        "the old reason explained a verdict that no longer stands"
+        (revised.superseding_id, revised.superseded_id),
+        (None, None),
+        "a verdict with no direction names no direction"
     );
 
     let refused = |value: serde_json::Value| -> String {
@@ -4348,6 +5246,74 @@ fn judging_a_pair_replaces_the_verdict_and_refuses_what_the_graph_cannot_read() 
     assert_eq!(
         refused(json!({ "judgment_id": judgment, "relation": "related" })),
         "cross_project_relation"
+    );
+}
+
+/// A `supersedes` verdict answers in the direction it recorded, in the integer
+/// ids the agent sent, in a reply worth the call.
+///
+/// It used to answer with the whole relation record — 430 to 600 bytes that
+/// repeated the request, named both memories by sync ids the agent never holds,
+/// and could not show which memory a reversed direction had hidden.
+#[test]
+fn a_supersedes_verdict_answers_the_direction_it_recorded_and_fits_in_a_line() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (first, second) = {
+        let mut store = server.lock_store().unwrap();
+        store.enroll_project("leteo").unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let mut save = |title: &str| {
+            store
+                .add_observation(AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "bugfix".to_owned(),
+                    title: title.to_owned(),
+                    content: format!("the body of {title}"),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        (save("The pool leaked"), save("The pool no longer leaks"))
+    };
+    let judgment = server
+        .mem_compare(Parameters(
+            serde_json::from_value(json!({
+                "memory_id_a": second.id, "memory_id_b": first.id, "relation": "related",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0
+        .sync_id;
+
+    // The candidate replaces the memory that was just saved: the opposite side
+    // from the other test, so a reply that echoed the row's order unchanged
+    // would name the wrong one.
+    let verdict = server
+        .mem_judge(Parameters(
+            serde_json::from_value(json!({
+                "judgment_id": judgment, "relation": "supersedes", "superseding_id": first.id,
+            }))
+            .unwrap(),
+        ))
+        .expect("a verdict on a pair that exists")
+        .0;
+    assert_eq!(verdict.relation, "supersedes");
+    assert_eq!(verdict.status, "judged");
+    assert_eq!(verdict.superseding_id, Some(first.id));
+    assert_eq!(verdict.superseded_id, Some(second.id));
+
+    let bytes = serde_json::to_vec(&verdict).unwrap();
+    assert!(
+        bytes.len() <= 130,
+        "the verdict answered {} bytes: {}",
+        bytes.len(),
+        String::from_utf8_lossy(&bytes)
     );
 }
 
@@ -4667,6 +5633,19 @@ fn a_summary_with_no_headline_is_reported_rather_than_quietly_unnamed() {
         "and the sentence is a sentence: {hint:?}"
     );
 
+    // A line that is neither a heading nor a date, and was still refused. The
+    // hint used to name only the two rules this line passes, so a caller had to
+    // guess the third; the issue that filed it reports exactly this line.
+    let short = summarise("## Objective\nRotate tokens work.");
+    assert_eq!(short.observation.title, "Session summary: leteo");
+    let hint = short.hint.expect("a short line still leaves no headline");
+    assert!(
+        hint.contains("four words"),
+        "the hint names the rule that rejected the line: {hint}"
+    );
+    assert!(hint.contains("not a heading"), "{hint}");
+    assert!(hint.contains("date"), "{hint}");
+
     let named = summarise("## Goal\nTeach the opening block to fold summaries onto sessions\n");
     assert_eq!(
         named.observation.title,
@@ -4806,17 +5785,7 @@ fn the_descriptions_publish_the_preview_length_the_code_cuts_at() {
         );
         saying += 1;
     }
-    for expected in [
-        "mem_search",
-        "mem_context",
-        "mem_timeline",
-        "mem_review",
-        "mem_update",
-        "mem_save_prompt",
-        "mem_judge",
-        "mem_session_end",
-        "mem_consolidate",
-    ] {
+    for expected in ["mem_search", "mem_context", "mem_timeline", "mem_review"] {
         assert!(
             LeteoMcpServer::router().list_all().iter().any(|tool| {
                 tool.name == expected
@@ -4829,7 +5798,7 @@ fn the_descriptions_publish_the_preview_length_the_code_cuts_at() {
         );
     }
     assert_eq!(
-        saying, 9,
+        saying, 4,
         "a tool started or stopped previewing and the list above did not move"
     );
 }
@@ -4934,6 +5903,9 @@ fn the_opening_context_dates_a_session_by_its_activity_and_quotes_a_prompt_plain
                 content: "why does the widened stage cost so much".to_owned(),
                 project: Some("leteo".to_owned()),
             })
+            .unwrap();
+        store
+            .end_session("old", Some("Why the widened stage costs so much"))
             .unwrap();
     }
 
@@ -5353,11 +6325,18 @@ fn the_seven_tools_that_had_no_test_of_their_own_answer_what_they_promise() {
         .mem_session_end(Parameters(SessionEndParams {
             id: "s1".to_owned(),
             summary: Some("Cerrada. <private>secreto</private> Fin.".to_owned()),
+            expected_project: None,
         }))
         .unwrap();
-    let summary = ended.session.summary.clone().unwrap_or_default();
+    let summary = server
+        .lock_store()
+        .unwrap()
+        .get_session("s1")
+        .unwrap()
+        .summary
+        .unwrap_or_default();
     assert!(!summary.contains("secreto"), "{summary:?}");
-    assert!(ended.session.ended_at.is_some(), "{:?}", ended.session);
+    assert!(ended.ended_at.is_some(), "{ended:?}");
 
     assert!(
         server
@@ -6349,10 +7328,13 @@ fn a_memory_is_attributed_to_a_question_or_to_none() {
             .mem_save_prompt(Parameters(
                 serde_json::from_value(json!({ "session_id": session, "content": text })).unwrap(),
             ))
+            .unwrap();
+        server
+            .lock_store()
             .unwrap()
-            .0
-            .prompt
-            .sync_id
+            .latest_session_prompt_sync_id(session)
+            .unwrap()
+            .expect("the prompt was just written")
     };
     let save = |value: serde_json::Value| {
         server
@@ -6675,6 +7657,9 @@ fn zero_leaves_a_section_out_and_the_schema_says_which_zero_it_is() {
                 project: Some("leteo".to_owned()),
             })
             .unwrap();
+        store
+            .end_session("s1", Some("Para que servia la sesion"))
+            .unwrap();
     }
     let context = |value: serde_json::Value| {
         server
@@ -6881,6 +7866,10 @@ fn every_list_mem_context_returns_stops_at_the_ceiling_it_publishes() {
                 })
                 .unwrap();
         }
+        // The section prints a line per session, and the line is the summary.
+        store
+            .end_session(&id, Some(&format!("What session {session} was for")))
+            .unwrap();
     }
     let server = LeteoMcpServer::with_options(Arc::new(Mutex::new(store)), McpOptions::default());
 
@@ -7660,7 +8649,6 @@ fn a_scope_leteo_does_not_know_is_refiled_and_the_reply_says_so() {
                 scope: scope.to_owned(),
                 capture_prompt: false,
                 session_id: None,
-                observation: None,
                 tool_name: None,
                 project: None,
                 project_choice_reason: None,
@@ -7787,7 +8775,6 @@ fn the_review_queue_says_how_much_of_itself_this_page_is_not() {
                 limit: asked.unwrap_or(10),
                 expected_project: None,
                 observation_id: None,
-                id: None,
             }))
             .expect("the queue answers");
         assert_eq!(
@@ -7805,7 +8792,6 @@ fn the_review_queue_says_how_much_of_itself_this_page_is_not() {
             limit: 10,
             expected_project: None,
             observation_id: None,
-            id: None,
         }))
         .expect("the queue answers");
     assert!(
@@ -7866,14 +8852,12 @@ fn consolidating_through_the_tool_merges_and_hides_the_sources() {
             .unwrap(),
         ))
         .expect("a merge the caller asked for");
-    assert_eq!(outcome.relations.len(), 2);
-    assert_eq!(outcome.source_ids, vec![first.id, second.id]);
-    assert_eq!(outcome.observation.title, "The merged decision");
-    for relation in &outcome.relations {
-        assert_eq!(relation.relation, "supersedes");
-        assert_eq!(relation.judgment_status, "judged");
-        assert_eq!(relation.source_id, outcome.observation.sync_id);
-    }
+    assert_eq!(outcome.observation.memory.title, "The merged decision");
+    assert_eq!(outcome.observation.memory.kind, "decision");
+    assert_eq!(outcome.observation.project.as_deref(), Some("leteo"));
+    // The two `supersedes` relations are not in the reply, which must not echo
+    // the sources back; the searches and the caveat below are what prove they
+    // were recorded, one per source.
 
     let Json(found) = server
         .mem_search(Parameters(
@@ -7891,7 +8875,7 @@ fn consolidating_through_the_tool_merges_and_hides_the_sources() {
         found
             .results
             .iter()
-            .any(|result| result.observation.id == outcome.observation.id),
+            .any(|result| result.observation.id == outcome.observation.memory.id),
         "the replacement is: {:?}",
         found.results
     );
@@ -7918,7 +8902,10 @@ fn consolidating_through_the_tool_merges_and_hides_the_sources() {
         .unwrap();
     assert_eq!(read.observation.caveats.len(), 1);
     assert_eq!(read.observation.caveats[0].relation, "superseded_by");
-    assert_eq!(read.observation.caveats[0].other_id, outcome.observation.id);
+    assert_eq!(
+        read.observation.caveats[0].other_id,
+        outcome.observation.memory.id
+    );
 }
 
 #[test]
@@ -8241,16 +9228,27 @@ fn mem_context_does_not_grow_past_the_size_setting() {
         answer
     };
 
-    let asked = context(Some(crate::settings::ContextSize::Deep.tool_bytes()));
+    let mut asked = context(Some(crate::settings::ContextSize::Deep.tool_bytes()));
     let natural = context(None);
     assert!(
         natural.memories_omitted > 0,
         "the fixture has to exceed the setting, or a ceiling above it would not show"
     );
+    // The answer is the same one, and the only difference is the report that
+    // the bound it asked for was reduced to the setting: the setting is a
+    // number a person chose for this store, and a call above it is a clamp.
+    let clamped = std::mem::take(&mut asked.clamped);
+    assert_eq!(clamped.len(), 1, "{clamped:?}");
+    assert_eq!(clamped[0].field, "byte_limit");
+    assert_eq!(
+        clamped[0].applied,
+        crate::settings::ContextSize::Full.tool_bytes(),
+        "the applied value is the setting's own budget"
+    );
     assert_eq!(
         serde_json::to_string(&asked).unwrap(),
         serde_json::to_string(&natural).unwrap(),
-        "a byte_limit above the size setting changes nothing"
+        "a byte_limit above the size setting changes nothing but the report"
     );
 }
 
@@ -8497,7 +9495,8 @@ fn a_candidate_from_a_trimmed_save_reply_can_still_be_judged() {
             .unwrap(),
         ))
         .expect("the id from the reply is the one the store knows");
-    assert_eq!(judged.relation.judgment_status, "judged");
+    assert_eq!(judged.status, "judged");
+    assert_eq!(judged.relation, "related");
 }
 
 #[test]
@@ -8655,7 +9654,7 @@ fn the_review_queue_is_the_detected_projects_and_not_the_stores() {
 }
 
 #[test]
-fn marking_a_memory_reviewed_answers_with_a_preview_and_its_caveats() {
+fn marking_a_memory_reviewed_names_it_and_carries_its_caveats_without_the_body() {
     let (_temp, server) = test_server(McpOptions::default());
     let older = {
         let mut store = server.lock_store().unwrap();
@@ -8691,16 +9690,20 @@ fn marking_a_memory_reviewed_answers_with_a_preview_and_its_caveats() {
         .unwrap()
         .0;
     let observation = marked.observation.expect("the memory comes back");
-    assert!(
-        observation.content.len() <= PREVIEW_BYTES,
-        "the description promises {PREVIEW_BYTES} bytes and this was {}",
-        observation.content.len()
-    );
-    assert!(observation.content_truncated);
+    assert_eq!(observation.memory.id, older.id);
+    assert_eq!(observation.memory.title, "Tabs everywhere");
+    assert_eq!(observation.memory.kind, "decision");
     assert_eq!(
         observation.caveats.len(),
         1,
         "the list action says it was overturned, so this one does: {observation:?}"
+    );
+    let bytes = serde_json::to_vec(&observation).unwrap();
+    assert!(
+        bytes.len() < 300,
+        "marking a reviewed memory echoed its body back in {} bytes: {}",
+        bytes.len(),
+        String::from_utf8_lossy(&bytes)
     );
 }
 
@@ -9721,5 +10724,298 @@ fn mem_compare_refuses_a_memory_compared_against_itself() {
             .len(),
         1,
         "the memory is still reachable"
+    );
+}
+
+/// A no-op is still an answer about a pair, so the same two rules hold on it.
+///
+/// `mem_compare` returned before the store's checks, so `not_conflict` between
+/// one memory and itself was accepted while every verb that writes a row
+/// refused it. The pair is the caller's mistake on either answer.
+#[test]
+fn mem_compare_refuses_a_self_pair_on_a_no_op_verdict_too() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let memory = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "s1".to_owned(),
+                kind: "discovery".to_owned(),
+                title: "Cache layer".to_owned(),
+                content: "the cache is Redis".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation
+    };
+
+    let refusal = match server.mem_compare(Parameters(
+        serde_json::from_value(json!({
+            "memory_id_a": memory.id,
+            "memory_id_b": memory.id,
+            "relation": "not_conflict",
+        }))
+        .unwrap(),
+    )) {
+        Ok(_) => panic!("one memory is not a pair, whatever the verdict"),
+        Err(refusal) => refusal,
+    };
+    let reply = serde_json::to_value(&refusal).unwrap();
+    let text = reply["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+    assert!(text.contains("invalid_params"), "{text}");
+}
+
+/// A verdict filed against a deleted memory would outlive the text.
+///
+/// `mem_compare` read both ids without asking whether either was live, so it
+/// filed a relation about a memory `mem_update`, `mem_pin` and `mem_review`
+/// answer `observation_deleted` for. The caveat then showed beside a memory
+/// that no longer exists.
+#[test]
+fn mem_compare_refuses_a_deleted_memory() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (kept, gone) = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: "un cuerpo".to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let kept = save(&mut store, "La que se queda");
+        let gone = save(&mut store, "La que se borra");
+        store.delete_observation(gone.id, None, false).unwrap();
+        (kept, gone)
+    };
+
+    for relation in ["related", "not_conflict", "supersedes"] {
+        let refusal = match server.mem_compare(Parameters(
+            serde_json::from_value(json!({
+                "memory_id_a": kept.id,
+                "memory_id_b": gone.id,
+                "relation": relation,
+            }))
+            .unwrap(),
+        )) {
+            Ok(_) => panic!("{relation}: a deleted memory is not an end"),
+            Err(refusal) => refusal,
+        };
+        let reply = serde_json::to_value(&refusal).unwrap();
+        let text = reply["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+        assert!(
+            text.contains("observation_deleted") && text.contains(&gone.id.to_string()),
+            "{relation}: the refusal has to say which memory is deleted: {text}"
+        );
+    }
+
+    let store = server.lock_store().unwrap();
+    assert_eq!(
+        store
+            .count_relations(crate::memory::model::ListRelationsOptions {
+                project: Some("leteo".to_owned()),
+                ..crate::memory::model::ListRelationsOptions::default()
+            })
+            .unwrap(),
+        0,
+        "no relation was filed about it"
+    );
+}
+
+/// A replacement reply names both integer ids, in the direction the door takes.
+#[test]
+fn mem_compare_names_which_memory_a_replacement_hides() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (older, newer) = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str, body: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: body.to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let older = save(&mut store, "Tres reintentos", "tres intentos");
+        let newer = save(&mut store, "Cinco reintentos", "cinco intentos");
+        (older, newer)
+    };
+
+    let compared = server
+        .mem_compare(Parameters(
+            serde_json::from_value(json!({
+                "memory_id_a": newer.id,
+                "memory_id_b": older.id,
+                "relation": "supersedes",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert!(compared.sync_id.is_some(), "a verdict files a relation");
+    assert_eq!(compared.superseding_id, Some(newer.id));
+    assert_eq!(
+        compared.superseded_id,
+        Some(older.id),
+        "memory_id_b is the one the reply says was replaced"
+    );
+
+    let store = server.lock_store().unwrap();
+    let live: Vec<i64> = store
+        .recent_observations(Some("leteo"), None, false)
+        .unwrap()
+        .into_iter()
+        .map(|memory| memory.id)
+        .collect();
+    assert_eq!(
+        live,
+        vec![newer.id],
+        "and that is the memory the hiding rule actually hides"
+    );
+}
+
+/// A `session_id` on a verdict is provenance, and provenance has to exist.
+#[test]
+fn mem_judge_refuses_a_session_that_does_not_exist() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let relation = {
+        let mut store = server.lock_store().unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let save = |store: &mut crate::store::Store, title: &str| {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: "un cuerpo".to_owned(),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let first = save(&mut store, "Uno");
+        let second = save(&mut store, "Dos");
+        // A pending row, as the save-time scan files one.
+        store
+            .save_relation(crate::memory::model::SaveRelationParams {
+                sync_id: "rel-pending".to_owned(),
+                source_id: first.sync_id,
+                target_id: second.sync_id,
+            })
+            .unwrap();
+        "rel-pending".to_owned()
+    };
+
+    let refusal = match server.mem_judge(Parameters(
+        serde_json::from_value(json!({
+            "judgment_id": relation,
+            "relation": "related",
+            "session_id": "nope",
+        }))
+        .unwrap(),
+    )) {
+        Ok(_) => panic!("a verdict cannot cite a session nothing holds"),
+        Err(refusal) => refusal,
+    };
+    let reply = serde_json::to_value(&refusal).unwrap();
+    let text = reply["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the refusal lost its text: {reply}"));
+    assert!(
+        text.contains("session_not_found") && text.contains("nope"),
+        "{text}"
+    );
+}
+
+/// A silent save in a repository whose name another one holds is filed under a
+/// name of its own, and the reply says why rather than moving the memories in
+/// silence (#500).
+#[test]
+fn a_save_in_a_repository_whose_name_is_taken_is_filed_under_its_owner() {
+    let (temp, server) = test_server(McpOptions::default());
+    let acme = temp.path().join("x-api");
+    let otra = temp.path().join("y-api");
+    for (root, remote) in [
+        (&acme, "https://github.com/acme/api.git"),
+        (&otra, "https://github.com/otra/api.git"),
+    ] {
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        std::fs::write(
+            root.join(".git").join("config"),
+            format!("[remote \"origin\"]\n\turl = {remote}\n"),
+        )
+        .unwrap();
+    }
+    let detection = ProjectDetection {
+        project: "api".to_owned(),
+        source: crate::project::SOURCE_GIT_REMOTE.to_owned(),
+        path: otra.to_string_lossy().into_owned(),
+        available_projects: Vec::new(),
+        warning: None,
+        error_hint: None,
+    };
+    let mut store = server.lock_store().unwrap();
+    store
+        .create_session_with_remote(
+            "earlier",
+            "api",
+            &acme.to_string_lossy(),
+            "github.com/acme/api",
+        )
+        .unwrap();
+
+    let context = server
+        .write_session_in(&mut store, None, ProjectChoice::default(), detection)
+        .expect("a collision is settled, not refused");
+
+    assert_eq!(context.project, "otra-api");
+    assert_eq!(
+        context.envelope.project_source,
+        crate::project::SOURCE_REMOTE_QUALIFIED
+    );
+    assert!(
+        context
+            .envelope
+            .project_note
+            .as_deref()
+            .is_some_and(|note| note.contains("github.com/acme/api")),
+        "the reply names the repository that holds the plain name: {:?}",
+        context.envelope.project_note
+    );
+    assert_eq!(
+        store.get_session(&context.id).unwrap().remote,
+        "github.com/otra/api"
     );
 }

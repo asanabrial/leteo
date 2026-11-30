@@ -1,6 +1,7 @@
 //! Turning a SQLite row into one of our types, and back out again.
 
 use super::*;
+use crate::memory::model::{ObservationTombstone, PromptTombstone};
 
 // One function per question, not one per handle. `Transaction` dereferences to
 // `Connection`, so `&tx` coerces at the call site and the transaction-only
@@ -10,7 +11,7 @@ use super::*;
 pub(super) fn get_session_row(connection: &Connection, id: &str) -> Result<Session, StoreError> {
     connection
         .query_row(
-            "SELECT id, project, directory, started_at, ended_at, summary FROM sessions WHERE id = ?1",
+            "SELECT id, project, directory, started_at, ended_at, summary, remote FROM sessions WHERE id = ?1",
             [id],
             map_session,
         )
@@ -70,6 +71,7 @@ pub(super) fn map_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> 
         started_at: row.get("started_at")?,
         ended_at: row.get("ended_at")?,
         summary: row.get("summary")?,
+        remote: row.get("remote")?,
     })
 }
 
@@ -263,6 +265,24 @@ pub(super) fn map_prompt(row: &rusqlite::Row<'_>) -> rusqlite::Result<Prompt> {
         content: row.get("content")?,
         project: row.get("project")?,
         created_at: row.get("created_at")?,
+    })
+}
+
+pub(super) fn map_prompt_tombstone(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptTombstone> {
+    Ok(PromptTombstone {
+        sync_id: row.get("sync_id")?,
+        session_id: row.get("session_id")?,
+        project: row.get("project")?,
+        deleted_at: row.get("deleted_at")?,
+    })
+}
+
+pub(super) fn map_observation_tombstone(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<ObservationTombstone> {
+    Ok(ObservationTombstone {
+        sync_id: row.get("sync_id")?,
+        deleted_at: row.get("deleted_at")?,
     })
 }
 

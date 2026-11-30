@@ -5,16 +5,32 @@ impl LeteoMcpServer {
     pub(super) fn router() -> ToolRouter<Self> {
         Self::tool_router()
     }
-    fn read_project(&self) -> Option<(String, String)> {
+    fn read_project(&self, store: &Store) -> Option<crate::project::SettledProject> {
+        let detection = detect_current_project();
         if let Some(default_project) = &self.default_project {
-            return Some((
+            return Some(crate::project::SettledProject::chosen(
+                &detection,
                 default_project.clone(),
                 crate::project::SOURCE_PROCESS_OVERRIDE.to_owned(),
             ));
         }
-        let detection = detect_current_project();
-        (detection.error_hint.is_none() && !detection.project.is_empty())
-            .then_some((detection.project, detection.source))
+        if detection.error_hint.is_some() || detection.project.is_empty() {
+            return None;
+        }
+        // A read answers about the name a write would file under, or the two
+        // disagree about which repository this is — the second one's opening
+        // block listing the first one's memories is the defect this closes.
+        match store.settle_detected_project(&detection) {
+            Ok(settled) => Some(settled),
+            // The read this feeds is about to touch the same connection and
+            // report its own failure; answering for the whole store instead
+            // would be a different answer to the same question.
+            Err(_) => Some(crate::project::SettledProject::chosen(
+                &detection,
+                normalize::project(&detection.project),
+                detection.source.clone(),
+            )),
+        }
     }
 }
 
@@ -50,7 +66,6 @@ impl LeteoMcpServer {
     ) -> Result<Json<SaveOutput>, CallToolResult> {
         let content = params
             .content
-            .or(params.observation)
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| {
                 structured_error(
@@ -95,6 +110,7 @@ impl LeteoMcpServer {
         let prompt_sync_id = prompt_sync_id.flatten();
         let content_cut =
             crate::memory::normalize::cut_length(&content, store.max_observation_length());
+        let title_cut = crate::memory::normalize::title_cut(&params.title);
         let outcome = store
             .add_observation_from(
                 AddObservation {
@@ -146,6 +162,8 @@ impl LeteoMcpServer {
         saved.session_id = chosen_session;
         saved.storage_truncation =
             crate::mcp::output::storage_truncation(content_cut, stored_bytes);
+        saved.title_storage_truncation =
+            crate::mcp::output::storage_truncation(title_cut, saved.observation.title.len());
         let mut hints = Vec::new();
         if let Some(scope) = refiled {
             hints.push(scope);
@@ -160,7 +178,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_update",
-        description = "Revise a stored memory. Fields left out keep their current value. The memory comes back as a 400-byte preview marked `content_truncated`; read one in full with mem_get_observation.",
+        description = "Revise a stored memory. Fields left out keep their current value. Answers with the memory's id, type, title and state, its caveats, a body or title the storage bound cut, and the bytes it replaced; read the body with mem_get_observation.",
         annotations(
             title = "Update Memory",
             read_only_hint = false,
@@ -172,13 +190,39 @@ impl LeteoMcpServer {
     pub(super) fn mem_update(
         &self,
         Parameters(params): Parameters<UpdateParams>,
-    ) -> Result<Json<ObservationResultOutput>, CallToolResult> {
+    ) -> Result<Json<UpdateOutput>, CallToolResult> {
         if params.is_empty() {
             return Err(structured_error(
                 error_code::INVALID_PARAMS,
                 "provide at least one field to update",
             ));
         }
+        // An update names a memory that already exists, so an unknown type can
+        // be refused where a save has to fold it: nothing is lost by keeping
+        // the type the memory already has, and folding it onto `discovery`
+        // removed the review date a decision relies on — silently, because the
+        // reply showed only the new type. A synonym the vocabulary documents
+        // still folds, exactly as a save's does.
+        if let Some(asked) = params.kind.as_deref()
+            && crate::memory::normalize::kind_or_unknown(asked).is_none()
+        {
+            return Err(structured_error(
+                error_code::INVALID_PARAMS,
+                format!(
+                    "type {asked:?} is not one of {} (a documented synonym such as `bug` also folds), so nothing was changed. Pass one of those, or leave type out to keep the memory's own.",
+                    crate::memory::rules::KINDS.join(", ")
+                ),
+            ));
+        }
+        // The same answer a save gives for the same input: an unknown scope is
+        // folded onto `project`, and whoever asked is told, because a read
+        // narrowed to the scope they asked for will never return the memory.
+        let asked_scope = params
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_lowercase);
         let mut store = self.lock_store()?;
         let project = match params.project {
             Some(requested) => Some(
@@ -188,7 +232,7 @@ impl LeteoMcpServer {
                     &detect_current_project(),
                     ProjectChoice::default(),
                 )?
-                .0,
+                .project,
             ),
             None => None,
         };
@@ -200,6 +244,10 @@ impl LeteoMcpServer {
         let content_cut = params.content.as_deref().and_then(|content| {
             crate::memory::normalize::cut_length(content, store.max_observation_length())
         });
+        let title_cut = params
+            .title
+            .as_deref()
+            .and_then(crate::memory::normalize::title_cut);
         let outcome = store
             .update_observation_with_replaced(
                 params.id,
@@ -224,31 +272,47 @@ impl LeteoMcpServer {
             observation: updated,
             replaced,
             edited_cut,
+            unchanged,
         } = outcome;
         let content_cut = content_cut.or(edited_cut);
         let stored_bytes = updated.content.len();
-        let mut observation = ObservationOutput::from(updated).preview();
-        observation.caveats = caveats.into_iter().map(Into::into).collect();
-        let mut hint = replaced
+        let stored_title = updated.title.len();
+        let shrink = replaced
             .filter(|replaced| replaced.shrunk)
             .map(|replaced| crate::memory::model::shrink_hint(replaced.bytes));
-        crate::mcp::output::append_hint(&mut hint, caveats_note);
-        Ok(Json(ObservationResultOutput {
-            observation,
-            directory: None,
+        let refiled = asked_scope
+            .filter(|asked| !crate::memory::normalize::SCOPES.contains(&asked.as_str()))
+            .map(|asked| crate::mcp::output::refiled_scope_hint(&asked));
+        let mut hints = Vec::new();
+        if unchanged {
+            hints.push(crate::mcp::output::UNCHANGED_UPDATE_HINT.to_owned());
+        }
+        if let Some(refiled) = refiled {
+            hints.push(refiled);
+        }
+        if let Some(shrink) = shrink {
+            hints.push(shrink);
+        }
+        hints.extend(caveats_note);
+        Ok(Json(UpdateOutput {
+            observation: WrittenMemory::new(updated, caveats),
             storage_truncation: crate::mcp::output::storage_truncation(content_cut, stored_bytes),
+            title_storage_truncation: crate::mcp::output::storage_truncation(
+                title_cut,
+                stored_title,
+            ),
             replaced_bytes: replaced.map(|replaced| replaced.bytes),
-            hint,
-            versions: Vec::new(),
+            hint: (!hints.is_empty()).then(|| hints.join(" ")),
         }))
     }
 
     #[tool(
         name = "mem_review",
         description = "List observations due for review or mark one reviewed. Actions: \
-                       list, mark_reviewed. Bodies come back as a 400-byte preview \
-                       marked `content_truncated`; read one in full with \
-                       mem_get_observation.",
+                       list, mark_reviewed. The list carries each body as a 400-byte \
+                       preview marked `content_truncated`, read one in full with \
+                       mem_get_observation; marking one answers with its id, type, \
+                       title, state and caveats, not its body.",
         annotations(
             title = "Review Memories",
             read_only_hint = false,
@@ -267,16 +331,13 @@ impl LeteoMcpServer {
                 // names this tool as the way to read them, so a listing that
                 // answered about the whole store disagreed with the sentence
                 // that sent the agent here.
-                let project = params
-                    .project
-                    .clone()
-                    .or_else(|| self.read_project().map(|(detected, _source)| detected));
                 let store = self.lock_store()?;
+                let fallback = self.read_project(&store);
+                let envelope = read_envelope(&store, params.project.as_deref(), fallback.as_ref())?;
+                let project = (!envelope.project.is_empty()).then_some(envelope.project);
+                let applied = params.limit.min(store.max_context_results());
                 let observations = store
-                    .observations_needing_review(
-                        project.as_deref(),
-                        Some(params.limit.min(store.max_context_results())),
-                    )
+                    .observations_needing_review(project.as_deref(), Some(applied))
                     .map_err(store_error)?;
                 let named: Vec<String> = observations
                     .iter()
@@ -289,10 +350,12 @@ impl LeteoMcpServer {
                     .max(0) as usize;
                 let mut listed = ReviewOutput::listing(observations, &caveats, due);
                 listed.hint = caveats_note;
+                listed.clamped =
+                    crate::mcp::output::clamped_limits(&[("limit", params.limit, applied)]);
                 Ok(Json(listed))
             }
             "mark_reviewed" => {
-                let id = params.observation_id.or(params.id).ok_or_else(|| {
+                let id = params.observation_id.ok_or_else(|| {
                     structured_error(
                         error_code::INVALID_PARAMS,
                         "observation_id is required for mark_reviewed",
@@ -388,8 +451,9 @@ impl LeteoMcpServer {
                        `supersedes` relation from the new memory to each source so the \
                        merge is traceable and reversible. Superseded sources stop \
                        appearing in search and context; a source is still readable by id \
-                       with mem_get_observation. The replacement comes back as a 400-byte \
-                       preview marked `content_truncated`.",
+                       with mem_get_observation. Answers with the replacement's id, type, \
+                       title and state, and a body or title the storage bound cut; the \
+                       request is not echoed.",
         annotations(
             title = "Consolidate Memories",
             read_only_hint = false,
@@ -408,6 +472,12 @@ impl LeteoMcpServer {
         // would split the family it just joined. `write_session` resolves it
         // through the same door every other write takes.
         let expected_project = params.expected_project.clone();
+        // Measured from the text the caller sent, before it is handed to the
+        // store and normalized there: a cut read after the write cannot tell
+        // what was dropped.
+        let content_cut =
+            crate::memory::normalize::cut_length(&params.content, store.max_observation_length());
+        let title_cut = crate::memory::normalize::title_cut(&params.title);
         let context = self.write_session(
             &mut store,
             None,
@@ -431,10 +501,15 @@ impl LeteoMcpServer {
                 context.directory.as_deref(),
             )
             .map_err(store_error)?;
+        let stored_bytes = outcome.observation.content.len();
+        let stored_title = outcome.observation.title.len();
         Ok(Json(ConsolidateOutput {
-            observation: ObservationOutput::from(outcome.observation).preview(),
-            relations: outcome.relations.into_iter().map(Into::into).collect(),
-            source_ids: outcome.sources,
+            observation: WrittenMemory::new(outcome.observation, Vec::new()),
+            storage_truncation: crate::mcp::output::storage_truncation(content_cut, stored_bytes),
+            title_storage_truncation: crate::mcp::output::storage_truncation(
+                title_cut,
+                stored_title,
+            ),
         }))
     }
 
@@ -460,26 +535,23 @@ impl LeteoMcpServer {
         &self,
         Parameters(params): Parameters<SearchParams>,
     ) -> Result<Json<SearchOutput>, CallToolResult> {
+        let store = self.lock_store()?;
         let fallback = (!params.all_projects)
-            .then(|| self.read_project())
+            .then(|| self.read_project(&store))
             .flatten();
-        let project = if params.all_projects {
-            None
-        } else {
-            params
-                .project
-                .clone()
-                .or_else(|| fallback.as_ref().map(|(project, _)| project.clone()))
-        };
         let envelope = if params.all_projects {
             ProjectEnvelope {
                 project_source: SOURCE_ALL_PROJECTS.to_owned(),
                 ..ProjectEnvelope::default()
             }
         } else {
-            ProjectEnvelope::for_read(params.project.as_deref(), fallback.as_ref())
+            read_envelope(&store, params.project.as_deref(), fallback.as_ref())?
         };
-        let store = self.lock_store()?;
+        // The name the store narrows by is the name the reply reports, read
+        // from the envelope rather than resolved a second time. The two used to
+        // disagree on a blank project: the envelope named the detected one and
+        // the store searched the empty one.
+        let project = (!envelope.project.is_empty()).then(|| envelope.project.clone());
         let cap = store.max_search_results();
         let limit = params.limit;
         let mode = params.match_mode.into();
@@ -501,16 +573,23 @@ impl LeteoMcpServer {
             .map(|result| result.observation.sync_id.clone())
             .collect();
         let (caveats, caveats_note) = crate::mcp::output::read_caveats(&store, &named);
-        let inferred = params.project.is_none() && !params.all_projects;
+        let inferred =
+            requested_project(params.project.as_deref()).is_none() && !params.all_projects;
         let elsewhere = match (results.is_empty() && inferred, fallback.as_ref()) {
-            (true, Some((project, _))) => store
+            (true, Some(settled)) => store
                 .strict_matches_unnarrowed(
                     &params.query,
                     search_options,
                     store.effective_search_limit(limit),
                 )
                 .ok()
-                .map(|found| (project.clone(), found, store.effective_search_limit(limit))),
+                .map(|found| {
+                    (
+                        settled.project().to_owned(),
+                        found,
+                        store.effective_search_limit(limit),
+                    )
+                }),
             _ => None,
         };
 
@@ -523,6 +602,12 @@ impl LeteoMcpServer {
             more,
             corrections,
         );
+        let applied = store.effective_search_limit(limit);
+        // A limit that is absent was never chosen by the caller, so there is
+        // nothing to report; one that was chosen and changed is, whether the
+        // store's maximum lowered it or the minimum of one raised it.
+        found.clamped =
+            crate::mcp::output::clamped_limits(&[("limit", limit.unwrap_or(applied), applied)]);
         crate::mcp::output::append_hint(&mut found.hint, caveats_note);
         Ok(Json(found))
     }
@@ -566,6 +651,7 @@ impl LeteoMcpServer {
             observation,
             directory,
             storage_truncation: None,
+            title_storage_truncation: None,
             replaced_bytes: None,
             hint: caveats_note,
             versions: versions.into_iter().map(Into::into).collect(),
@@ -591,8 +677,9 @@ impl LeteoMcpServer {
         &self,
         Parameters(params): Parameters<ContextParams>,
     ) -> Result<Json<ContextOutput>, CallToolResult> {
+        let store = self.lock_store()?;
         let fallback = (!params.all_projects)
-            .then(|| self.read_project())
+            .then(|| self.read_project(&store))
             .flatten();
         let envelope = if params.all_projects {
             ProjectEnvelope {
@@ -600,17 +687,13 @@ impl LeteoMcpServer {
                 ..ProjectEnvelope::default()
             }
         } else {
-            ProjectEnvelope::for_read(params.project.as_deref(), fallback.as_ref())
+            read_envelope(&store, params.project.as_deref(), fallback.as_ref())?
         };
-        let inferred = params.project.is_none() && !params.all_projects;
-        let project = if params.all_projects {
-            None
-        } else {
-            params
-                .project
-                .or_else(|| fallback.as_ref().map(|(project, _)| project.clone()))
-        };
-        let store = self.lock_store()?;
+        let inferred =
+            requested_project(params.project.as_deref()).is_none() && !params.all_projects;
+        // The same name the envelope reports, for the reason search reads it
+        // there: a blank project must not narrow the store to an empty one.
+        let project = (!envelope.project.is_empty()).then(|| envelope.project.clone());
         // One read of the settings file for the two answers that come out of
         // it, rather than one each. Read on each call rather than captured at
         // start-up — somebody who changes the size or the language is answered
@@ -652,7 +735,7 @@ impl LeteoMcpServer {
         observations.append(&mut recent);
         observations.truncate(pinned.saturating_add(limit));
         let prompts = store
-            .recent_distinct_prompts(project.as_deref(), Some(prompt_limit))
+            .recent_distinct_prompts(project.as_deref(), Some(prompt_limit), None)
             .map_err(store_error)?;
 
         let language = settings.language_directive();
@@ -668,8 +751,18 @@ impl LeteoMcpServer {
             .map(|observation| observation.sync_id.clone())
             .collect();
         let (caveats, caveats_note) = crate::mcp::output::read_caveats(&store, &named);
+        // A zero limit is a request for none of a section, not a finding that
+        // the project holds none. With all three at zero the store was never
+        // asked, and "Nothing in proj-alpha … but 1 elsewhere" sent a caller
+        // who had just switched the listing off to widen the project instead,
+        // which answers a question it never asked.
+        let asked_for_something = limit > 0 && session_limit > 0 && prompt_limit > 0;
         let elsewhere = match (
-            observations.is_empty() && sessions.is_empty() && prompts.is_empty() && inferred,
+            asked_for_something
+                && observations.is_empty()
+                && sessions.is_empty()
+                && prompts.is_empty()
+                && inferred,
             project.as_deref(),
         ) {
             (true, Some(project)) => store
@@ -692,6 +785,16 @@ impl LeteoMcpServer {
             },
             &caveats,
         );
+        context.clamped = crate::mcp::output::clamped_limits(&[
+            ("limit", params.limit.unwrap_or(limit), limit),
+            ("session_limit", params.session_limit, session_limit),
+            ("prompt_limit", params.prompt_limit, prompt_limit),
+            (
+                "byte_limit",
+                params.byte_limit.unwrap_or(byte_budget),
+                byte_budget,
+            ),
+        ]);
         // Before `within`, so the bound is measured against the note too.
         crate::mcp::output::append_hint(&mut context.hint, caveats_note);
         // The ceiling above is the setting's own bytes or a caller's smaller
@@ -703,7 +806,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_save_prompt",
-        description = "Save a user prompt in an existing session. The prompt comes back as a 400-byte preview marked `content_truncated`; keep the sync_id to link a later save to it.",
+        description = "Save a user prompt in an existing session. Answers with the prompt's id, session and project, and a storage cut when the text was shortened; the text is not echoed, and a later mem_save in the same session links to it without being given an id.",
         annotations(
             title = "Save User Prompt",
             read_only_hint = false,
@@ -754,7 +857,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_session_start",
-        description = "Create a memory session, or return it unchanged if its identifier exists.",
+        description = "Create a memory session, or return it unchanged if its identifier already exists under that project; an id that exists under another project is refused with session_project_mismatch.",
         annotations(
             title = "Start Session",
             read_only_hint = false,
@@ -776,12 +879,37 @@ impl LeteoMcpServer {
         // already made. `create_session` is `INSERT OR IGNORE`, so this is the
         // same row the gate would otherwise have kept the caller from reaching.
         if let Ok(existing) = store.get_session(&params.id) {
-            // A hook may have opened this id already. Naming its project here is
-            // the caller declaring it, and the flag is raised without touching
-            // the row the caller is told comes back unchanged.
-            if let Some(project) = params.project.as_deref() {
+            let owns = crate::memory::normalize::project(&existing.project);
+            // A session owns its project for the rest of the conversation: a
+            // write that names another one is refused with
+            // `session_project_mismatch`, and this door answers the same case
+            // the same way. Returning the row while dropping the name the
+            // caller gave is the silent mismatch that refusal exists to stop;
+            // idempotency is about repeating the same call, not a
+            // contradictory one.
+            if let Some(requested) = params.project.as_deref() {
+                let requested = crate::memory::normalize::project(requested);
+                if requested.is_empty() {
+                    return Err(structured_error(
+                        error_code::INVALID_PROJECT,
+                        crate::project::EMPTY_NAME,
+                    ));
+                }
+                if requested != owns {
+                    return Err(structured_error(
+                        error_code::SESSION_PROJECT_MISMATCH,
+                        format!(
+                            "session {:?} belongs to project {owns:?}, not {requested:?}",
+                            params.id
+                        ),
+                    ));
+                }
+                // A hook may have opened this id already. Naming its project
+                // here is the caller declaring it, and the flag is raised
+                // without touching the row the caller is told comes back
+                // unchanged.
                 store
-                    .declare_session(&params.id, project)
+                    .declare_session(&params.id, &owns)
                     .map_err(store_error)?;
             }
             return Ok(Json(SessionResultOutput {
@@ -793,11 +921,12 @@ impl LeteoMcpServer {
             .as_deref()
             .map_or_else(detect_current_project, detect_project);
         let declared = params.project.is_some();
-        let project = self.resolve_session_project(
+        let settled = self.resolve_session_project(
             &store,
             params.project.or_else(|| self.default_project.clone()),
             &detection,
         )?;
+        let project = settled.project.clone();
         let directory = requested_directory.unwrap_or_else(|| detection.path.clone());
         // A session opened here under another project is a conversation about
         // somewhere else, and recording this directory as its own put the
@@ -805,11 +934,21 @@ impl LeteoMcpServer {
         // as a rename nobody made. The manual-session doors have been routed
         // through this since #405; this one still stamped the directory, which
         // is the door `SERVER_INSTRUCTIONS` names first.
-        let recorded = crate::project::session_directory(&project, &detection, &directory);
-        let session = if declared {
-            store.create_declared_session(&params.id, &project, recorded)
+        let recorded = crate::project::session_directory(&project, &settled.detection, &directory);
+        let remote = if settled.is_about(&detection) {
+            crate::project::detected_remote(&detection).map(|remote| remote.key)
         } else {
-            store.create_session(&params.id, &project, recorded)
+            None
+        };
+        let session = match (declared, remote.as_deref()) {
+            (true, Some(remote)) => {
+                store.create_declared_session_with_remote(&params.id, &project, recorded, remote)
+            }
+            (true, None) => store.create_declared_session(&params.id, &project, recorded),
+            (false, Some(remote)) => {
+                store.create_session_with_remote(&params.id, &project, recorded, remote)
+            }
+            (false, None) => store.create_session(&params.id, &project, recorded),
         }
         .map_err(store_error)?;
 
@@ -821,7 +960,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_session_end",
-        description = "End an existing memory session and optionally attach a summary. The session comes back with its summary as a 400-byte preview marked `summary_truncated`.",
+        description = "End an existing memory session and optionally attach a summary. Answers with the session's id and end time, and a storage cut when the summary was shortened; the summary is not echoed. A session filed under another project is refused with project_mismatch when expected_project is given.",
         annotations(
             title = "End Session",
             read_only_hint = false,
@@ -833,8 +972,26 @@ impl LeteoMcpServer {
     pub(super) fn mem_session_end(
         &self,
         Parameters(params): Parameters<SessionEndParams>,
-    ) -> Result<Json<SessionResultOutput>, CallToolResult> {
+    ) -> Result<Json<SessionEndOutput>, CallToolResult> {
         let mut store = self.lock_store()?;
+        // The same case `mem_pin`, `mem_update` and `mem_delete` answer, at the
+        // door that closes a conversation: an id from another project is a
+        // misattribution, and ending the session would take the other project's
+        // conversation down with it.
+        if let Some(expected) = params.expected_project.as_deref() {
+            let session = store.get_session(&params.id).map_err(store_error)?;
+            let expected = crate::memory::normalize::project(expected);
+            let owns = crate::memory::normalize::project(&session.project);
+            if expected != owns {
+                return Err(structured_error(
+                    error_code::PROJECT_MISMATCH,
+                    format!(
+                        "session {:?} belongs to project {owns:?}, not {expected:?}",
+                        params.id
+                    ),
+                ));
+            }
+        }
         let summary_cut = params.summary.as_deref().and_then(|summary| {
             crate::memory::normalize::cut_length(summary, store.max_observation_length())
         });
@@ -843,8 +1000,9 @@ impl LeteoMcpServer {
             .map_err(store_error)?;
 
         let stored_bytes = session.summary.as_deref().map_or(0, str::len);
-        Ok(Json(SessionResultOutput {
-            session: session.into(),
+        Ok(Json(SessionEndOutput {
+            id: session.id,
+            ended_at: session.ended_at,
             storage_truncation: crate::mcp::output::storage_truncation(summary_cut, stored_bytes),
         }))
     }
@@ -902,8 +1060,9 @@ impl LeteoMcpServer {
         &self,
         Parameters(params): Parameters<TimelineParams>,
     ) -> Result<Json<TimelineOutput>, CallToolResult> {
-        let timeline = self
-            .lock_store()?
+        let store = self.lock_store()?;
+        let ceiling = store.max_context_results();
+        let timeline = store
             .timeline(
                 params.observation_id,
                 Some(params.before),
@@ -934,10 +1093,13 @@ impl LeteoMcpServer {
                     .map(|entry| entry.sync_id.clone()),
             )
             .collect();
-        let (caveats, caveats_note) =
-            crate::mcp::output::read_caveats(&*self.lock_store()?, &named);
+        let (caveats, caveats_note) = crate::mcp::output::read_caveats(&store, &named);
         let mut output = TimelineOutput::new(timeline, &caveats);
         output.hint = caveats_note;
+        output.clamped = crate::mcp::output::clamped_limits(&[
+            ("before", params.before, params.before.min(ceiling)),
+            ("after", params.after, params.after.min(ceiling)),
+        ]);
         Ok(Json(output))
     }
 
@@ -1126,6 +1288,18 @@ impl LeteoMcpServer {
             detection.project = default_project.clone();
             detection.source = crate::project::SOURCE_PROCESS_OVERRIDE.to_owned();
             detection.error_hint = None;
+        } else if detection.error_hint.is_none()
+            && !detection.project.is_empty()
+            // The tool exists to answer "which project is this?", so it answers
+            // the one a write would file under. A store that cannot be reached
+            // is not an error here — the detection is still an answer — but it
+            // is also not a reason to present the plain name as settled.
+            && let Ok(store) = self.lock_store()
+            && let Ok(settled) = store.settle_detected_project(&detection)
+        {
+            detection.project.clone_from(&settled.project);
+            detection.source.clone_from(&settled.source);
+            detection.warning = settled.warning.or(detection.warning);
         }
         Ok(Json(detection.into()))
     }
@@ -1187,7 +1361,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_judge",
-        description = "Record a manual verdict on a pending relation surfaced by mem_save. Manual not_conflict verdicts are persisted. A verdict that one memory replaces the other also needs superseding_id, the id of the newer one. Reason and evidence each come back as a 400-byte preview marked `reason_truncated` or `evidence_truncated`.",
+        description = "Record a manual verdict on a pending relation surfaced by mem_save. Manual not_conflict verdicts are persisted. A verdict that one memory replaces the other also needs superseding_id, the id of the newer one, and answers with `superseding_id` and `superseded_id` as integer ids. A reason or evidence cut before storing is reported as `reason_storage_truncation` or `evidence_storage_truncation`.",
         annotations(
             title = "Judge Conflict",
             read_only_hint = false,
@@ -1238,17 +1412,40 @@ impl LeteoMcpServer {
             .map_err(store_error)?;
         let reason_stored = relation.reason.as_deref().map_or(0, str::len);
         let evidence_stored = relation.evidence.as_deref().map_or(0, str::len);
-        let mut output = RelationOutput::from(relation);
+        // A direction is only meaningful on `supersedes`, and the stored row
+        // already has the superseding memory as its source: `judge_relation`
+        // swapped it when the agent's `superseding_id` named the target.
+        let (superseding_id, superseded_id) =
+            if relation.relation == crate::memory::rules::RELATION_SUPERSEDES {
+                (
+                    store
+                        .observation_id_for_sync_id(&relation.source_id)
+                        .map_err(store_error)?,
+                    store
+                        .observation_id_for_sync_id(&relation.target_id)
+                        .map_err(store_error)?,
+                )
+            } else {
+                (None, None)
+            };
+        let mut output = JudgeOutput {
+            relation: relation.relation,
+            status: relation.judgment_status,
+            superseding_id,
+            superseded_id,
+            reason_storage_truncation: None,
+            evidence_storage_truncation: None,
+        };
         output.reason_storage_truncation =
             crate::mcp::output::storage_truncation(reason_cut, reason_stored);
         output.evidence_storage_truncation =
             crate::mcp::output::storage_truncation(evidence_cut, evidence_stored);
-        Ok(Json(JudgeOutput { relation: output }))
+        Ok(Json(output))
     }
 
     #[tool(
         name = "mem_compare",
-        description = "Persist a semantic verdict between two observation IDs. Semantic not_conflict is a successful no-op.",
+        description = "Persist a semantic verdict between two observation IDs. A replacement verdict means memory_id_a takes over from memory_id_b, which is then hidden from search and from context, and the reply names both integer ids. Both memories must be live and distinct. A no-conflict verdict is a successful no-op that stores nothing, so its reply carries no sync_id.",
         annotations(
             title = "Compare Memories",
             read_only_hint = false,
@@ -1284,12 +1481,26 @@ impl LeteoMcpServer {
             .judge_by_semantic(JudgeBySemanticParams {
                 source_id: observation_a.sync_id,
                 target_id: observation_b.sync_id,
-                relation: params.relation,
+                relation: params.relation.clone(),
                 confidence: params.confidence,
                 reasoning: params.reasoning.filter(|value| !value.trim().is_empty()),
                 model: nonempty(params.model),
             })
             .map_err(store_error)?;
-        Ok(Json(CompareOutput { sync_id }))
+        // Only `supersedes` has a direction, and this door is the one that
+        // fixed it: the store keeps the pair as (a, b) for this verb, so the
+        // ids the caller sent are the ids the reply names. Saying which one was
+        // hidden is the whole difference between a replacement and an accident.
+        let (superseding_id, superseded_id) =
+            if params.relation == crate::memory::rules::RELATION_SUPERSEDES && sync_id.is_some() {
+                (Some(observation_a.id), Some(observation_b.id))
+            } else {
+                (None, None)
+            };
+        Ok(Json(CompareOutput {
+            sync_id,
+            superseding_id,
+            superseded_id,
+        }))
     }
 }

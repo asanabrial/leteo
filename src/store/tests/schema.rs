@@ -1946,18 +1946,74 @@ fn a_copy_taken_after_another_opener_migrated_is_discarded() {
     // holds schema 27 is not the way back its name promises, and the opener
     // that won the race has already written the real one: this copy goes, so it
     // cannot replace or stand beside it.
+    //
+    // The winner's copy is under the final name, which is the state the discard
+    // branch reads to tell the race from a copy that went wrong (#558): with
+    // nothing there, the same vacuum result is the error
+    // `a_discarded_copy_with_nothing_else_left_stops_the_open` names.
+    let (temp, store) = store();
+    let path = store.database_path().to_path_buf();
+    let from = SCHEMA_VERSION - 1;
+    let target = temp.path().join(format!("leteo.db.pre-schema-{from}"));
+    // The copy the winning opener left: taken while the store was still at the
+    // schema the name claims.
+    store
+        .connection
+        .execute_batch(&format!("PRAGMA user_version = {from}"))
+        .unwrap();
+    store
+        .connection
+        .execute(
+            "VACUUM INTO ?1",
+            [target.to_string_lossy().into_owned().as_str()],
+        )
+        .unwrap();
+    store
+        .connection
+        .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))
+        .unwrap();
+    drop(store);
+
+    let connection = Connection::open(&path).unwrap();
+    backup_before_migrate(&connection, &path, from).unwrap();
+
+    assert_eq!(
+        copy_version(&target),
+        Some(from),
+        "the winner's copy is the way back, and stands"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(temp.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".part"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "and no working file is left beside the copy that stands: {leftovers:?}"
+    );
+}
+
+#[test]
+fn a_discarded_copy_with_nothing_else_left_stops_the_open() {
+    // The vacuum reads the store as it stands, and the copy it takes may read
+    // at another schema. With nothing under the final name the copy went wrong
+    // rather than another opener having taken the real one, and carrying on
+    // would migrate in place with nothing to go back to (#558).
     let (temp, store) = store();
     let path = store.database_path().to_path_buf();
     let from = SCHEMA_VERSION - 1;
     drop(store);
 
     let connection = Connection::open(&path).unwrap();
-    backup_before_migrate(&connection, &path, from).unwrap();
+    let error = backup_before_migrate(&connection, &path, from)
+        .expect_err("a copy that leaves no way back stops the open")
+        .to_string();
 
     let target = temp.path().join(format!("leteo.db.pre-schema-{from}"));
     assert!(
-        !target.exists(),
-        "nothing is left under the name, because this store is not at the schema the name would claim"
+        error.contains(&format!("keep {}", target.display())),
+        "the error names the file it could not keep, as an unwritable destination does: {error}"
     );
     let leftovers: Vec<String> = std::fs::read_dir(temp.path())
         .unwrap()
@@ -1969,6 +2025,23 @@ fn a_copy_taken_after_another_opener_migrated_is_discarded() {
         leftovers.is_empty(),
         "and the copy it took goes with it: {leftovers:?}"
     );
+}
+
+#[test]
+fn the_discard_decision_needs_a_copy_at_the_schema_the_name_claims() {
+    // The decision takes the final name's `copy_version` rather than reading
+    // the file, so its three states are reachable without a filesystem that
+    // fails mid-write — which no portable test can arrange.
+    let target = std::path::Path::new("/tmp/leteo.db.pre-schema-27");
+    assert!(
+        a_copy_is_left(target, None, 27).is_err(),
+        "nothing under the final name is no way back"
+    );
+    assert!(
+        a_copy_is_left(target, Some(26), 27).is_err(),
+        "a file under the name that reads at another schema is not the way back either"
+    );
+    a_copy_is_left(target, Some(27), 27).expect("the winner's copy is the way back");
 }
 
 #[test]
@@ -2100,4 +2173,34 @@ fn there_is_no_copy_when_there_is_nothing_to_lose() {
             "nothing is copied at stamp {from}"
         );
     }
+}
+
+/// A store written before the remote column keeps its project names and claims
+/// no repository.
+///
+/// The column is what tells two repositories with one name apart, and a row
+/// written before it existed does not say which one it belonged to. Inventing
+/// an answer would turn an unknown into a claim, so the upgrade leaves the row
+/// empty and the first checkout to open claims its own name — the second remote
+/// found under it is the collision the column exists to settle.
+#[test]
+fn a_store_written_before_the_remote_column_keeps_its_projects_and_claims_nothing() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    {
+        let store = Store::open(StoreConfig::new(path.clone())).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "INSERT INTO sessions (id, project, directory) VALUES ('s1', 'api', 'C:/one');
+                 ALTER TABLE sessions DROP COLUMN remote;
+                 PRAGMA user_version = 27;",
+            )
+            .unwrap();
+    }
+
+    let store = Store::open(StoreConfig::new(path)).unwrap();
+    let session = store.get_session("s1").unwrap();
+    assert_eq!(session.project, "api", "an existing project keeps its name");
+    assert_eq!(session.remote, "", "and nobody's remote is invented for it");
 }

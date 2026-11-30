@@ -28,6 +28,317 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **A pre-migration copy that cannot be read back stops the open instead of
+  being discarded in silence.** When the copy taken before a one-way upgrade
+  reads at another schema, the open now looks under the final name: another
+  process that finished the migration during the copy left the real one there
+  and the open carries on, and when nothing was left the open fails naming the
+  file it could not keep rather than migrating in place with no way back
+  (#558).
+
+- **A configuration Leteo edits comes back with its own layout.** An entry
+  written into a `settings.json` that uses CRLF is laid out with CRLF rather
+  than turning the whole file into a diff, removing an unindented member no
+  longer leaves a blank line where it was, and a comment written after the last
+  member stays on that member's line while Leteo's entry is added instead of
+  moving to the new one, and a block comment that ends on the closing brace's
+  line no longer swallows the entry it was meant to sit beside. Uninstall also
+  drops the `hooks` member when Leteo's were the only entries in it (#552).
+- **A read-only store's report no longer contradicts itself.** `leteo doctor`
+  on a database file that cannot be written said every check that writes was
+  skipped, and then listed four full-text index checks that had failed for want
+  of a write. The four no longer run; each says it could not be checked and
+  names the file instead of SQLite's message, so the report carries
+  `store_writable`'s sentence and no index verdict it could not reach. A scoped
+  `--check` for one of them used to come back empty, which reads as a pass; it
+  now says why the check did not run (#657, #687).
+- **A merge is refused only for the keys it would share.** `mem_merge_projects`
+  and `projects consolidate` refused every merge into a project that already
+  held two memories under one topic key — the state an older build committed,
+  and the one `doctor` reports — and the error blamed the merge for a pair it
+  had not touched. A merge now compares the shared groups before and after the
+  move and refuses only the ones it creates or enlarges; `doctor` keeps
+  reporting the pair that was already there. The refusal counts the keys it
+  names, so a key it grows in two scopes is one key in the number as well as in
+  the list, and the number still says how many there are when the list is cut at
+  five (#661, #689).
+
+- **A fast burst of keys in the search line is typing, not a paste.** While the
+  query line has the keys, the characters that queued up in one delivery go in
+  exactly as they were pressed: two words no longer gain a space between them, a
+  leading or trailing space survives, and a Backspace, an Esc or a Ctrl chord
+  inside the burst still acts instead of being dropped. Enter still leaves the
+  line, and whatever queued behind it is the rest of the text rather than a
+  dashboard command, so a block pasted into the input does not run its own `d`
+  and `y` and its line breaks join the words they separated. A Tab typed inside
+  a burst separates words the way a pasted one does — and so does a lone Tab
+  while the query line has the keys — and the query never gains a newline. A key
+  that carries no text queued behind the line-ending one still acts; an Enter or
+  a Tab behind it is text, joining the words it separates or adding nothing when
+  it is a blank line, so a newline in a copied block never acts as the key it
+  would be on its own. A key that arrives before a copy keeps its place ahead of
+  it, a lone key is still its key, a held character beside pasted text is typed
+  rather than run as a command, and a Backspace or a Ctrl chord queued with a
+  pasted block acts after the text lands (#529, #675).
+
+- **The command line describes what it does, and refuses what it cannot.** The
+  documented `session-start` example was missing its required `--directory`, and
+  the guard that reads the README ran each line with a trailing `--help`, which
+  clap answers before it enforces required arguments; it now parses every
+  documented command with the binary's own parser. An unknown `--scope`,
+  `--type` or `--status` — and the semantic scan's knobs without `--semantic`, a
+  zero thread count or timeout — is a usage error instead of being folded or
+  accepted and ignored. `conflicts scan --max-insert 0` inserts nothing, where a
+  `.max(1)` had turned it into one. `session-end` on an ended session keeps the
+  summary it has instead of overwriting it (without `--summary` it stays a
+  no-op, as a twice-run stop hook needs), an empty session delete reports the
+  prompts it removed, and `prompt`/`export` with a project the store has never
+  held are refused rather than inventing the name or writing an empty export.
+  The deleted-memory error no longer sends a terminal reader to
+  `mem_get_observation`, which only the MCP door has, and `conflicts --help` no
+  longer promises judging that only `scan --semantic` performs (#516).
+
+- **A malformed `cloud.json` no longer takes the memory tools away.** `leteo
+  mcp` and `leteo serve` loaded the cloud client configuration at start and
+  propagated its parse error, so a typo in an optional feature's file — `"60"`
+  where a number was expected, or one stray comma — exited before any tool
+  existed, with the reason on a stream most hosts hide. Both servers start
+  without replication now; the reason is a `cloud_config` check in
+  `leteo doctor` and `mem_doctor` (a warning: the store is healthy and every
+  memory tool works), and a line in the session's opening block (#504).
+
+- **The report of a broken `cloud.json` is read from the same load that turns
+  replication off.** The servers caught `ClientConfig::load`'s error and logged
+  it, while `doctor` and the opening block read and parsed the file a second
+  time on their own, so the two could describe different failures or disagree
+  about whether there was one. `load` now returns a typed error whose sentence
+  names the file and whether it could not be read or parsed, and `problem`
+  formats that one call. A directory at the path and a file that is not JSON
+  have each a test now, in the client, in `doctor` and in the opening block
+  (#667).
+
+- **A killed hook no longer leaves debris, half a capture, or a payload it
+  read as empty.** The sweep asked for a `nudge` extension, so the
+  `.K2.nudge.tmp.99158.0` files a SIGKILL leaves between a state file's create
+  and its rename were never removed; the test it now applies is the one the
+  writer states, `files::is_temporary_for`. A `subagent-stop` capture is written
+  to the spool before the store is asked to keep it and the entry is settled
+  once the capture lands, so a kill between two learnings leaves the whole text
+  for the next drain instead of the part it committed. And a payload that starts
+  with a UTF-8 byte-order mark — which PowerShell writes on some Windows
+  configurations — parses, where every hook used to run as an empty payload and
+  lose the prompt (#501).
+
+- **`mem_update` keeps the memory it was asked to change.** An unknown `type`
+  used to fold onto `discovery` silently, so a decision lost the review date
+  that brings it back; an update names a memory that already exists, so the
+  word is refused and nothing moves, while the documented synonyms (`bug`,
+  `design`, …) still fold as they do on a save. An unknown `scope` folds onto
+  `project` and is now reported in `hint`, as `mem_save` already did. An update
+  that asks for exactly what is stored writes nothing: `revision_count` and
+  `updated_at` stay put, no version is recorded, and the reply says so instead
+  of counting a revision nobody performed. The unnamed-summary hint now names
+  the rule that rejected its first line — not a heading, not a bare date, at
+  least four words — and the server instructions say the same (#496).
+
+- **A merge refuses the state `doctor` rejects, and the other quiet losses
+  beside it.** Merging two projects that each hold a memory under one topic key
+  used to count the collision, commit anyway and leave a store `doctor` calls
+  unhealthy, with one of the pair unreachable by its own key for good; the merge
+  now refuses before it commits and names the keys, and nothing moves. A merge
+  from a name the store has never held answered success with an empty
+  `sources_merged`, which reads as a fold with nothing to do; it answers
+  `project not found`, as every other door does. Consolidating a pinned memory
+  left the replacement unpinned while the hidden source kept the pin, so the
+  opening block lost its Pinned section; a pin now follows the replacement. And
+  a soft project delete removes the project's prompts permanently — prompts have
+  no tombstone to be restored from — which the reply
+  (`prompts_removed_permanently`) and the help now say instead of leaving it to
+  be discovered (#515).
+
+- **A backup no longer restores a memory that was hard-deleted.** An export
+  taken before the delete still held the memory, and importing it brought the
+  memory back — with its earlier revisions — under a new id, while
+  `observation_deletions` held the tombstone saying it had been removed on
+  purpose. Import now refuses an observation the store records as deleted, and
+  the versions of one, which is the check the replication path already made; an
+  export carries both tombstone tables — memory deletions and prompt deletions,
+  the second of which the import already read and the export never wrote — and
+  an import restores them, so a round trip into an empty store keeps every
+  deletion and cannot resurrect what arrives later from an older copy (#514).
+
+- **`doctor` reports on a store it cannot open, and no read creates one.**
+  A malformed store made the schema pass fail, so `doctor` exited non-zero with
+  an empty standard output and a line of SQLite's text — the one command that
+  has to keep failing loudly said nothing — while `search` answered from the
+  same file. When the ordinary open refuses the store it now diagnoses over a
+  connection that writes nothing: `PRAGMA integrity_check` runs as one check,
+  the file and its damage are named, and the checks that could not run are
+  absent rather than passed. Two checks are new and answer the questions the
+  others depend on: `store_readable` (the file would not be read) and
+  `store_writable` (the file is read-only, named as that rather than as four
+  broken full-text indexes). A path with no store is reported as that — a note,
+  because a fresh install has no memories yet and the report still answers the
+  model check the install scripts ask of it — instead of being created and
+  called healthy; a file emptied of its schema is reported as damage, and
+  `--repair` on a store it cannot open still returns the diagnosis and says the
+  repair did not run. A store this build refuses for its *version* — stamped by
+  a newer Leteo, carrying the pre-release numbering, or an Engram database — is
+  not damage and keeps its refusal instead: the write-free connection would
+  read it, pass every check and call it healthy while `search` and `save`
+  refuse it. Reads (`search`, `recent`, `timeline`, `context`,
+  `export`, `obsidian-export`, `stats`, `projects list` and the conflict
+  listings) open what is there and refuse when nothing is, so a mistyped
+  `--data-dir` says so instead of answering `[]` against a store it just made
+  (#513).
+- **An uninstall with nothing to remove is complete.** `leteo uninstall --yes`
+  on a machine where the data directory does not exist reported the removal as
+  partial and exited 1 — `"data_removed": false` beside `"remaining": []` —
+  because the call that removes the directory is guarded by `exists()` and
+  `data_removed` kept its initial value when there was nothing to remove. The
+  install scripts end in `uninstall --yes`, so a person who installed Leteo and
+  uninstalled it before saving a memory was told it had failed (#654).
+
+- **The MCP surface stops answering cases its siblings answer differently.**
+  `mem_session_start` on an existing id naming another project now answers
+  `session_project_mismatch`, as the write door already did, instead of
+  returning the session while dropping the name it was given; `mem_session_end`
+  accepts `expected_project` and refuses another project's session, like pin,
+  update and delete; `observation` and `id` are input-only aliases of `content`
+  and `observation_id`, so sending both is refused rather than one silently
+  winning; `SaveOutput.hint` says that `mem_session_summary` sets it; and a
+  project listing that failed answers as a store failure instead of
+  `unknown_project` with no alternatives (#465).
+- **Cursor reads the memory protocol from a rule it always applies.** The
+  protocol was written to `~/.cursor/leteo-memory-protocol.md`, beside
+  `mcp.json`, where Cursor's rules system never looked: user rule files live in
+  `~/.cursor/rules`, and a plain `.md` is skipped for carrying no frontmatter.
+  `leteo setup cursor` now writes
+  `~/.cursor/rules/leteo-memory-protocol.mdc` with `alwaysApply: true`, so the
+  agent gets the protocol instead of a file nobody opens. Antigravity's and
+  Command Code's paths were checked against their own documentation and are
+  unchanged (#470).
+- **OpenCode no longer records its opening block as read.** The plugin asks for
+  the session opening once and appends it to the system prompt of one model
+  request; the host rebuilds that prompt for the next request without it. The
+  hook was not told, so it recorded all thirty memories as shown and no later
+  hint in that session could name them again. `session-start` and
+  `post-compaction` now pass `transient_hints`, as the Pi plugin already did
+  (#502).
+- **A peer's older edit no longer revives a soft-deleted memory.** The
+  replicated upsert cleared `deleted_at` unconditionally, so an edit queued
+  before the delete brought the memory back — into search and into the opening
+  block — on the machine that deleted it, while the peer that had already
+  applied the delete went on holding it as gone. An arriving upsert whose
+  `updated_at` is not strictly newer than the local delete now leaves the row
+  alone, which is the answer the prompt tombstone already gives (#506).
+- **`mem_compare` refuses what its sibling tools refuse, and names which memory
+  a replacement hides.** A verdict could be filed about a soft-deleted memory, a
+  memory could be judged against the no-op verdict with itself at both ends, and
+  a replacement reply never said which memory was replaced. Both ends must now
+  be live and distinct on every verdict, the no-op included; a replacement
+  reply names `superseding_id` and `superseded_id` as the integer ids it was
+  given; `not_conflict` answers without an empty `sync_id`; and a verdict
+  citing a session this store does not hold is refused with
+  `session_not_found` (#507).
+- **The generated-block guard compares the bytes the page holds, and watches
+  every block it carries.** The digest was taken over LF text and the page was
+  written with `write_text`, which turns every `\n` into the platform separator
+  on Windows: a faithful regeneration there recorded a digest its own guard
+  could not match. Both writes now take the bytes they were given. The guard
+  also required only that the list of blocks was non-empty, so deleting an entry
+  stopped that block being watched and the suite still passed; it now requires
+  every `BEGIN GENERATED` marker on the page to be named by an entry, and its
+  comparison is a function with a test that tampers with a block, takes an end
+  marker away and leaves one unwatched — each must be reported. The
+  `write_generated` docstring and `tools/README.md` no longer claim an atomicity
+  two writes do not have (#521).
+- **A `find` whose occurrences overlap is refused as ambiguous.** `mem_update`
+  counts the spans a `find` names so that one naming more than one changes
+  nothing, and it counted with `str::matches`, which does not overlap: `111` in
+  `1111` counted once and the first was replaced, although the published
+  description promises the refusal. The count now advances one character past
+  each match's start, so `111` in `1111` is two and the edit is refused (#450).
+- **A fragment of a shouted Spanish word finds its title.** The substring stage
+  — the last resort for the middle of a word somebody half-remembers — lowered
+  the title with SQLite's `lower()`, which folds ASCII only, and compared it
+  against a term Rust had lowercased in full: `guració` could not find
+  `CONFIGURACIÓN`, and no earlier stage could either, so the memory was
+  unreachable. Both sides now go through one `leteo_fold` function registered on
+  the connection. Nothing else moved: `tools/memory-bench/precision.py` puts the
+  merge base and this binary side by side and every question keeps its rank —
+  hit@1 0.928 on the ratchet corpus and 0.964 on the comparison corpus at both
+  limits, MRR unchanged — while the ratchet's two breaches (Spanish MRR, empty
+  answers) reproduce identically on the merge base (#449).
+- **Two repositories whose names are one no longer share a project.** A
+  checkout's project name is its remote's last segment, so `acme/api` and
+  `otra/api` both answered `api`: the second one's opening block listed the
+  first one's memories and its saves joined them. Every session now records the
+  folded remote it was opened in — `host/owner/name`, so
+  `git@host:owner/name.git` and `https://host/owner/name` are one identity — and
+  a second, different remote found under a name is filed under `owner-name`
+  (`otra-api`), with the repository that holds the plain name named in the
+  reply and in the hook's warning. No existing project is renamed: the name its
+  sessions already carry stays, and a directory whose remote changed keeps its
+  own name, because its rows say where they were opened. A name written by
+  hand, a bare folder and a fork in one directory make no claim either way
+  (#500).
+- **A title, a session id, a project name and a topic key each have one
+  published bound.** The title took the body's `max_observation_length`, so
+  `mem_save` with a 60,000-character title answered with 50,319 bytes and every
+  search that returned the row paid for it; it is cut at 1024 bytes now, the
+  number its schema description states, and `mem_save` and `mem_update` report
+  the cut in `title_storage_truncation` beside the body's. A session id over
+  128 bytes, blank, or holding a control character is refused at
+  `mem_session_start`, the hooks and the replicated session upsert — a cut id
+  names a different session, and a 10,000-character one named a state file no
+  filesystem accepts. A project name is refused the same way where it is
+  declared, and cut at 128 at the doors that cannot refuse — prompts, JSON
+  import, Engram adoption and replication, where an error retries the same
+  mutation for ever and the cursor cannot advance — so one project stays under
+  one name. Topic keys keep the 120 bytes the normaliser already applied, now
+  named and published (#493).
+- **Installing or uninstalling Leteo on Windows leaves the rest of the user
+  PATH exactly as it was.** Both scripts read the value with
+  `[Environment]::GetEnvironmentVariable('Path','User')`, which hands back every
+  `%VAR%` already expanded, and wrote it back through `SetEnvironmentVariable`,
+  which stores plain text. Measured on `windows-latest` under both Windows
+  PowerShell 5.1 and PowerShell 7: `%USERPROFILE%\.cargo\bin;...` came back as
+  `C:\Users\runneradmin\.cargo\bin;...` and the value's kind changed from
+  `ExpandString` to `String`, so every entry naming a variable stopped following
+  it. They now read `HKCU:\Environment` with `DoNotExpandEnvironmentNames` and
+  write it back exactly as it was read and with the kind it had — empty entries
+  included, which are the user's — except that an empty value no longer gets a
+  leading `;` from the entry being added. The windows legs of CI run the real
+  scripts against a release archive they build and serve locally, under both
+  engines (#448).
+- **A cloud failure's body is read under the bound a success is, and an
+  environment token is never written to `cloud.json`.** `checked_response` read
+  a non-success body with `text()`, which buffers whatever arrives: a broken
+  server answering a request that had already failed with more than the client
+  will ever read from a success filled its memory and the `last_error` stored
+  for it. The body now goes through `read_bounded` at the same limit, and one
+  over it is reported by the sentence that says so. Separately,
+  `ClientConfig::load` copies `LETEO_CLOUD_TOKEN` into the configuration so the
+  client can use it, and `cloud enroll` / `cloud config set` wrote the whole
+  struct back — putting a credential someone had deliberately kept off disk
+  into `cloud.json`. `save` now leaves it out, and `--token` is the one thing
+  that puts a token in the file (#447).
+- **A semantic conflict scan honours `--since` and refuses `--apply`.** The mode
+  that spends a model call per pair ignored `--since`, so a caller who bounded
+  the work paid for every memory in the project, and it ignored `--apply`, so
+  `conflicts scan --apply` — with `LETEO_AGENT_CLI` set in the environment —
+  returned a preview and applied nothing. The bound now goes to `collect_pairs`
+  with the same comparison the word-mode scan makes in SQL, and `--apply`
+  beside `--semantic` is refused with the flag that runs it (`--yes`) (#446).
+- **`leteo consolidate` files its result in a session of the sources' project.**
+  The replacement takes its project from the first source, and the session was
+  resolved from the working directory: a merge of one project's memories run
+  inside another put the result in a conversation of the directory it ran from,
+  where the next agent to read it met a memory about something else. The
+  session is now resolved from the sources' project, which also lets the command
+  run where no project can be detected — it used to refuse with advice to pass
+  a `--project` flag it does not have (#445).
 - **A `doctor` check that cannot run no longer takes the report with it.** The
   `memory_language` check and the repairs around it used `?` where every sibling
   wraps the failure, so one row `leteo_memory_language` cannot read — a title
@@ -126,7 +437,7 @@ All notable changes to Leteo are documented in this file.
   it is schemas and instructions, 7,910 with the session start), the August
   finding that the agent without memory answers confidently was stated as
   November's, when it said it could not find it, and "Engram and two other
-  engines" faced a table holding four. The MCP badge said 22 tools where the
+  engines" faced a table holding four measured rows. The MCP badge said 22 tools where the
   router serves 23, and a test now reads both halves of it against
   `list_all()`. `compare.py` records the digest of each block it writes in
   `docs/comparison.generated.json`, and a guard refuses a page whose block is

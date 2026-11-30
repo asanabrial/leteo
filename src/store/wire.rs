@@ -27,6 +27,7 @@ struct SyncSessionPayload {
     pub(super) id: String,
     pub(super) project: String,
     pub(super) directory: String,
+    pub(super) remote: String,
     pub(super) started_at: String,
     pub(super) ended_at: Option<String>,
     pub(super) summary: Option<String>,
@@ -216,6 +217,13 @@ fn apply_session_upsert_tx(
     if payload.id.trim().is_empty() {
         return Err(invalid_parameter("session sync payload id is required"));
     }
+    // The id is the row key and a peer's memories already point at it, so it
+    // is taken as it arrives. Refusing it here is not a door a caller can
+    // answer: `apply_pulled_sync_mutation` fails the whole pull on any error
+    // and does not advance the cursor, so the next attempt fetches the same
+    // page and fails identically. A name only becomes a state file when this
+    // machine's own hook resolves it, and no hook names a peer's session.
+    //
     // The project, spelled the way this store spells it. `create_session`
     // normalises and this did not, so a session sent as `Leteo` was stored as
     // `Leteo` — and every query that narrows by project compares against the
@@ -225,26 +233,39 @@ fn apply_session_upsert_tx(
     //
     // The third of these found today. The observation path had it, was fixed,
     // and neither of its two siblings was looked at.
-    let project = normalize::project(&payload.project);
+    let project = normalize::adopted_project(&payload.project);
     // And the summary, which nothing normalised on either path: see
     // `normalize::session_summary`.
     let summary = normalize::session_summary(payload.summary.as_deref(), max_content_bytes);
+    // A peer that predates the column sends nothing, and an empty value is not
+    // a claim: it must not erase the remote this store already recorded for
+    // the same session id, or the collision would resolve differently on the
+    // two machines. A value that is too long to be a remote is treated the same
+    // way as no value, by the same bound the local door applies.
+    let remote = payload.remote.trim();
+    let remote = if remote.len() <= crate::project::REMOTE_MAX_BYTES {
+        remote
+    } else {
+        ""
+    };
     tx.execute(
-        "INSERT INTO sessions (id, project, directory, started_at, ended_at, summary)
-         VALUES (?1, ?2, ?3, COALESCE(NULLIF(?4, ''), datetime('now')), ?5, ?6)
+        "INSERT INTO sessions (id, project, directory, started_at, ended_at, summary, remote)
+         VALUES (?1, ?2, ?3, COALESCE(NULLIF(?4, ''), datetime('now')), ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET
              project = excluded.project,
              directory = excluded.directory,
              started_at = COALESCE(NULLIF(excluded.started_at, ''), sessions.started_at),
              ended_at = COALESCE(excluded.ended_at, sessions.ended_at),
-             summary = COALESCE(excluded.summary, sessions.summary)",
+             summary = COALESCE(excluded.summary, sessions.summary),
+             remote = COALESCE(NULLIF(excluded.remote, ''), sessions.remote)",
         params![
             payload.id,
             project,
             crate::project::recordable_directory(&payload.directory),
             payload.started_at,
             payload.ended_at,
-            summary
+            summary,
+            remote
         ],
     )?;
     Ok(())
@@ -305,7 +326,8 @@ fn apply_observation_upsert_tx(
     }
     let existing = tx
         .query_row(
-            "SELECT id, revision_count, duplicate_count, last_seen_at, created_at, updated_at
+            "SELECT id, revision_count, duplicate_count, last_seen_at, created_at, updated_at,
+                    deleted_at
              FROM observations WHERE sync_id = ?1 ORDER BY id DESC LIMIT 1",
             [&payload.sync_id],
             |row| {
@@ -316,6 +338,7 @@ fn apply_observation_upsert_tx(
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
@@ -347,15 +370,37 @@ fn apply_observation_upsert_tx(
     } else {
         payload.updated_at
     };
+    // A soft delete is this store's decision, and a peer's edit queued before
+    // it does not outrank it. The update below clears `deleted_at`
+    // unconditionally, so such an edit brought the memory back to search and to
+    // the opening block on this machine only: the peer had already applied the
+    // delete, and the two stores disagreed from then on.
+    //
+    // `updated_at` is the delete's own clock — `delete_observation` writes the
+    // same value into both columns — so comparing the arriving edit with the
+    // local `deleted_at` is comparing the two writes. Only a strictly newer
+    // edit may revive the memory; equal is not newer, which is the answer
+    // `apply_prompt_upsert_tx` gives its tombstone and the one equality has to
+    // keep: two stores that clamp the same second must land on the same state.
+    if let Some((.., Some(deleted_at))) = &existing
+        && normalize_comparable_timestamp(&updated_at) <= normalize_comparable_timestamp(deleted_at)
+    {
+        return Ok(());
+    }
     // The same rules a local save goes through. This path used to normalise on
     // its own and had fallen behind on five of them, so a memory arriving over
     // the wire kept its private tags, ignored the length cap, and could put back
     // the very type the canonical-types migration had folded away.
+    // The project goes through the lossy door first, for the reason the
+    // session's does: a pull fails as a whole and retries the same mutation, so
+    // a name this store cannot hold stops the peer's sync for ever instead of
+    // being refused to somebody who could fix it.
+    let project = payload.project.as_deref().map(normalize::adopted_project);
     let (kind, title, content, project, scope, topic_key, normalized_hash) = normalize::fields(
         &payload.kind,
         &payload.title,
         &payload.content,
-        payload.project.as_deref(),
+        project.as_deref(),
         &payload.scope,
         payload.topic_key.as_deref(),
         max_content_bytes,
@@ -487,7 +532,7 @@ fn apply_observation_version_upsert_tx(
     } else {
         payload.replaced_at
     };
-    let title = normalize::title(&payload.title, max_content_bytes);
+    let title = normalize::title(&payload.title);
     let content = normalize::stored_content(&payload.content, max_content_bytes).0;
     crate::store::observations::snapshot_observation_version_tx(
         tx,

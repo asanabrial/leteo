@@ -102,6 +102,98 @@ fn an_update_cannot_reintroduce_a_synonym_or_blank_a_title() {
 }
 
 #[test]
+fn an_update_that_asks_for_what_is_stored_writes_nothing() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut input = observation("s1", "A decision worth keeping", "the pool leaked once");
+    input.kind = "decision".to_owned();
+    let saved = store.add_observation(input).unwrap().observation;
+    let before = store.get_observation(saved.id).unwrap();
+    assert!(before.review_after.is_some(), "{before:?}");
+
+    // Every field, at the value it already holds. A save that named the same
+    // words would be a revision; an update that names them asks for nothing.
+    let outcome = store
+        .update_observation_with_replaced(
+            saved.id,
+            None,
+            UpdateObservation {
+                kind: Some("decision".to_owned()),
+                title: Some("A decision worth keeping".to_owned()),
+                content: Some("the pool leaked once".to_owned()),
+                project: Some("leteo".to_owned()),
+                scope: Some("project".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(outcome.unchanged, "{outcome:?}");
+    assert!(outcome.replaced.is_none(), "nothing was replaced");
+    let after = store.get_observation(saved.id).unwrap();
+    assert_eq!(
+        after.revision_count, before.revision_count,
+        "a no-op update counted a revision: {after:?}"
+    );
+    assert_eq!(after.updated_at, before.updated_at, "and moved its date");
+    assert_eq!(
+        after.review_after, before.review_after,
+        "a decision keeps the review date it had"
+    );
+    assert!(
+        store
+            .observation_versions(&saved.sync_id)
+            .unwrap()
+            .is_empty(),
+        "a no-op leaves no version behind"
+    );
+    assert!(
+        store
+            .find_candidates(saved.id, Default::default())
+            .unwrap()
+            .is_empty(),
+        "and nothing to judge"
+    );
+
+    // A synonym that folds onto the stored kind is the same answer. The save
+    // path writes this word as `bugfix`; asking for it again is not a change.
+    let mut input = observation("s1", "Fixed the leak", "the pool leaked");
+    input.kind = "bugfix".to_owned();
+    let folded = store.add_observation(input).unwrap().observation;
+    let outcome = store
+        .update_observation_with_replaced(
+            folded.id,
+            None,
+            UpdateObservation {
+                kind: Some("bug".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(outcome.unchanged, "{outcome:?}");
+    assert_eq!(
+        store.get_observation(folded.id).unwrap().revision_count,
+        folded.revision_count
+    );
+
+    // And a real edit still is one.
+    let outcome = store
+        .update_observation_with_replaced(
+            saved.id,
+            None,
+            UpdateObservation {
+                title: Some("A decision worth keeping, revised".to_owned()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(!outcome.unchanged, "{outcome:?}");
+    assert_eq!(
+        store.get_observation(saved.id).unwrap().revision_count,
+        before.revision_count + 1
+    );
+}
+
+#[test]
 fn a_type_synonym_is_folded_so_the_documented_filter_finds_it() {
     let (_temp, mut store) = store();
     store.create_session("s1", "Leteo", "C:/repo").unwrap();
@@ -647,6 +739,13 @@ fn recent_sessions_and_timeline_follow_activity_and_session_boundaries() {
     assert_eq!(timeline.before_total + timeline.after_total + 1, 3);
     assert_eq!(timeline.session_info.unwrap().id, "s1");
 
+    // The listing is the sessions with a summary; without one there is no line
+    // to print, whatever the session recorded.
+    store
+        .end_session("s1", Some("The session both memories were written in"))
+        .unwrap();
+    store.end_session("s2", Some("The other session")).unwrap();
+
     let sessions = store.recent_sessions(None, Some(10)).unwrap();
     assert_eq!(sessions[0].id, "s1");
     assert_eq!(sessions[0].observation_count, 3);
@@ -714,6 +813,14 @@ fn deleting_a_project_soft_deletes_observations_and_keeps_sessions() {
             .is_empty()
     );
 
+    // Prompts have no tombstone to be restored from, so the soft delete
+    // removed them for good — and says so, because "soft" is the word that
+    // makes somebody expect the opposite (#515).
+    assert!(
+        result.prompts_removed_permanently,
+        "a soft delete that took the prompts says so: {result:?}"
+    );
+
     let hard = store.delete_project("leteo", true).unwrap();
     assert!(hard.hard_delete);
     assert_eq!(hard.sessions_deleted, 1);
@@ -722,6 +829,26 @@ fn deleting_a_project_soft_deletes_observations_and_keeps_sessions() {
         store.delete_project("leteo", false),
         Err(StoreError::ProjectNotFound(_))
     ));
+}
+
+#[test]
+fn a_hard_project_delete_removes_the_prompts_it_names() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_prompt(AddPrompt {
+            session_id: "s1".to_owned(),
+            content: "a prompt in a project that is being erased".to_owned(),
+            project: Some("leteo".to_owned()),
+        })
+        .unwrap();
+
+    let result = store.delete_project("leteo", true).unwrap();
+    assert_eq!(result.prompts_deleted, 1, "{result:?}");
+    assert!(
+        !result.prompts_removed_permanently,
+        "a hard delete removes everything by name, so nothing went behind the caller: {result:?}"
+    );
 }
 
 #[test]
@@ -1132,6 +1259,156 @@ fn a_superseded_memory_does_not_swallow_an_identical_save() {
     );
 }
 
+/// A live copy of a topic key beats a hidden one that is newer.
+///
+/// The lookup reads the same narrowing the listings apply and orders a hidden
+/// match last, which is the whole reason it asks two columns instead of
+/// filtering the hidden row out: with two rows under one key, one hidden and one
+/// shown, the save has to land on the copy a person can see. Age alone would
+/// pick the hidden row — the one #410 exists to keep from being rewritten.
+///
+/// Two rows under one key take three saves: the first writes it, the second
+/// (after a `supersedes` hid the first) writes a new live copy and names the
+/// hidden one, and the hidden one is then made the newest by hand, because no
+/// save can leave it that way.
+#[test]
+fn a_live_copy_of_the_topic_key_wins_over_a_hidden_one() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut first = observation("s1", "Rate limits per API key", "token bucket in Redis");
+    first.topic_key = Some("architecture/rate-limit".to_owned());
+    let hidden = store.add_observation(first).unwrap().observation;
+    let newer = store
+        .add_observation(observation(
+            "s1",
+            "Rate limits revised",
+            "sliding window now",
+        ))
+        .unwrap()
+        .observation;
+    store
+        .judge_by_semantic(crate::memory::model::JudgeBySemanticParams {
+            source_id: newer.sync_id.clone(),
+            target_id: hidden.sync_id.clone(),
+            relation: "supersedes".to_owned(),
+            confidence: Some(0.9),
+            reasoning: Some("replaced".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut second = observation("s1", "Rate limits per tenant", "sliding window in Redis");
+    second.topic_key = Some("architecture/rate-limit".to_owned());
+    let live = store.add_observation(second).unwrap().observation;
+    assert_ne!(live.id, hidden.id);
+
+    // The hidden row is now the newest of the two under the key. A save cannot
+    // leave it that way — the lookup refuses to revise it — so the timestamps
+    // move by hand, as elsewhere in this module.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET updated_at = datetime('now', '+1 minute') WHERE id = ?1",
+            [hidden.id],
+        )
+        .unwrap();
+
+    let mut third = observation("s1", "Rate limits per client", "leaky bucket at the edge");
+    third.topic_key = Some("architecture/rate-limit".to_owned());
+    let outcome = store.add_observation(third).unwrap();
+
+    assert_eq!(
+        outcome.kind,
+        AddOutcomeKind::Revised,
+        "the save revises the copy the listing shows: {outcome:?}"
+    );
+    assert_eq!(
+        outcome.observation.id, live.id,
+        "the live row is the one revised, not the newer hidden one"
+    );
+    assert_eq!(
+        store.get_observation(hidden.id).unwrap().content,
+        "token bucket in Redis",
+        "the hidden copy is left exactly as it was"
+    );
+    assert_eq!(
+        store.get_observation(live.id).unwrap().content,
+        "leaky bucket at the edge",
+        "and the live one carries the new text"
+    );
+}
+
+/// A live repeat inside the dedupe window beats a hidden one that is newer.
+///
+/// The second lookup of the same save knows the same shape, and its ordering is
+/// separate code: an identical text within the window lands on the copy the
+/// listing shows and moves that copy's `duplicate_count`. A hidden row that is
+/// newer would take the count where nothing reads it, which is the loss the
+/// sibling test above guards when no live copy matches at all.
+#[test]
+fn a_live_repeat_wins_over_a_hidden_one_inside_the_window() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let hidden = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap()
+        .observation;
+    let newer = store
+        .add_observation(observation("s1", "Retries revised", "per request"))
+        .unwrap()
+        .observation;
+    store
+        .judge_by_semantic(crate::memory::model::JudgeBySemanticParams {
+            source_id: newer.sync_id.clone(),
+            target_id: hidden.sync_id.clone(),
+            relation: "supersedes".to_owned(),
+            confidence: Some(0.9),
+            reasoning: Some("replaced".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    // The identical save with the hidden row's copy named as overturned: the
+    // save is inserted, so a live row now holds the same text.
+    let live = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap()
+        .observation;
+    assert_ne!(live.id, hidden.id);
+
+    // The dedupe query orders and windows on `created_at`, so that is the column
+    // that has to make the hidden row the newer one.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET created_at = datetime('now', '+1 minute') WHERE id = ?1",
+            [hidden.id],
+        )
+        .unwrap();
+
+    let outcome = store
+        .add_observation(observation("s1", "Retries cap at three", "per host"))
+        .unwrap();
+
+    assert_eq!(
+        outcome.kind,
+        AddOutcomeKind::Deduplicated,
+        "the repeat lands on a row a listing shows: {outcome:?}"
+    );
+    assert_eq!(
+        outcome.observation.id, live.id,
+        "the live row takes the count, not the newer hidden one"
+    );
+    assert_eq!(
+        store.get_observation(live.id).unwrap().duplicate_count,
+        2,
+        "the live copy counted the repeat"
+    );
+    assert_eq!(
+        store.get_observation(hidden.id).unwrap().duplicate_count,
+        1,
+        "the hidden copy does not count a repeat it never showed"
+    );
+}
+
 #[test]
 fn the_same_memory_saved_long_afterwards_is_a_new_memory() {
     // Deduplication is bounded in time on purpose. Saving the identical thing
@@ -1250,6 +1527,35 @@ fn a_summary_the_recent_memories_no_longer_reach_is_still_found_by_its_session()
         [summary.id],
         "asked by session, the summary is reached however far back it is"
     );
+}
+
+/// A memory section asked for nothing lists nothing.
+///
+/// The floor of one here put a memory into `leteo context --limit 0`, while the
+/// tool truncated the same list to zero afterwards. A section is not a list's
+/// own page size: zero means leave it out.
+#[test]
+fn a_recent_memory_section_asked_for_nothing_lists_nothing() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "Leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "One memory", "the body"))
+        .unwrap();
+
+    assert!(
+        store
+            .recent_memories(Some("leteo"), None, 0)
+            .unwrap()
+            .is_empty(),
+        "zero is a request for none of the section"
+    );
+    assert_eq!(
+        store.recent_memories(Some("leteo"), None, 1).unwrap().len(),
+        1,
+        "and one is still one"
+    );
+    let (pinned, omitted) = store.pinned_observations(Some("leteo"), None, 0).unwrap();
+    assert!(pinned.is_empty() && omitted == 0);
 }
 
 /// The opening block never spends its budget on a memory it lists separately.
@@ -1723,16 +2029,6 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     let keys = ["familia/uno", "familia/dos", "otra/tres"];
     let mut live: Vec<i64> = Vec::new();
     let mut sync_ids: Vec<String> = Vec::new();
-    // What each merge admitted to leaving behind, by the project it merged
-    // into.
-    //
-    // A count belongs to one canonical project and is recomputed for it on
-    // every merge, so the latest report per project is the current truth and
-    // the total is their sum. Keeping the largest single report was the first
-    // version, and a seed that merged into two different names found it: four
-    // shared keys against a high-water mark of three. The code was right and
-    // the bookkeeping was mine.
-    let mut announced: std::collections::BTreeMap<String, i64> = Default::default();
 
     for step in 0..400_u64 {
         let roll = next() % 100;
@@ -1788,9 +2084,9 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
             90..=93 => {
                 let from = projects[(next() % projects.len() as u64) as usize];
                 let into = projects[(next() % projects.len() as u64) as usize];
-                if let Ok(merged) = store.merge_projects(&[from.to_owned()], into) {
-                    announced.insert(merged.canonical.clone(), merged.topic_key_collisions);
-                }
+                // A merge under a shared key is refused now (#515); the
+                // assertion after the run is what holds that it left nothing.
+                let _ = store.merge_projects(&[from.to_owned()], into);
             }
             // Judging a pair, sometimes one that is about to be deleted.
             _ => {
@@ -1880,25 +2176,15 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     }
     assert!(wrong.is_empty(), "review clocks: {wrong:?}");
 
-    // A topic key holds one live memory per project and scope — unless a merge
-    // put two projects' memories under the same name, which it may, and which
-    // it has to say it did. Saving cannot produce one: the revision path finds
-    // the existing memory by exactly that triple.
-    let doubled: i64 = store
-        .connection()
-        .query_row(
-            "SELECT COUNT(*) FROM (
-                 SELECT topic_key FROM observations
-                  WHERE deleted_at IS NULL AND topic_key IS NOT NULL
-                  GROUP BY topic_key, ifnull(project, ''), scope HAVING COUNT(*) > 1)",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let owned_up: i64 = announced.values().sum();
-    assert!(
-        doubled <= owned_up,
-        "{doubled} topic keys name two live memories and the merges owned up to {owned_up}          ({announced:?})"
+    // A topic key holds one live memory per project and scope. A merge used to
+    // be able to break that, counting the collisions in its reply; it refuses
+    // now, so no order of operations reaches the state (#515). Asked through
+    // the same count `doctor` reads rather than a second query that could drift
+    // from it.
+    let shared = crate::store::diagnostics::shared_topic_keys(store.connection(), None).unwrap();
+    assert_eq!(
+        shared, 0,
+        "a merge left {shared} topic keys naming two live memories"
     );
 
     // A relation whose end was hard-deleted is kept and marked, not removed:
@@ -1989,7 +2275,7 @@ fn one_order_of_operations(seed: u64, exhaustive: bool) {
     );
     assert_eq!(
         red.is_empty(),
-        doubled == 0,
+        shared == 0,
         "the check and the count disagree about whether a key is shared"
     );
 }
@@ -2093,6 +2379,13 @@ fn a_deleted_memory_is_told_apart_from_one_that_was_never_there() {
     assert!(
         said.contains("was deleted on") && said.contains("mem_get_observation"),
         "{said}"
+    );
+    // And where the command line can follow. The sentence named only the MCP
+    // tool, so `leteo timeline` on a tombstone sent a terminal reader to a tool
+    // their door does not have (#516).
+    assert!(
+        said.contains("no leteo command"),
+        "the sentence does not claim the command line can read it: {said}"
     );
 
     // And what it says about the way back is driven rather than asserted, which
@@ -3038,5 +3331,68 @@ fn a_revision_that_moves_a_memory_onto_another_projects_key_is_refused() {
         store.get_observation(mover.id).unwrap().project.as_deref(),
         Some("leteo"),
         "nothing moved"
+    );
+}
+
+/// A title is bounded by its own number on both write paths and on the wire.
+///
+/// The title used to share the body's fifty thousand bytes, so a 60,000-byte
+/// one was stored at 50,000 and answered whole: `mem_save` replied with 50,319
+/// bytes, and every search that returned the row paid for them.
+#[test]
+fn a_title_past_its_bound_is_cut_on_both_write_paths_and_on_the_wire() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let long = "palabra".repeat(10_000);
+    let bound = normalize::TITLE_MAX_BYTES;
+
+    let saved = store
+        .add_observation(observation("s1", &long, "body"))
+        .unwrap()
+        .observation;
+    assert!(saved.title.len() <= bound, "{}", saved.title.len());
+    assert!(saved.title.ends_with("... [truncated]"), "{}", saved.title);
+
+    let updated = store
+        .update_observation(
+            saved.id,
+            None,
+            UpdateObservation {
+                title: Some(long.clone()),
+                ..UpdateObservation::default()
+            },
+        )
+        .unwrap();
+    assert!(updated.title.len() <= bound, "{}", updated.title.len());
+
+    let mutation = SyncMutation {
+        seq: 11,
+        target_key: "cloud".to_owned(),
+        entity: "observation".to_owned(),
+        entity_key: saved.sync_id.clone(),
+        op: crate::sync::OP_UPSERT.to_owned(),
+        payload: serde_json::json!({
+            "sync_id": saved.sync_id,
+            "session_id": "s1",
+            "type": "bugfix",
+            "title": long,
+            "content": "body",
+            "project": "leteo",
+            "scope": "project",
+            "created_at": saved.created_at,
+            "updated_at": saved.updated_at,
+        })
+        .to_string(),
+        source: "remote".to_owned(),
+        project: "leteo".to_owned(),
+        occurred_at: saved.updated_at.clone(),
+        acked_at: None,
+    };
+    assert!(store.apply_pulled(&mutation).unwrap());
+    let replicated = store.get_observation(saved.id).unwrap();
+    assert!(
+        replicated.title.len() <= bound,
+        "a peer's title is bounded too: {}",
+        replicated.title.len()
     );
 }

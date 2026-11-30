@@ -7,7 +7,10 @@ impl Store {
     /// them, and optionally inserts the new pairs as pending relations.
     pub fn scan_project(&mut self, options: ScanOptions) -> Result<ScanResult, StoreError> {
         let project = normalize::project(&options.project);
-        let max_insert = options.max_insert.unwrap_or(100).max(1);
+        // Zero is a legitimate answer — "tell me whether there is anything to
+        // insert, and insert none of it" — and `.max(1)` turned it into one
+        // relation, which the command then reported beside `dry_run` (#516).
+        let max_insert = options.max_insert.unwrap_or(100);
         let mut result = ScanResult {
             project: project.clone(),
             dry_run: !options.apply,
@@ -165,14 +168,13 @@ impl Store {
             prompts: Vec::new(),
             relations: Vec::new(),
             observation_versions: Vec::new(),
-            // Leteo writes `0.1.0`, which has no tombstones. The field exists
-            // to read Engram 0.2.0's; producing them is not this build's job.
             prompt_tombstones: Vec::new(),
+            observation_tombstones: Vec::new(),
         };
 
         let session_sql = match project {
             Some(_) => {
-                "SELECT id, project, directory, started_at, ended_at, summary FROM sessions
+                "SELECT id, project, directory, started_at, ended_at, summary, remote FROM sessions
                  WHERE project = ?1 OR id IN (
                     SELECT session_id FROM observations
                     WHERE ifnull(project, '') = ?1 OR
@@ -186,7 +188,7 @@ impl Store {
                  ) ORDER BY datetime(started_at), id"
             }
             None => {
-                "SELECT id, project, directory, started_at, ended_at, summary FROM sessions
+                "SELECT id, project, directory, started_at, ended_at, summary, remote FROM sessions
                  ORDER BY datetime(started_at), id"
             }
         };
@@ -290,6 +292,48 @@ impl Store {
         };
         data.observation_versions = version_rows.collect::<Result<Vec<_>, _>>()?;
         drop(version_statement);
+        // Both tombstone tables. A backup is the store written down, and a
+        // deletion is part of the store: a file that carried only the surviving
+        // rows restored a hard-deleted memory the moment it was imported, with
+        // its versions, which is how a secret removed on purpose came back from
+        // the copy taken before the delete (#514). A prompt tombstone is scoped
+        // like the prompts it belongs to. A memory tombstone has no project to
+        // be scoped by — the row that held it is gone — so a project export
+        // carries all of them; a tombstone says "this id was deleted" and
+        // nothing about the memory, so a neighbouring project learns nothing
+        // more than that an id it does not hold is not there.
+        let prompt_tombstone_sql = match project {
+            Some(_) => {
+                "SELECT sync_id, ifnull(session_id, '') AS session_id, project, deleted_at
+                   FROM prompt_deletions
+                  WHERE ifnull(project, '') = ?1 OR
+                        (ifnull(project, '') = '' AND session_id IN
+                            (SELECT id FROM sessions WHERE project = ?1))
+                  ORDER BY deleted_at, sync_id"
+            }
+            None => {
+                "SELECT sync_id, ifnull(session_id, '') AS session_id, project, deleted_at
+                   FROM prompt_deletions ORDER BY deleted_at, sync_id"
+            }
+        };
+        let mut prompt_tombstone_statement = self.connection.prepare(prompt_tombstone_sql)?;
+        let prompt_tombstone_rows = match project {
+            Some(project) => {
+                prompt_tombstone_statement.query_map([project], map_prompt_tombstone)?
+            }
+            None => prompt_tombstone_statement.query_map([], map_prompt_tombstone)?,
+        };
+        data.prompt_tombstones = prompt_tombstone_rows.collect::<Result<Vec<_>, _>>()?;
+        drop(prompt_tombstone_statement);
+
+        let mut observation_tombstone_statement = self.connection.prepare(
+            "SELECT sync_id, deleted_at FROM observation_deletions
+              ORDER BY deleted_at, sync_id",
+        )?;
+        let observation_tombstone_rows =
+            observation_tombstone_statement.query_map([], map_observation_tombstone)?;
+        data.observation_tombstones = observation_tombstone_rows.collect::<Result<Vec<_>, _>>()?;
+        drop(observation_tombstone_statement);
         // Nothing was written, so ending the snapshot either way is equivalent;
         // committing states the intent.
         snapshot.commit()?;
@@ -699,6 +743,7 @@ impl Store {
             "DELETE FROM prompts WHERE ifnull(project, '') = ?1",
             [&project],
         )? as i64;
+        result.prompts_removed_permanently = !hard_delete && result.prompts_deleted > 0;
 
         if hard_delete {
             // Only the sessions that are now empty. A session belongs to one
@@ -995,6 +1040,14 @@ impl Store {
             ..MergeResult::default()
         };
 
+        // What already shares a key here, before a single row moves. A merge
+        // refuses the groups it creates or grows, not the ones it inherits: an
+        // older build counted a collision and committed it, and every later
+        // merge into that project was refused for a pair it had not touched
+        // (#661). Read inside the transaction and before the first write, so
+        // nothing can change between this answer and the one after the moves.
+        let shared_before = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;
+
         let names = merge_scope(&tx, sources, &canonical)?;
         if !names.is_empty() {
             let mut observation_ids = BTreeSet::new();
@@ -1086,12 +1139,47 @@ impl Store {
             result.sources_merged = names.into_iter().collect();
         }
 
-        // What the merge left sharing a name.
+        // What the merge itself did to the keys.
         //
-        // Counted after every source has moved rather than once per source: two
-        // sources can each bring a memory under the same key, and the collision
-        // only exists once both are in. See `MergeResult::topic_key_collisions`.
-        result.topic_key_collisions = super::diagnostics::shared_topic_keys(&tx, Some(&canonical))?;
+        // Asked after every source has moved, in the same transaction, rather
+        // than once per source: two sources can each bring a memory under the
+        // same key, and the group only exists once both are in. A merge that
+        // creates or grows such a group is refused and the transaction rolls
+        // back — the store `doctor` would call unhealthy is not one this command
+        // may produce, and which of the two memories is the real one is a
+        // judgment about their contents that a merge cannot make (#515).
+        //
+        // A group an older build left behind is not this merge's doing and does
+        // not refuse it; `doctor` keeps reporting it, and the remedy for it is
+        // the one that was always there (#661).
+        let shared_after = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;
+        let mut named: Vec<&String> = Vec::new();
+        for ((key, scope), count) in &shared_after {
+            let was = shared_before
+                .get(&(key.clone(), scope.clone()))
+                .copied()
+                .unwrap_or(0);
+            if *count > was {
+                named.push(key);
+            }
+        }
+        if !named.is_empty() {
+            named.sort();
+            named.dedup();
+            // One per key, matching the names beside it. The count used to be one
+            // per `(topic_key, scope)` group, so a merge that grew the same key in
+            // two scopes said "2 topic key(s)" and named one, leaving the reader to
+            // work out which of the two was real (#689). A key is what somebody
+            // fixes, and fixing it fixes both scopes.
+            let collisions = named.len() as i64;
+            let keys: Vec<&str> = named.iter().take(5).map(|key| key.as_str()).collect();
+            return Err(StoreError::MergeTopicKeys {
+                project: canonical.clone(),
+                collisions,
+                keys: keys.join(", "),
+            });
+        }
+        result.topic_key_collisions = 0;
 
         // Only when something actually moved: asking to merge a name nothing
         // holds into another name nothing holds changes nothing, and saying a
@@ -1205,7 +1293,16 @@ fn merge_scope(
                 moved.insert(name.clone());
             }
         }
-        if !moved.is_empty() {
+        if moved.is_empty() {
+            // A name the store has never held. The merge used to answer success
+            // with `sources_merged: []`, which reads as "the fold ran and had
+            // nothing to do" while `leteo delete project` answers `project not
+            // found` for the same name. Enrolment without rows is a name the
+            // store does hold, so it is not refused (#515).
+            if !is_enrolled(connection, &source)? {
+                return Err(StoreError::ProjectNotFound(source));
+            }
+        } else {
             moved.insert(source.clone());
             names.extend(moved);
         }

@@ -24,7 +24,7 @@ use crate::{
         AddObservation, AddOutcome, AddOutcomeKind, AddPrompt, Candidate, CandidateOptions,
         ConsolidateObservations, DoctorReport, ForeignKeyViolation, JudgeBySemanticParams,
         JudgeRelationParams, MergeResult, Observation, ObservationVersion, PassiveCapture,
-        PassiveCaptureResult, Prompt, Relation, SearchMode, SearchOptions, SearchResult, Session,
+        PassiveCaptureResult, Prompt, SearchMode, SearchOptions, SearchResult, Session,
         SessionSummary, Stats, TimelineEntry, TimelineResult, UpdateObservation, UpdateOutcome,
     },
     memory::normalize,
@@ -224,6 +224,7 @@ impl LeteoMcpServer {
                 project: session_project.clone(),
                 project_source: SOURCE_SESSION_PROJECT.to_owned(),
                 project_path: Some(session.directory).filter(|path| !path.is_empty()),
+                project_note: None,
             };
             return Ok(WriteSession {
                 id,
@@ -246,8 +247,9 @@ impl LeteoMcpServer {
         choice: ProjectChoice,
         detection: ProjectDetection,
     ) -> Result<WriteSession, CallToolResult> {
-        let (project, project_source) =
-            self.resolve_write_project(store, project, &detection, choice)?;
+        let settled = self.resolve_write_project(store, project, &detection, choice)?;
+        let project = settled.project.clone();
+        let project_source = settled.source.clone();
         // The person answered a drift refusal with the name the directory
         // resolves to, which says the other names recorded here are not this
         // directory's history. Nothing else could ever clear that refusal: the
@@ -274,6 +276,15 @@ impl LeteoMcpServer {
         // is the one a prompt is attributed within: one definition of "just
         // now" for both. Two agents working one project at once share the most
         // recent session, which is accepted and stated in the tool description.
+        // Only a name detection gave belongs to the directory's repository: a
+        // caller that named another project is writing about somewhere else,
+        // and stamping this checkout's remote on that session would claim a
+        // repository for a project it has nothing to do with.
+        let remote = if settled.is_about(&detection) {
+            crate::project::detected_remote(&detection).map(|remote| remote.key)
+        } else {
+            None
+        };
         let live = store
             .latest_active_session(
                 &project,
@@ -282,13 +293,35 @@ impl LeteoMcpServer {
             )
             .map_err(store_error)?;
         let id = match live {
-            Some(session) => session.id,
+            Some(session) => {
+                // A session a hook opened before this build has no remote, and
+                // this is the open where it can learn one. It keeps its
+                // project: the write joined it because that is the project.
+                if let Some(remote) = remote.as_deref()
+                    && session.remote.is_empty()
+                {
+                    store
+                        .create_session_with_remote(
+                            &session.id,
+                            &project,
+                            &session.directory,
+                            remote,
+                        )
+                        .map_err(store_error)?;
+                }
+                session.id
+            }
             None => {
                 let id = manual_session_id(&project);
-                let recorded = crate::project::session_directory(&project, &detection, &directory);
-                store
-                    .create_session(&id, &project, recorded)
-                    .map_err(store_error)?;
+                let recorded =
+                    crate::project::session_directory(&project, &settled.detection, &directory);
+                match remote.as_deref() {
+                    Some(remote) => {
+                        store.create_session_with_remote(&id, &project, recorded, remote)
+                    }
+                    None => store.create_session(&id, &project, recorded),
+                }
+                .map_err(store_error)?;
                 id
             }
         };
@@ -296,6 +329,7 @@ impl LeteoMcpServer {
             project: project.clone(),
             project_source,
             project_path: Some(directory).filter(|path| !path.is_empty()),
+            project_note: settled.warning.clone(),
         };
         Ok(WriteSession {
             id,
@@ -312,13 +346,14 @@ impl LeteoMcpServer {
         requested: Option<String>,
         detection: &ProjectDetection,
         choice: ProjectChoice,
-    ) -> Result<(String, String), CallToolResult> {
+    ) -> Result<crate::project::SettledProject, CallToolResult> {
         let detected = normalize::project(&detection.project);
         let requested = requested.map(|project| normalize::project(&project));
 
         let Some(requested) = requested else {
             if let Some(default_project) = &self.default_project {
-                return Ok((
+                return Ok(crate::project::SettledProject::chosen(
+                    detection,
                     default_project.clone(),
                     crate::project::SOURCE_PROCESS_OVERRIDE.to_owned(),
                 ));
@@ -327,7 +362,13 @@ impl LeteoMcpServer {
                 if let Some(drifted) = self.recorded_directory_detection(store, detection)? {
                     return Err(self.project_detection_error(&drifted));
                 }
-                return Ok((detected, detection.source.clone()));
+                // The silent pick is where a name another repository already
+                // holds is settled: `acme/api` and `otra/api` both answer
+                // `api`, and the second one files under a name of its own
+                // rather than joining the first one's memories.
+                return store
+                    .settle_detected_project(detection)
+                    .map_err(store_error);
             }
             return Err(self.project_detection_error(detection));
         };
@@ -339,7 +380,8 @@ impl LeteoMcpServer {
         }
         if detected.is_empty() {
             let project = self.accept_ambiguous_choice(&requested, detection, choice)?;
-            return Ok((
+            return Ok(crate::project::SettledProject::chosen(
+                detection,
                 project,
                 SOURCE_USER_SELECTED_AFTER_AMBIGUOUS_PROJECT.to_owned(),
             ));
@@ -376,26 +418,36 @@ impl LeteoMcpServer {
                         json!({ "available_projects": drifted.available_projects }),
                     ));
                 }
-                return Ok((
+                return Ok(crate::project::SettledProject::chosen(
+                    detection,
                     requested,
                     SOURCE_USER_SELECTED_AFTER_AMBIGUOUS_PROJECT.to_owned(),
                 ));
             }
-            return Ok((requested, detection.source.clone()));
+            return Ok(crate::project::SettledProject::chosen(
+                detection,
+                requested,
+                detection.source.clone(),
+            ));
         }
         if self
             .default_project
             .as_deref()
             .is_some_and(|default_project| default_project == requested)
         {
-            return Ok((
+            return Ok(crate::project::SettledProject::chosen(
+                detection,
                 requested,
                 crate::project::SOURCE_PROCESS_OVERRIDE.to_owned(),
             ));
         }
         let known = store.project_exists(&requested).map_err(store_error)?;
         if known {
-            return Ok((requested, SOURCE_KNOWN_PROJECT.to_owned()));
+            return Ok(crate::project::SettledProject::chosen(
+                detection,
+                requested,
+                SOURCE_KNOWN_PROJECT.to_owned(),
+            ));
         }
         // A name this very directory was recorded under is one the drift gate
         // itself offers as a candidate and `passive_capture_project` files under
@@ -407,12 +459,16 @@ impl LeteoMcpServer {
             .recent_projects_in_directory(&detection.path, &detected)
             .map_err(store_error)?;
         if recorded_here.contains(&requested) {
-            return Ok((requested, SOURCE_KNOWN_PROJECT.to_owned()));
+            return Ok(crate::project::SettledProject::chosen(
+                detection,
+                requested,
+                SOURCE_KNOWN_PROJECT.to_owned(),
+            ));
         }
         Err(unknown_project_error(
             &requested,
             &detected,
-            store.list_project_names().unwrap_or_default(),
+            store.list_project_names(),
         ))
     }
 
@@ -438,11 +494,15 @@ impl LeteoMcpServer {
         store: &Store,
         explicit_project: Option<String>,
         detection: &ProjectDetection,
-    ) -> Result<String, CallToolResult> {
+    ) -> Result<crate::project::SettledProject, CallToolResult> {
         if let Some(project) = explicit_project {
             let project = normalize::project(&project);
             if !project.is_empty() {
-                return Ok(project);
+                return Ok(crate::project::SettledProject::chosen(
+                    detection,
+                    project,
+                    SOURCE_REQUEST.to_owned(),
+                ));
             }
             return Err(structured_error(
                 error_code::INVALID_PROJECT,
@@ -454,7 +514,9 @@ impl LeteoMcpServer {
             if let Some(drifted) = self.recorded_directory_detection(store, detection)? {
                 return Err(project_detection_error(&drifted));
             }
-            return Ok(project);
+            return store
+                .settle_detected_project(detection)
+                .map_err(store_error);
         }
         Err(project_detection_error(detection))
     }
@@ -652,27 +714,88 @@ pub struct ProjectEnvelope {
     /// `data must have required property 'project_path'`.
     #[serde(skip_serializing_if = "Option::is_none")]
     project_path: Option<String>,
+    /// Said when the name in `project` was not the one detection read, because
+    /// another repository already answered to that name.
+    ///
+    /// The name is still there in `project` and the source says it was built
+    /// from the remote, but neither says *which* repository holds the plain
+    /// one. This does, once, so an agent can tell the person why their
+    /// memories are under `otra-api` instead of `api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_note: Option<String>,
+}
+
+/// The project a read names, if it names one.
+///
+/// A blank name is not a project. Agents send `""` for optional fields, and the
+/// store compared that with an empty project name, narrowed to nothing, and
+/// answered "nothing matched" while the reply named the detected project. `""`
+/// and the whitespace that normalises to it mean what an absent field means.
+/// One function, so the name the store searches by and the name the reply
+/// reports resolve the same way.
+fn requested_project(requested: Option<&str>) -> Option<String> {
+    requested
+        .map(normalize::project)
+        .filter(|project| !project.is_empty())
+}
+
+/// The envelope for a read, refusing a project the store does not hold.
+///
+/// A write has always been refused a name no project carries; a read answered
+/// as though the name were an empty project, so an agent that mistyped one was
+/// told the memories did not exist instead of that the project did not. The
+/// check is `project_exists`, the one the write path makes, without the drift
+/// and choice machinery a read has no field for.
+///
+/// Only a name the caller passed is checked. The detected project is not: a
+/// fresh store has no rows for the directory it is standing in, and a read that
+/// named no project has to answer that with nothing rather than an error.
+fn read_envelope(
+    store: &Store,
+    requested: Option<&str>,
+    fallback: Option<&crate::project::SettledProject>,
+) -> Result<ProjectEnvelope, CallToolResult> {
+    let Some(project) = requested_project(requested) else {
+        return Ok(ProjectEnvelope::detected_or_all(fallback));
+    };
+    // The name the directory (or the process override) resolves to is accepted
+    // without a store lookup, exactly as the write path accepts it: a fresh
+    // store holds no rows for the directory it is standing in, and a caller
+    // that names that directory's own project has not invented one.
+    let named_here = fallback.is_some_and(|settled| settled.project() == project);
+    if named_here || store.project_exists(&project).map_err(store_error)? {
+        return Ok(ProjectEnvelope {
+            project,
+            project_source: SOURCE_REQUEST.to_owned(),
+            project_path: None,
+            project_note: None,
+        });
+    }
+    let detected = fallback
+        .map(crate::project::SettledProject::project)
+        .unwrap_or_default();
+    Err(unknown_project_error(
+        &project,
+        detected,
+        store.list_project_names(),
+    ))
 }
 
 impl ProjectEnvelope {
-    fn for_read(requested: Option<&str>, fallback: Option<&(String, String)>) -> Self {
-        match requested.map(normalize::project).filter(|p| !p.is_empty()) {
-            Some(project) => Self {
-                project,
-                project_source: SOURCE_REQUEST.to_owned(),
+    /// A read that names no project: the detected one, or the whole store.
+    fn detected_or_all(fallback: Option<&crate::project::SettledProject>) -> Self {
+        match fallback {
+            Some(settled) => Self {
+                project: settled.project().to_owned(),
+                project_source: settled.source().to_owned(),
                 project_path: None,
+                project_note: settled.warning.clone(),
             },
-            None => match fallback {
-                Some((project, source)) => Self {
-                    project: project.clone(),
-                    project_source: source.clone(),
-                    project_path: None,
-                },
-                None => Self {
-                    project: String::new(),
-                    project_source: SOURCE_ALL_PROJECTS.to_owned(),
-                    project_path: None,
-                },
+            None => Self {
+                project: String::new(),
+                project_source: SOURCE_ALL_PROJECTS.to_owned(),
+                project_path: None,
+                project_note: None,
             },
         }
     }
@@ -845,7 +968,8 @@ impl ServerHandler for LeteoMcpServer {
         // revision guess, and a refusal carries its `error.code` in the text a
         // recovery flow can read.
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.router.call(tcc).await
+        let response = self.router.call(tcc).await?;
+        Ok(structured_parameter_refusal(response))
     }
 
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
@@ -987,9 +1111,9 @@ wholesale, so a wrong one is a correction, not damage. A pair left \
 unjudged is not deferred, it is dropped: nothing raises it again until a \
 session opens.
 
-SUMMARIES: mem_session_summary takes the session's title from the first line \
-of the content that is not a heading, so open with what the session was for. A \
-summary beginning with a date is one nobody can find again.
+SUMMARIES: mem_session_summary titles from the first line of the content that \
+is not a heading, not a bare date, and at least four words. Open with what the \
+session was for; a date line is one nobody can find again.
 
 SESSION QUESTIONS: for what happened in a session, use mem_timeline and the \
 session tools, not only mem_search; a summary is found by type=session_summary.";
@@ -1173,6 +1297,7 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::EditNotFound => error_code::EDIT_NOT_FOUND,
         StoreError::EditAmbiguous { .. } => error_code::EDIT_AMBIGUOUS,
         StoreError::ConsolidationSources { .. } => error_code::CONSOLIDATION_SOURCES,
+        StoreError::MergeTopicKeys { .. } => error_code::MERGE_TOPIC_KEYS,
         StoreError::RelationNotFound(_) => "relation_not_found",
         StoreError::InvalidRelationVerb { .. } => "invalid_relation",
         StoreError::CrossProjectRelation { .. } => "cross_project_relation",
@@ -1180,9 +1305,11 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::ProjectMismatch { .. } => error_code::PROJECT_MISMATCH,
         StoreError::TopicKeyHeld { .. } => error_code::TOPIC_KEY_HELD,
         StoreError::SessionHasObservations(_, _) => "session_has_observations",
+        StoreError::SessionAlreadyEnded(_) => error_code::SESSION_ALREADY_ENDED,
         StoreError::EmptySearch => "invalid_search",
         StoreError::QueryTooLong { .. } => error_code::QUERY_TOO_LONG,
         StoreError::RelativeDatabasePath(_) => "invalid_database_path",
+        StoreError::NoStore { .. } => "store_not_found",
         StoreError::PromptNotFound(_) => "prompt_not_found",
         StoreError::SchemaTooNew { .. } => "schema_too_new",
         StoreError::SchemaFromPreRelease { .. } => "schema_from_pre_release",
@@ -1211,6 +1338,7 @@ mod error_code {
     pub const EDIT_AMBIGUOUS: &str = "edit_ambiguous";
     pub const CONSOLIDATION_SOURCES: &str = "consolidation_sources";
     pub const TOPIC_KEY_HELD: &str = "topic_key_held";
+    pub const MERGE_TOPIC_KEYS: &str = "merge_topic_keys";
 }
 
 fn structured_error(code: &str, message: impl Into<String>) -> CallToolResult {
@@ -1220,6 +1348,44 @@ fn structured_error(code: &str, message: impl Into<String>) -> CallToolResult {
             "message": message.into(),
         }
     }))
+}
+
+/// rmcp's prefix for the one refusal it builds itself.
+///
+/// `Parameters<T>` deserialises inside the router, which turns its error into
+/// a bare `CallToolResult::error(vec![text])` — no `structuredContent`, so a
+/// caller that reads `error.code` has nothing to read. The prefix is not
+/// exported, so it is copied here and a test pins the result: a type error and
+/// an unknown field both come back with `invalid_params`.
+const PARAMETER_REFUSAL_PREFIX: &str = "failed to deserialize parameters:";
+
+/// Gives a caller's bad arguments the code every other refusal carries.
+///
+/// A parameter refusal is the caller's mistake, not the tool's, and the one
+/// surface that used to word it as bare text was the only place `error.code`
+/// went missing — 31 of 159 error replies on a measured run. The message is
+/// kept as rmcp wrote it, because it names the field and what was wrong with
+/// it, and that sentence is more useful than a code alone.
+fn structured_parameter_refusal(
+    response: rmcp::model::CallToolResponse,
+) -> rmcp::model::CallToolResponse {
+    let rmcp::model::CallToolResponse::Complete(result) = response else {
+        return response;
+    };
+    if result.is_error != Some(true) || result.structured_content.is_some() {
+        return rmcp::model::CallToolResponse::Complete(result);
+    }
+    let message = result
+        .content
+        .iter()
+        .filter_map(|block| block.as_text())
+        .map(|text| text.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !message.starts_with(PARAMETER_REFUSAL_PREFIX) {
+        return rmcp::model::CallToolResponse::Complete(result);
+    }
+    structured_error(error_code::INVALID_PARAMS, message).into()
 }
 
 fn structured_error_with(
@@ -1244,12 +1410,27 @@ fn structured_error_with(
 fn unknown_project_error(
     requested: &str,
     detected: &str,
-    known_projects: Vec<String>,
+    known_projects: Result<Vec<String>, StoreError>,
 ) -> CallToolResult {
+    // A listing that failed is not an empty store: answering `unknown_project`
+    // with no alternatives would tell the caller the name is wrong when what
+    // failed was the store's ability to say which names exist.
+    let known_projects = match known_projects {
+        Ok(known) => known,
+        Err(error) => return store_error(error),
+    };
+    // A read may name a project while standing nowhere a project was detected,
+    // and "this directory resolves to \"\"" is not a sentence. The rest of the
+    // refusal is the same one a write gives.
+    let where_from = if detected.is_empty() {
+        String::new()
+    } else {
+        format!("; this directory resolves to {detected:?}")
+    };
     structured_error_with(
         error_code::UNKNOWN_PROJECT,
         format!(
-            "project {requested:?} is unknown here; this directory resolves to {detected:?}. \
+            "project {requested:?} is unknown here{where_from}. \
              Pass an existing project, or create it with mem_session_start first."
         ),
         json!({
@@ -1301,6 +1482,7 @@ use output::*;
 pub(crate) use output::{
     CONTEXT_ENVELOPE_FLOOR, ELSEWHERE_CAP, MORE_MATCHED_HINT, NO_MATCH_HINT, PARTIAL_MATCH_HINT,
     SEMANTIC_MATCH_HINT, clamped_hint, corrected_terms_hint, no_match_here_hint,
+    refiled_scope_hint, search_page,
 };
 use params::*;
 

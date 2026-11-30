@@ -19,6 +19,14 @@ pub struct Session {
     pub ended_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// The repository this session was opened in, folded to `host/owner/name`.
+    ///
+    /// Empty on a session opened where nothing could say which remote it
+    /// belongs to — a folder named project, a `.leteo/config.json`, a peer that
+    /// predates the column — and empty is not a claim: it neither collides with
+    /// nor owns a bare project name. See `migrations/0028_session_remote.sql`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub remote: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -374,6 +382,15 @@ pub struct UpdateOutcome {
     /// the caller measures from its own `content`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_cut: Option<usize>,
+    /// Set when the call asked for what was already stored, so nothing was
+    /// written: `revision_count` and `updated_at` did not move, and no version
+    /// was recorded.
+    ///
+    /// A field rather than something the caller infers from `replaced` being
+    /// absent, because a metadata-only change is also a write with no replaced
+    /// text — the two answers mean opposite things and both are worth saying.
+    #[serde(default)]
+    pub unchanged: bool,
 }
 
 /// The title and body a later write replaced, as a read hands them back.
@@ -650,6 +667,15 @@ pub struct DeleteProjectResult {
     /// delete that quietly left something is worse than one that says it did.
     #[serde(default)]
     pub sessions_kept: i64,
+    /// Whether prompts went for good while the memories only went soft.
+    ///
+    /// A prompt has no tombstone that could restore it — `prompt_deletions`
+    /// records that one was deleted, not what it said — so a delete without
+    /// `--hard` removes the project's prompts permanently and tombstones only
+    /// its memories. Said in the reply, because "soft" is the word that makes
+    /// somebody expect the opposite (#515).
+    #[serde(default)]
+    pub prompts_removed_permanently: bool,
     pub hard_delete: bool,
 }
 
@@ -856,6 +882,31 @@ pub struct PromptTombstone {
     pub deleted_at: String,
 }
 
+/// One memory a hard delete removed, as an export carries it.
+///
+/// The row itself is gone — that is what a hard delete is — so the only thing
+/// left to write down is the identity `observation_deletions` keeps. Without it
+/// an import of a file taken before the delete brings the memory back, and its
+/// versions with it, which is how a secret somebody removed on purpose returns
+/// from the backup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ObservationTombstone {
+    pub sync_id: String,
+    pub deleted_at: String,
+}
+
+/// The prompts a harness wrote and an older build stored as if a person had.
+///
+/// Both numbers, because the count says how many rows nothing shows and the
+/// bytes say what they cost: on the store the issue measured, 7,183 rows held
+/// 37.5 MB of the 39.8 MB of prompt text. Bytes are UTF-8, which is what a file
+/// size is measured in.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredHarnessPrompts {
+    pub prompts: i64,
+    pub bytes: i64,
+}
+
 // No `Eq`: a relation carries a confidence, and a float has no total equality.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExportData {
@@ -891,16 +942,28 @@ pub struct ExportData {
     pub observation_versions: Vec<ExportObservationVersion>,
     /// Prompt tombstones, which Engram 0.2.0 added.
     ///
-    /// Leteo writes `0.1.0`, which has no tombstones, so this is
-    /// deserialization-only and never serialized: the field is here so an
-    /// Engram 0.2.0 backup's deletions are read rather than ignored. See
-    /// [`PromptTombstone`].
+    /// `prompt_deletions` is where Leteo keeps a deleted prompt, and a backup
+    /// that dropped it brought every deleted prompt back. The field is
+    /// `default`, so an export written before this reads back with none.
     #[serde(
         default,
         deserialize_with = "nullable_sequence",
         skip_serializing_if = "Vec::is_empty"
     )]
     pub prompt_tombstones: Vec<PromptTombstone>,
+    /// Memory tombstones, which Leteo added after a backup restored one.
+    ///
+    /// A hard delete removes the row and keeps the identity in
+    /// `observation_deletions`; an export that carried only the surviving rows
+    /// could not tell an import that the memory was removed on purpose, so a
+    /// restore brought back the text the delete was meant to erase. `default`
+    /// covers every export written before the section existed.
+    #[serde(
+        default,
+        deserialize_with = "nullable_sequence",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub observation_tombstones: Vec<ObservationTombstone>,
 }
 
 /// Reads a list that may arrive as `null` instead of `[]`.
@@ -929,9 +992,10 @@ pub struct ImportResult {
     /// hold a relation reaching a memory that lives in another, and somebody
     /// restoring it deserves to know the graph came back with holes.
     pub relations_skipped: i64,
-    /// Prompt tombstones carried into `prompt_deletions` from an Engram 0.2.0
-    /// backup. Zero for a 0.1.0 export, which has none.
+    /// Prompt tombstones carried into `prompt_deletions` from an export.
     pub prompt_tombstones_imported: i64,
+    /// Memory tombstones carried into `observation_deletions` from an export.
+    pub observation_tombstones_imported: i64,
     /// Superseded revisions restored into `observation_versions`. Zero for an
     /// export written before the table existed.
     pub observation_versions_imported: i64,
@@ -1047,21 +1111,21 @@ pub struct MergeResult {
     /// memories.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enrolment_moved: bool,
-    /// Topic keys that now name more than one live memory in the canonical
+    /// Topic keys that name more than one live memory in the canonical
     /// project.
     ///
     /// A topic key holds one memory per project and scope, and revising one
     /// finds it by that triple. Two projects may each have a memory under
     /// `architecture/wizard-split` — legitimately, they were different
-    /// projects — and merging them puts both under the same triple. Nothing is
-    /// lost, but the revision path takes the most recently updated of the two,
-    /// so the other stops being reachable by its own key for good.
+    /// projects — and merging them would put both under the same triple, which
+    /// is the state `doctor` reports as `topic_key_uniqueness` failing.
     ///
-    /// Reported rather than resolved. Which of the two is the memory and which
-    /// is the twin is a judgment about their contents, and a merge that
-    /// silently threw one away would be a worse answer than a merge that says
-    /// what it left behind. Zero on a real store of 2,117 keyed memories; it
-    /// takes a merge to make one.
+    /// So the merge refuses in that case (`StoreError::MergeTopicKeys`, naming
+    /// the keys) and nothing is moved; a successful merge therefore always
+    /// answers zero here. The field stays in the shape because callers read
+    /// it, and because zero is the honest answer: this merge left no key
+    /// shared. The one field it used to report a count through is the refusal
+    /// now.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub topic_key_collisions: i64,
     /// Whether the name everything moved into held nothing before the merge.
@@ -1207,6 +1271,8 @@ impl DoctorCheck {
     /// Every code the doctor can report, so an unknown `--check` can say what
     /// it accepts instead of silently matching nothing.
     pub const CODES: &'static [&'static str] = &[
+        "store_readable",
+        "store_writable",
         "sqlite_integrity",
         "foreign_keys",
         "observation_fts_integrity",
@@ -1222,6 +1288,7 @@ impl DoctorCheck {
         "topic_key_uniqueness",
         "supersession_cycles",
         "settings_readable",
+        "cloud_config",
         "memory_language",
         "semantic_model",
         "semantic_vectors",
@@ -1229,6 +1296,7 @@ impl DoctorCheck {
         "journal_mode",
         "busy_timeout",
         "orphan_versions",
+        "stored_harness_prompts",
         "hook_spool",
         Self::STALE_CITATIONS,
     ];

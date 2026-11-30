@@ -273,6 +273,79 @@ fn hostile_search_queries_never_reach_the_full_text_parser() {
         .expect("scanning survives hostile titles");
 }
 
+/// A query with no word in it is answered empty, not rewritten into a word.
+///
+/// `*`, `-`, `%`, an emoji and a run of punctuation are not tokens to the
+/// tokenizer. Quoted, they still looked like terms to the correction stage,
+/// which read each as the nearest one-character word the vocabulary held — so
+/// `*` on a real store answered with an unrelated memory and a hint saying it
+/// had searched for `0` instead. Nothing tokenizes, so nothing is asked and
+/// nothing is corrected.
+#[test]
+fn a_query_of_punctuation_finds_nothing_and_corrects_nothing() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    // A one-letter word on purpose: the correction stage can only rewrite `*`
+    // if the vocabulary holds a word one edit away, and an empty fixture would
+    // make this guard pass for the wrong reason.
+    store
+        .add_observation(observation("s1", "Injection probe", "a needle in a 0 body"))
+        .unwrap();
+
+    for symbols in ["*", "-", "%", "!!!", ":", "😀"] {
+        let (found, _, corrections) = store
+            .search_with_more_and_corrections(symbols, SearchOptions::default())
+            .unwrap();
+        assert!(
+            found.is_empty(),
+            "{symbols:?} is not a word and must find nothing: {found:?}"
+        );
+        assert!(
+            corrections.is_empty(),
+            "{symbols:?} must not be rewritten into a word: {corrections:?}"
+        );
+    }
+}
+
+/// A NUL is where SQLite ends a string, so a query of nothing but NUL is the
+/// empty query it always was — refused as such, not answered as no match.
+#[test]
+fn a_query_of_nuls_is_the_empty_query_it_always_was() {
+    let (_temp, store) = store();
+    for empty in ["\0", " \0\t ", "\0\0\0"] {
+        assert!(
+            matches!(
+                store.search(empty, SearchOptions::default()),
+                Err(StoreError::EmptySearch)
+            ),
+            "{empty:?} has nothing to search for"
+        );
+    }
+}
+
+/// A NUL between two words keeps them apart on the way in, so both are found.
+///
+/// Removing it joined them into one token: `before\0zebraword` was stored as
+/// `beforezebraword`, which no search for `zebraword` could reach.
+#[test]
+fn a_nul_between_two_words_keeps_them_apart() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let saved = store
+        .add_observation(observation("s1", "Nul probe", "before\0zebraword"))
+        .unwrap()
+        .observation;
+
+    let hits = store.search("zebraword", SearchOptions::default()).unwrap();
+    assert_eq!(hits.len(), 1, "the word after the NUL is reachable");
+    assert_eq!(hits[0].observation.id, saved.id);
+    assert!(
+        hits[0].observation.content.contains("before zebraword"),
+        "and the boundary is stored as a space, not lost: {:?}",
+        hits[0].observation.content
+    );
+}
+
 /// A query longer than the cap is refused, and one at the cap is not.
 ///
 /// The raw string had no bound, so a pasted log was tokenised whole and the
@@ -960,6 +1033,109 @@ fn a_prompt_is_read_past_its_opening_words() {
             .iter()
             .any(|title| title.contains("planificador de consultas")),
         "the word the question turns on comes after the preamble: {titles:?}"
+    );
+}
+
+/// A function word alone is not evidence that a memory is about the prompt.
+///
+/// `for` is rare enough in a store of four memories to score better than the
+/// floor on its own: asking for a name for a cat named the paging decision
+/// until this rule existed. The limit is ten, well past the four memories, so
+/// nothing here is excluded by how many were asked for — the paging memory is
+/// absent because the rule refused it, and the naming memory is present because
+/// the prompt is about it.
+#[test]
+fn a_function_word_alone_is_not_evidence_of_a_subject() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for (title, body) in [
+        (
+            "Keyset pagination for the orders list",
+            "a (created_at, id) cursor makes page N cost the same as page 1",
+        ),
+        (
+            "Naming a release",
+            "a release takes the name of the tag that published it",
+        ),
+        (
+            "The office cat",
+            "a cat sleeps on the keyboard and wakes when the build fails",
+        ),
+        (
+            "Suggesting a name in the review",
+            "the reviewer suggests a name and the cat is never consulted about it",
+        ),
+    ] {
+        store
+            .add_observation(observation("s1", title, body))
+            .unwrap();
+    }
+
+    let named = store
+        .prompt_matches("suggest a name for a cat", "leteo", 10)
+        .unwrap();
+    let titles: Vec<&str> = named.iter().map(|memory| memory.title.as_str()).collect();
+    assert!(
+        titles.contains(&"Suggesting a name in the review"),
+        "the memory the prompt is about is named: {titles:?}"
+    );
+    assert!(
+        !titles.contains(&"Keyset pagination for the orders list"),
+        "`for` is the only word the paging memory shares: {titles:?}"
+    );
+
+    assert_eq!(
+        store
+            .prompt_matches("suggest a name for a cat", "leteo", 1)
+            .unwrap()
+            .len(),
+        1,
+        "the caller's limit still bounds what is named"
+    );
+}
+
+/// The function words are read from every language, not only English.
+///
+/// `para` is Spanish and Portuguese and `que` is Spanish, French and Catalan,
+/// so the exclusive map `detect` counts holds neither: asking that map this
+/// question answers no for both. Then `que para como` carries content, the
+/// index memory matches two of those words strongly enough to clear the floor,
+/// and it is named. With the lists read as a union, the prompt has no subject
+/// word and is answered with nothing.
+///
+/// The named-memory side of the rule is the English test beside this one; the
+/// only difference between them is which lists a word is looked up in.
+#[test]
+fn a_spanish_function_word_alone_is_not_evidence_either() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for (title, body) in [
+        (
+            "Índice parcial para los pedidos activos",
+            "el 90% de las filas están archivadas y el índice bajó de 3 GB a 280 MB",
+        ),
+        (
+            "El nombre del gato",
+            "el gato se llama Miso y el nombre que le pusieron consta en la libreta",
+        ),
+        (
+            "Sugerir un nombre",
+            "cuando alguien sugiere un nombre, el gato decide y nadie discute",
+        ),
+        (
+            "Nombres en la revisión",
+            "el revisor apunta el nombre para el gato del equipo",
+        ),
+    ] {
+        store
+            .add_observation(observation("s1", title, body))
+            .unwrap();
+    }
+
+    let named = store.prompt_matches("que para como", "leteo", 10).unwrap();
+    assert!(
+        named.is_empty(),
+        "`que` and `para` reach the memories and say nothing about the prompt: {named:?}"
     );
 }
 
@@ -1795,6 +1971,39 @@ fn a_fragment_from_inside_a_word_is_found_in_the_title() {
         "a fragment from inside a word has to find the memory: {found:?}"
     );
     assert_eq!(found[0].observation.title, "OpenTelemetry collector setup");
+    assert!(
+        found[0].partial,
+        "a fragment matched less than the whole word, and has to say so"
+    );
+}
+
+/// A title's accented capitals are folded by the same rule as the term.
+///
+/// The substring stage lowered the title with SQLite's `lower()`, which folds
+/// ASCII only, while the term was lowercased by Rust — so `CONFIGURACIÓN`
+/// stayed `configuraciÓn` on the title's side and `instr` could not find
+/// `guració` in it. The fragment is inside the title and the body carries no
+/// other word the earlier stages could use, so the stage under test is the one
+/// that has to answer.
+#[test]
+fn a_fragment_with_an_accented_capital_is_found_in_the_title() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation(
+            "s1",
+            "CONFIGURACIÓN del servidor",
+            "el archivo de la máquina cambió",
+        ))
+        .unwrap();
+
+    let found = store.search("guració", SearchOptions::default()).unwrap();
+    assert_eq!(
+        found.len(),
+        1,
+        "a fragment of a shouted word with an accent has to find the memory: {found:?}"
+    );
+    assert_eq!(found[0].observation.title, "CONFIGURACIÓN del servidor");
     assert!(
         found[0].partial,
         "a fragment matched less than the whole word, and has to say so"

@@ -62,6 +62,7 @@ pub(super) const BASELINE_NORMALIZE_SQL: &str =
 ///   0026_observation_directory.sql      <- where a memory was written from
 ///   0027_session_declared.sql           <- whether a caller opened a session on purpose
 ///   0028_session_remote.sql             <- the repository a session was opened in
+///   0029_full_text_follows_the_words.sql <- an update that changes no indexed column
 /// ```
 ///
 /// The next number is 29 rather than 2 because 2 through 17 are spent history
@@ -100,7 +101,17 @@ pub(super) const MIGRATIONS: &[(i32, Migration)] = &[
     ),
     (27, Migration::Rust(SESSION_DECLARED, session_declared)),
     (28, Migration::Rust(SESSION_REMOTE, session_remote)),
+    (29, Migration::Sql(FULL_TEXT_FOLLOWS_THE_WORDS)),
 ];
+
+/// Migration 29: the two full-text update triggers fire on a change to the
+/// columns their index carries, not on every write to the row.
+///
+/// First in [`FULL_TEXT_TRIGGER_SOURCES`], because `full_text_trigger_sql`
+/// answers with the first definition it finds: leaving it last would restore the
+/// baseline's version, which reindexes a memory that was only pinned.
+pub(super) const FULL_TEXT_FOLLOWS_THE_WORDS: &str =
+    include_str!("../../migrations/0029_full_text_follows_the_words.sql");
 
 /// Migration 28: the repository a session was opened in, folded to
 /// `host/owner/name`.
@@ -253,7 +264,7 @@ pub(super) enum Migration {
 /// What raising it past them does *not* do is make them migratable: see
 /// `LAST_PRE_RELEASE_VERSION` and the refusal in `migrate`. They stop being
 /// ambiguous and stay refused.
-pub(crate) const SCHEMA_VERSION: i32 = 28;
+pub(crate) const SCHEMA_VERSION: i32 = 29;
 
 /// The highest number stamped by the numbering that predates any release.
 ///
@@ -830,14 +841,14 @@ fn summary_headlines(connection: &Connection) -> Result<(), rusqlite::Error> {
         changed += 1;
     }
 
-    // `title` is a column of both full-text indexes, and the rebuild is belt
-    // and braces rather than the only thing keeping them current: `obs_fts_update`
-    // is a bare `AFTER UPDATE ON observations` with no `UPDATE OF` list, so it
-    // fires on these writes too. An earlier version of this comment said the
-    // updates went around the triggers, which was true of 0004 and 0005 — they
-    // ran before the triggers existed — and stopped being true when this step
-    // moved after `adopt_to_baseline`. Skipped when nothing moved, because a
-    // rebuild on every open of an already-migrated store is not free.
+    // `title` is a column of both full-text indexes and is in each update
+    // trigger's `UPDATE OF` list, so the trigger reindexes these writes itself.
+    // The rebuild is belt and braces rather than the only thing keeping the
+    // indexes current. An earlier version of this comment said the updates went
+    // around the triggers, which was true of 0004 and 0005 — they ran before the
+    // triggers existed — and stopped being true when this step moved after
+    // `adopt_to_baseline`. Skipped when nothing moved, because a rebuild on
+    // every open of an already-migrated store is not free.
     if changed > 0 {
         connection
             .execute_batch("INSERT INTO observations_fts(observations_fts) VALUES('rebuild');")?;
@@ -1277,6 +1288,7 @@ pub(crate) const FULL_TEXT_TRIGGERS: &[&str] = &[
 /// migration — a second copy in Rust would be right on the day it was written
 /// and drift the first time either index gains a column.
 const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[
+    FULL_TEXT_FOLLOWS_THE_WORDS,
     STEMS_IN_THE_LANGUAGE_OF_THE_MEMORY,
     BASELINE_FINALIZE_SQL,
     include_str!("../../migrations/0001_baseline_after_the_tables.sql"),

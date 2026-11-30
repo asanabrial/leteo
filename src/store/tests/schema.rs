@@ -2204,3 +2204,187 @@ fn a_store_written_before_the_remote_column_keeps_its_projects_and_claims_nothin
     assert_eq!(session.project, "api", "an existing project keeps its name");
     assert_eq!(session.remote, "", "and nobody's remote is invented for it");
 }
+
+/// What one full-text index's shadow data holds, byte for byte.
+///
+/// FTS5 keeps the index in `_data` tables beside the external-content one, and
+/// any write to it — a delete, an insert, or a rebuild — changes one of those
+/// blocks. Reading the blocks rather than counting them is what makes this a
+/// measure of the index and not of how many rows it indexes: a delete followed
+/// by an insert of the same text leaves the count alone and the blocks
+/// different.
+fn index_blocks(store: &Store, index: &str) -> Vec<(i64, Vec<u8>)> {
+    let mut statement = store
+        .connection
+        .prepare(&format!("SELECT id, block FROM {index}_data ORDER BY id"))
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_pin_does_not_rewrite_the_indexes_of_words_that_did_not_change() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let memory = store
+        .add_observation(observation(
+            "s1",
+            "Queue backend",
+            "the queue backend is Redis, in config/queue.toml",
+        ))
+        .unwrap()
+        .observation;
+
+    let before: Vec<_> = ["observations_fts", "observations_exact"]
+        .iter()
+        .map(|index| index_blocks(&store, index))
+        .collect();
+    store.pin_observation(memory.id, None).unwrap();
+    store.unpin_observation(memory.id, None).unwrap();
+    store.mark_reviewed(memory.id, None).unwrap_or(());
+    let after: Vec<_> = ["observations_fts", "observations_exact"]
+        .iter()
+        .map(|index| index_blocks(&store, index))
+        .collect();
+    assert_eq!(
+        after, before,
+        "a pin, an unpin and a review write no column either index carries"
+    );
+}
+
+#[test]
+fn a_revised_title_is_found_in_both_indexes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let memory = store
+        .add_observation(observation(
+            "s1",
+            "Memoization policy",
+            "the queue backend is Postgres, in config/queue.toml",
+        ))
+        .unwrap()
+        .observation;
+
+    store
+        .update_observation(
+            memory.id,
+            None,
+            crate::memory::model::UpdateObservation {
+                title: Some("Redis queue backend".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for index in ["observations_fts", "observations_exact"] {
+        let found: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'redis'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1, "{index} follows a title that changed");
+        let stale: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'memoization'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 0, "{index} still holds the title that was replaced");
+    }
+    assert_eq!(store.search("redis", Default::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn the_indexes_hold_after_a_hundred_mixed_writes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for i in 0..100 {
+        let saved = store
+            .add_observation(observation(
+                "s1",
+                &format!("Note {i}"),
+                &format!("body {i} about the queue backend"),
+            ))
+            .unwrap()
+            .observation;
+        match i % 5 {
+            0 => store.pin_observation(saved.id, None),
+            1 => store.mark_reviewed(saved.id, None),
+            2 => store
+                .update_observation(
+                    saved.id,
+                    None,
+                    crate::memory::model::UpdateObservation {
+                        content: Some(format!("rewritten body {i} about the worker pool")),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ()),
+            3 => store.delete_observation(saved.id, None, false),
+            _ => Ok(()),
+        }
+        .unwrap();
+    }
+    for index in ["observations_fts", "observations_exact"] {
+        store
+            .connection
+            .execute(
+                &format!("INSERT INTO {index}({index}) VALUES('integrity-check')"),
+                [],
+            )
+            .unwrap_or_else(|error| panic!("{index} failed its integrity check: {error}"));
+    }
+}
+
+/// A trigger follows the columns its index carries, and nothing else.
+///
+/// The defect was a trigger with no column list, and the shape it is replaced
+/// with is easy to get half right: adding a column to an index and forgetting
+/// the trigger leaves the index silently stale, while listing one the index does
+/// not carry reindexes on a write that changed nothing. This holds the two
+/// together, reading the list out of the definition `doctor --repair` would
+/// restore rather than out of the migration alone.
+#[test]
+fn each_update_trigger_lists_the_columns_its_index_carries() {
+    let (_temp, store) = store();
+    for (trigger, index) in [
+        ("obs_fts_update", "observations_fts"),
+        ("obs_exact_update", "observations_exact"),
+    ] {
+        let sql = crate::store::schema::full_text_trigger_sql(trigger)
+            .unwrap_or_else(|| panic!("{trigger} has no definition to restore"));
+        let header = sql
+            .split(" ON observations")
+            .next()
+            .unwrap_or_else(|| panic!("{trigger} has no ON clause: {sql}"));
+        let mut listed: Vec<String> = header
+            .split("AFTER UPDATE OF ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{trigger} has no column list: {header}"))
+            .split(',')
+            .map(|column| column.trim().to_owned())
+            .collect();
+        let mut indexed: Vec<String> = store
+            .connection
+            .prepare(&format!("PRAGMA table_info({index})"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        listed.sort_unstable();
+        indexed.sort_unstable();
+        assert_eq!(
+            listed, indexed,
+            "{trigger} and {index} must carry the same columns"
+        );
+    }
+}

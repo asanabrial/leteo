@@ -2346,6 +2346,109 @@ fn a_corrected_answer_is_flagged_partial() {
     );
 }
 
+/// A one-word typo is corrected to the word of its own language.
+///
+/// The rule below reads the question's function words, and one word has none:
+/// the detector answers English for it, so a Spanish typo was held to an
+/// English word the store does not hold, the correction was refused and the
+/// question answered nothing. A store that detects languages cannot read one
+/// out of a single word, and must not answer as though it had.
+#[test]
+fn a_one_word_typo_is_corrected_to_the_word_of_its_own_language() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation(
+            "s1",
+            "Despliegue nocturno",
+            "los despliegues del servicio se revisan y las bases se limpian",
+        ))
+        .unwrap();
+
+    let (found, _, corrections) = store
+        .search_with_more_and_corrections("despligue", SearchOptions::default())
+        .unwrap();
+    assert_eq!(
+        corrections
+            .iter()
+            .map(|correction| correction.used.as_str())
+            .collect::<Vec<_>>(),
+        ["despliegue"],
+        "the Spanish typo is read as the Spanish word it misspells"
+    );
+    assert!(
+        !found.is_empty(),
+        "and the corrected question answers: {found:?}"
+    );
+}
+
+/// A question that names a language is not read as the other one's word.
+///
+/// End to end, because the rule is only ever as good as the call that applies
+/// it: a Spanish question whose typo is one edit from an English word the store
+/// holds answers nothing rather than that English memory.
+#[test]
+fn a_question_is_not_corrected_across_languages() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation(
+            "s1",
+            "Session store",
+            "the session store keeps the token in redis",
+        ))
+        .unwrap();
+    store
+        .add_observation(observation(
+            "s1",
+            "Despliegue nocturno",
+            "los despliegues del servicio se revisan y las bases se limpian",
+        ))
+        .unwrap();
+
+    assert!(
+        store
+            .corrected_fts("las sesion del servicio y las bases")
+            .unwrap()
+            .is_none(),
+        "a Spanish question is refused the English word it nearly spells"
+    );
+}
+
+/// The second edit is read as the word exactly when it adds a letter.
+#[test]
+fn a_second_edit_is_read_as_the_word_only_when_it_adds_one() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation(
+            "s1",
+            "Configuration",
+            "the configuration lives in one file",
+        ))
+        .unwrap();
+
+    let (_, _, corrections) = store
+        .search_with_more_and_corrections("configurton", SearchOptions::default())
+        .unwrap();
+    assert_eq!(
+        corrections
+            .iter()
+            .map(|correction| correction.used.as_str())
+            .collect::<Vec<_>>(),
+        ["configuration"],
+        "two edits that lengthen the word are a typo of it"
+    );
+
+    let (_, _, corrections) = store
+        .search_with_more_and_corrections("confgiuration", SearchOptions::default())
+        .unwrap();
+    assert!(
+        corrections.is_empty(),
+        "two edits onto the same length are as often another word: {corrections:?}"
+    );
+}
+
 /// A correction does not cross languages.
 ///
 /// The store records each memory under the language it was written in, and a
@@ -2375,13 +2478,18 @@ fn a_correction_does_not_cross_languages() {
 
     assert_eq!(
         store.query_language("los tests de las sesiones del servicio"),
-        crate::settings::Interface::Spanish,
+        Some(crate::settings::Interface::Spanish),
         "a question with Spanish function words is Spanish"
     );
     assert_eq!(
-        store.query_language("the session store"),
-        crate::settings::Interface::English,
-        "a question with an English function word is English"
+        store.query_language("the store that keeps it"),
+        Some(crate::settings::Interface::English),
+        "a question with English function words is English"
+    );
+    assert_eq!(
+        store.query_language("sesion"),
+        None,
+        "and a question with no function word names no language at all"
     );
 
     assert!(

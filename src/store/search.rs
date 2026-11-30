@@ -830,7 +830,7 @@ impl Store {
     /// still carries one unknown word fails exactly as the original did, so
     /// correcting the rest would cost a vocabulary read and buy no answer while
     /// reporting a substitution that changed nothing.
-    fn corrected_fts(&self, query: &str) -> Result<Option<CorrectedTerms>, StoreError> {
+    pub(super) fn corrected_fts(&self, query: &str) -> Result<Option<CorrectedTerms>, StoreError> {
         let terms = normalize::fts_terms(query);
         if terms.is_empty() {
             return Ok(None);
@@ -881,11 +881,17 @@ impl Store {
         };
         let language = self.query_language(query);
         for ((index, asked), used) in unknown.into_iter().zip(nearest) {
-            match used {
-                Some(used) if self.term_is_in_language(&used, language)? => {
-                    corrected[index] = normalize::quote_fts_term(&used);
-                    said.push(Correction { asked, used });
-                }
+            let Some(used) = used else { return Ok(None) };
+            let permitted = match language {
+                Some(language) => self.term_is_in_language(&used, language)?,
+                // A question whose words name no language carries none to hold
+                // the candidate to. Answering English here — the detector's
+                // fallback for a row that needs one — refused every one-word
+                // Spanish typo of a Spanish word, and the rewrites this rule
+                // was added for are already refused by the anchors above.
+                None => true,
+            };
+            if !permitted {
                 // A word held only by memories written in another language is
                 // not a word this question was about: `nómina` is not `naming`,
                 // and reading it as one answered a question nobody asked. The
@@ -896,8 +902,10 @@ impl Store {
                 // it, so this settles nothing there; it is the store that
                 // detects languages where the rule can tell `nómina` from
                 // `naming`, and that store is the one this protects.
-                _ => return Ok(None),
+                return Ok(None);
             }
+            corrected[index] = normalize::quote_fts_term(&used);
+            said.push(Correction { asked, used });
         }
         Ok(Some((corrected, said)))
     }
@@ -934,20 +942,23 @@ impl Store {
                 .is_empty())
     }
 
-    /// The language the query was asked in, as far as this store can tell.
+    /// The language the query was asked in, when the store can tell.
     ///
     /// A store that names one writes every memory under it, so that is the only
     /// answer its rows can hold. A store that detects reads this question's own
     /// words the way it reads a memory's title and body, which is the same
     /// detector that decided what language every row was recorded under — and
     /// it needs three recognised function words of one language to say
-    /// anything, so a two-word question answers English there, exactly as it
-    /// would for a memory written in two words.
-    pub(super) fn query_language(&self, query: &str) -> crate::settings::Interface {
+    /// anything, so a two-word question answers nothing there rather than
+    /// English. `None` is that answer, and a caller holding a candidate to the
+    /// question's language has to be able to read it: a one-word typo carries
+    /// no function word at all, and taking the detector's English fallback for
+    /// a reading refused every Spanish typo of a Spanish word.
+    pub(super) fn query_language(&self, query: &str) -> Option<crate::settings::Interface> {
         if self.detects_language() {
-            crate::stemming::detect("", query)
+            crate::stemming::detect_evidence("", query)
         } else {
-            self.memory_language()
+            Some(self.memory_language())
         }
     }
 

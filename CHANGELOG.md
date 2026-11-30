@@ -26,6 +26,19 @@ All notable changes to Leteo are documented in this file.
   `DEFAULT_SEARCH_LIMIT` and is the one place the twenty lives, with a test
   that holds the number to what a search with no `limit` returns (#452).
 
+### Changed
+
+- **A write that changes no indexed column no longer reindexes a memory.** The
+  two full-text update triggers were bare `AFTER UPDATE ON observations`, so a
+  pin, a review stamp, a soft delete and a deduplicated save each deleted and
+  re-inserted up to fifty kilobytes of unchanged text in both indexes — and
+  every save did it a second time, because the review clock is written as an
+  update right after the insert. Both triggers now name the columns their index
+  carries and compare them, the shape the stems trigger already had. Measured
+  through this binary on a 21,560-byte body over 400 paired saves, median
+  1.864 ms before and 1.579 ms after; a pin drops from a median 0.325 ms to
+  0.030 ms, since it now writes only the row (#419).
+
 ### Fixed
 
 - **A timestamp with a `T` and no zone is read as the instant it names.** A

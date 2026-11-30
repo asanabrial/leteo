@@ -1039,7 +1039,8 @@ fn permission_entries(lines: &[&str], at: usize) -> Vec<(usize, String, String)>
         .strip_prefix("permissions:")
         .unwrap_or("")
         .trim();
-    if !declared.is_empty() && !declared.starts_with('#') {
+    let declared = access_of(declared);
+    if !declared.is_empty() {
         if declared == "write-all" {
             return vec![(at + 1, "write-all".to_owned(), "write".to_owned())];
         }

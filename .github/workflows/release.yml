@@ -35,12 +35,15 @@ jobs:
           # commit whose CI run sits on page two. `--slurp` collects the pages
           # into one array so the newest CI run is chosen across all of them,
           # and the filter is written once.
+          # `gh api` refuses `--slurp` together with `--jq` ("the --slurp
+          # option is not supported with --jq"), so the slurped array goes to
+          # `jq` itself rather than to a flag that rejects the pair.
           latest=$(gh api --paginate --slurp \
             "repos/$REPO/actions/runs?head_sha=$SHA&per_page=100" \
-            --jq '[.[] | .workflow_runs[] | select(.name == "CI")]
-                  | sort_by(.created_at)
-                  | last
-                  | if . == null then "none" else "\(.status) \(.conclusion)" end')
+            | jq -r '[.[] | .workflow_runs[] | select(.name == "CI")]
+                     | sort_by(.created_at)
+                     | last
+                     | if . == null then "none" else "\(.status) \(.conclusion)" end')
           case "$latest" in
             "completed success")
               echo "the newest CI run for $SHA finished successfully"

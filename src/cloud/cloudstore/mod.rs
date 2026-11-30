@@ -13,9 +13,10 @@ use sqlx::{PgPool, Row, postgres::PgPoolOptions};
 use thiserror::Error;
 
 use crate::{
+    cloud::MANIFEST_PAGE_LIMIT,
     memory::model::SyncMutation,
     sync::{
-        ChunkData, Manifest, ManifestChunk, MutationEntry, StoredMutation,
+        ChunkData, MANIFEST_VERSION, Manifest, ManifestChunk, MutationEntry, StoredMutation,
         canonicalize_for_project, chunk_id, decode_chunk, encode_chunk,
     },
 };
@@ -49,6 +50,10 @@ pub enum CloudStoreError {
     ChunkNotFound,
     #[error("cloud chunk id already exists with different data")]
     ChunkConflict,
+    /// A name bootstrap will not take twice, so a rerun fails before it writes
+    /// rather than after it has inserted a second principal.
+    #[error("a principal named {0:?} already exists")]
+    PrincipalExists(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +65,26 @@ pub struct ManagedTokenIdentity {
     pub role: String,
     pub enabled: bool,
     pub revoked: bool,
+}
+
+/// The two ids a bootstrap created, so the command reports what it wrote
+/// without reading the rows back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootstrapAdmin {
+    pub principal_id: i64,
+    pub token_id: i64,
+}
+
+/// What a revocation found, told apart because each answer calls for a
+/// different next act: a typo must not read as a token already handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenRevocation {
+    /// This call set `revoked_at`.
+    Revoked,
+    /// Somebody had already revoked it; `revoked_at` still names when.
+    AlreadyRevoked,
+    /// No token carried that id.
+    NotFound,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,17 +204,73 @@ impl CloudStore {
         Ok(())
     }
 
-    pub async fn read_manifest(&self, project: &str) -> Result<Manifest, CloudStoreError> {
+    /// One page of a project's chunk manifest, oldest first.
+    ///
+    /// `after` is the `next` a previous page answered, and the pair it names —
+    /// the display timestamp and the chunk id — is the same pair the order is
+    /// built on, so a page boundary cannot repeat or skip the chunk it stops
+    /// at. A limit above [`MANIFEST_PAGE_LIMIT`] is applied as the limit.
+    pub async fn read_manifest(
+        &self,
+        project: &str,
+        limit: usize,
+        after: Option<&str>,
+    ) -> Result<Manifest, CloudStoreError> {
         let project = require_project(project)?;
-        let rows = sqlx::query(
-            "SELECT chunk_id, created_by, COALESCE(client_created_at, created_at) AS manifest_at,
-                    sessions_count, observations_count, prompts_count
-             FROM cloud_chunks WHERE project_name = $1
-             ORDER BY created_at, chunk_id",
-        )
-        .bind(project)
-        .fetch_all(&self.pool)
-        .await?;
+        let limit = limit.clamp(1, MANIFEST_PAGE_LIMIT);
+        let cursor = match after.map(str::trim).filter(|after| !after.is_empty()) {
+            Some(after) => {
+                let row = sqlx::query(
+                    "SELECT COALESCE(client_created_at, created_at) AS manifest_at
+                     FROM cloud_chunks WHERE project_name = $1 AND chunk_id = $2",
+                )
+                .bind(project.as_str())
+                .bind(after)
+                .fetch_optional(&self.pool)
+                .await?
+                .ok_or_else(|| {
+                    CloudStoreError::Invalid(format!("after names no chunk of project {project:?}"))
+                })?;
+                Some((
+                    row.try_get::<DateTime<Utc>, _>("manifest_at")?,
+                    after.to_owned(),
+                ))
+            }
+            None => None,
+        };
+        let rows = match &cursor {
+            Some((at, id)) => {
+                sqlx::query(
+                    "SELECT chunk_id, created_by,
+                            COALESCE(client_created_at, created_at) AS manifest_at,
+                            sessions_count, observations_count, prompts_count
+                     FROM cloud_chunks
+                     WHERE project_name = $1
+                       AND (COALESCE(client_created_at, created_at), chunk_id) > ($2, $3)
+                     ORDER BY manifest_at, chunk_id
+                     LIMIT $4",
+                )
+                .bind(project.as_str())
+                .bind(*at)
+                .bind(id)
+                .bind(i64_from_usize(limit + 1)?)
+                .fetch_all(&self.pool)
+                .await?
+            }
+            None => {
+                sqlx::query(
+                    "SELECT chunk_id, created_by,
+                            COALESCE(client_created_at, created_at) AS manifest_at,
+                            sessions_count, observations_count, prompts_count
+                     FROM cloud_chunks WHERE project_name = $1
+                     ORDER BY manifest_at, chunk_id LIMIT $2",
+                )
+                .bind(project.as_str())
+                .bind(i64_from_usize(limit + 1)?)
+                .fetch_all(&self.pool)
+                .await?
+            }
+        };
         let chunks = rows
             .into_iter()
             .map(|row| {
@@ -204,7 +285,18 @@ impl CloudStore {
                 })
             })
             .collect::<Result<Vec<_>, sqlx::Error>>()?;
-        Ok(Manifest { version: 1, chunks })
+        let mut chunks = chunks;
+        let has_more = chunks.len() > limit;
+        chunks.truncate(limit);
+        let next = has_more
+            .then(|| chunks.last().map(|chunk| chunk.id.clone()))
+            .flatten();
+        Ok(Manifest {
+            version: MANIFEST_VERSION,
+            chunks,
+            has_more,
+            next,
+        })
     }
 
     pub async fn write_chunk(
@@ -470,26 +562,10 @@ impl CloudStore {
         display_name: &str,
         role: &str,
     ) -> Result<i64, CloudStoreError> {
-        let kind = kind.trim();
-        let role = role.trim();
-        if !matches!(kind, "human" | "service_account") {
-            return Err(CloudStoreError::Invalid(
-                "invalid principal kind".to_owned(),
-            ));
-        }
-        if !matches!(role, "admin" | "member") || display_name.trim().is_empty() {
-            return Err(CloudStoreError::Invalid("invalid principal".to_owned()));
-        }
-        let row = sqlx::query(
-            "INSERT INTO cloud_principals (kind, display_name, role)
-             VALUES ($1, $2, $3) RETURNING id",
-        )
-        .bind(kind)
-        .bind(display_name.trim())
-        .bind(role)
-        .fetch_one(&self.pool)
-        .await?;
-        Ok(row.try_get("id")?)
+        let mut transaction = self.pool.begin().await?;
+        let id = create_principal_tx(&mut transaction, kind, display_name, role).await?;
+        transaction.commit().await?;
+        Ok(id)
     }
 
     pub async fn create_user(
@@ -498,19 +574,42 @@ impl CloudStore {
         username: &str,
         email: Option<&str>,
     ) -> Result<(), CloudStoreError> {
-        if username.trim().is_empty() {
-            return Err(CloudStoreError::Invalid("username is required".to_owned()));
-        }
-        sqlx::query(
-            "INSERT INTO cloud_human_users (principal_id, username, email)
-             VALUES ($1, $2, $3)",
+        let mut transaction = self.pool.begin().await?;
+        create_user_tx(&mut transaction, principal_id, username, email).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// Enables or disables a principal; `None` when no principal carries that
+    /// id, `Some(false)` when it was already in that state.
+    ///
+    /// Disabling refuses every managed token the principal holds without
+    /// touching them: `resolve_bearer` and the dashboard session both read
+    /// `enabled`, so the tokens stay printed on somebody's terminal and stop
+    /// opening anything. Re-enabling is the same call with `true`, which is why
+    /// the two are one method — a disable with no way back is how an operator
+    /// locks themselves out of their own server.
+    pub async fn set_principal_enabled(
+        &self,
+        principal_id: i64,
+        enabled: bool,
+    ) -> Result<Option<bool>, CloudStoreError> {
+        let result = sqlx::query(
+            "UPDATE cloud_principals SET enabled = $2, updated_at = NOW()
+             WHERE id = $1 AND enabled <> $2",
         )
         .bind(principal_id)
-        .bind(username.trim())
-        .bind(email.map(str::trim).filter(|email| !email.is_empty()))
+        .bind(enabled)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        if result.rows_affected() > 0 {
+            return Ok(Some(true));
+        }
+        let row = sqlx::query("SELECT 1 FROM cloud_principals WHERE id = $1")
+            .bind(principal_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(if row.is_some() { Some(false) } else { None })
     }
 
     pub async fn store_managed_token(
@@ -520,18 +619,76 @@ impl CloudStore {
         verifier: &str,
         name: &str,
     ) -> Result<i64, CloudStoreError> {
-        let row = sqlx::query(
-            "INSERT INTO cloud_principal_tokens
-             (principal_id, token_prefix, token_hash, name)
-             VALUES ($1, $2, $3, $4) RETURNING id",
+        let mut transaction = self.pool.begin().await?;
+        let id =
+            store_managed_token_tx(&mut transaction, principal_id, token, verifier, name).await?;
+        transaction.commit().await?;
+        Ok(id)
+    }
+
+    /// The token ids carrying a prefix, for the operator who kept the prefix
+    /// printed at mint time rather than the id.
+    ///
+    /// A prefix is four random bytes and the table has no uniqueness on it, so
+    /// this answers with every match: the caller refuses to guess which of two
+    /// tokens somebody meant.
+    pub async fn find_managed_token_ids_by_prefix(
+        &self,
+        prefix: &str,
+    ) -> Result<Vec<i64>, CloudStoreError> {
+        let prefix = prefix.trim();
+        if prefix.is_empty() {
+            return Err(CloudStoreError::Invalid(
+                "token prefix is required".to_owned(),
+            ));
+        }
+        let rows = sqlx::query(
+            "SELECT id FROM cloud_principal_tokens WHERE token_prefix = $1 ORDER BY id",
         )
-        .bind(principal_id)
-        .bind(&token.prefix)
-        .bind(verifier.trim())
-        .bind(name.trim())
-        .fetch_one(&self.pool)
+        .bind(prefix)
+        .fetch_all(&self.pool)
         .await?;
-        Ok(row.try_get("id")?)
+        rows.into_iter()
+            .map(|row| row.try_get("id"))
+            .collect::<Result<_, _>>()
+            .map_err(CloudStoreError::from)
+    }
+
+    /// Revokes a managed token, and says what it found.
+    ///
+    /// The row stays. `resolve_bearer` looks the token up by its hash and needs
+    /// the row to answer `TokenRevoked` rather than `UnknownToken`, and the
+    /// record of what was issued is the audit a revocation should leave. A
+    /// second revoke leaves `revoked_at` and the reason as the first one wrote
+    /// them, which is what [`TokenRevocation::AlreadyRevoked`] says happened.
+    pub async fn revoke_managed_token(
+        &self,
+        token_id: i64,
+        reason: Option<&str>,
+    ) -> Result<TokenRevocation, CloudStoreError> {
+        let result = sqlx::query(
+            "UPDATE cloud_principal_tokens
+             SET revoked_at = NOW(), revocation_reason = $2
+             WHERE id = $1 AND revoked_at IS NULL",
+        )
+        .bind(token_id)
+        .bind(reason.map(str::trim).filter(|reason| !reason.is_empty()))
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() > 0 {
+            return Ok(TokenRevocation::Revoked);
+        }
+        // Nothing writes `revoked_at` back to NULL, so a row that still exists
+        // after the update matched nothing is one somebody had already revoked.
+        let row = sqlx::query("SELECT 1 FROM cloud_principal_tokens WHERE id = $1")
+            .bind(token_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(if row.is_some() {
+            TokenRevocation::AlreadyRevoked
+        } else {
+            TokenRevocation::NotFound
+        })
     }
 
     pub async fn grant_project(
@@ -539,19 +696,9 @@ impl CloudStore {
         principal_id: i64,
         project: &str,
     ) -> Result<(), CloudStoreError> {
-        let project = if project.trim() == "*" {
-            "*".to_owned()
-        } else {
-            require_project(project)?
-        };
-        sqlx::query(
-            "INSERT INTO cloud_project_grants (principal_id, project)
-             VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        )
-        .bind(principal_id)
-        .bind(project)
-        .execute(&self.pool)
-        .await?;
+        let mut transaction = self.pool.begin().await?;
+        grant_project_tx(&mut transaction, principal_id, project).await?;
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -573,6 +720,54 @@ impl CloudStore {
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() > 0)
+    }
+
+    /// Creates the first administrator and its managed token as one act.
+    ///
+    /// Everything a bootstrap writes — the principal, its user row, the token
+    /// and the grants — commits together or not at all. Before, a rerun with
+    /// the same name inserted a second principal and then failed on the
+    /// duplicate username, and a blank project stored the token before the
+    /// grant refused it: either left half of an administrator nobody could use.
+    ///
+    /// A name that already exists is refused before the first insert. That is
+    /// not uniqueness: `display_name` carries no unique index, because adding
+    /// one fails outright on a database that already holds the duplicates this
+    /// defect created, and no migration here may take a store down. Two
+    /// bootstraps racing under one name can still both pass this check; what
+    /// the transaction rules out is the partial rows, not the duplicate name.
+    pub async fn bootstrap_admin(
+        &self,
+        display_name: &str,
+        email: Option<&str>,
+        token: &ManagedToken,
+        verifier: &str,
+        projects: &[String],
+    ) -> Result<BootstrapAdmin, CloudStoreError> {
+        let mut transaction = self.pool.begin().await?;
+        let taken = sqlx::query("SELECT 1 FROM cloud_principals WHERE display_name = $1")
+            .bind(display_name.trim())
+            .fetch_optional(&mut *transaction)
+            .await?;
+        if taken.is_some() {
+            return Err(CloudStoreError::PrincipalExists(
+                display_name.trim().to_owned(),
+            ));
+        }
+        let principal_id =
+            create_principal_tx(&mut transaction, "human", display_name, "admin").await?;
+        create_user_tx(&mut transaction, principal_id, display_name, email).await?;
+        let token_id =
+            store_managed_token_tx(&mut transaction, principal_id, token, verifier, "bootstrap")
+                .await?;
+        for project in projects {
+            grant_project_tx(&mut transaction, principal_id, project).await?;
+        }
+        transaction.commit().await?;
+        Ok(BootstrapAdmin {
+            principal_id,
+            token_id,
+        })
     }
 
     pub async fn find_principal_by_name(
@@ -1199,6 +1394,99 @@ fn i64_from_usize(value: usize) -> Result<i64, CloudStoreError> {
 
 fn usize_from_i32(value: i32) -> usize {
     usize::try_from(value).unwrap_or_default()
+}
+
+/// One principal, validated the way `create_principal` validates it, inside a
+/// caller's transaction.
+async fn create_principal_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kind: &str,
+    display_name: &str,
+    role: &str,
+) -> Result<i64, CloudStoreError> {
+    let kind = kind.trim();
+    let role = role.trim();
+    if !matches!(kind, "human" | "service_account") {
+        return Err(CloudStoreError::Invalid(
+            "invalid principal kind".to_owned(),
+        ));
+    }
+    if !matches!(role, "admin" | "member") || display_name.trim().is_empty() {
+        return Err(CloudStoreError::Invalid("invalid principal".to_owned()));
+    }
+    let row = sqlx::query(
+        "INSERT INTO cloud_principals (kind, display_name, role)
+         VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(kind)
+    .bind(display_name.trim())
+    .bind(role)
+    .fetch_one(&mut **transaction)
+    .await?;
+    Ok(row.try_get("id")?)
+}
+
+async fn create_user_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal_id: i64,
+    username: &str,
+    email: Option<&str>,
+) -> Result<(), CloudStoreError> {
+    if username.trim().is_empty() {
+        return Err(CloudStoreError::Invalid("username is required".to_owned()));
+    }
+    sqlx::query(
+        "INSERT INTO cloud_human_users (principal_id, username, email)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(principal_id)
+    .bind(username.trim())
+    .bind(email.map(str::trim).filter(|email| !email.is_empty()))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+async fn store_managed_token_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal_id: i64,
+    token: &ManagedToken,
+    verifier: &str,
+    name: &str,
+) -> Result<i64, CloudStoreError> {
+    let row = sqlx::query(
+        "INSERT INTO cloud_principal_tokens
+         (principal_id, token_prefix, token_hash, name)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(principal_id)
+    .bind(&token.prefix)
+    .bind(verifier.trim())
+    .bind(name.trim())
+    .fetch_one(&mut **transaction)
+    .await?;
+    Ok(row.try_get("id")?)
+}
+
+async fn grant_project_tx(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    principal_id: i64,
+    project: &str,
+) -> Result<(), CloudStoreError> {
+    let project = if project.trim() == "*" {
+        "*".to_owned()
+    } else {
+        require_project(project)?
+    };
+    sqlx::query(
+        "INSERT INTO cloud_project_grants (principal_id, project)
+         VALUES ($1, $2) ON CONFLICT DO NOTHING",
+    )
+    .bind(principal_id)
+    .bind(project)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
 }
 
 const MIGRATION_LOCK_KEY: i64 = 0x4C_45_54_45_4F_01;

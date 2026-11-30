@@ -292,6 +292,23 @@ const MINIMUM_HITS: usize = 3;
 const LEAD_NUMERATOR: usize = 3;
 const LEAD_DENOMINATOR: usize = 2;
 
+/// Whether `word` is a function word in any language this store knows.
+///
+/// The lists are [`STOP_WORDS`], the same ones [`detect`] counts: a word on one
+/// of them is a word that language's detector uses to *recognise* the language
+/// rather than to say what the text is about, which is exactly the standing that
+/// keeps it from being evidence of a subject on its own.
+///
+/// Membership in any list, not the exclusive map beside this: `para` is Spanish
+/// and Portuguese, `el` is Spanish and Catalan, and a prompt needs no more than
+/// one language to have used it as a preposition either way.
+pub fn is_function_word(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    STOP_WORDS
+        .iter()
+        .any(|(_, words)| words.contains(&lower.as_str()))
+}
+
 /// Each word that names exactly one language, with that language's position in
 /// [`STOP_WORDS`].
 fn recognised_words() -> &'static HashMap<&'static str, usize> {
@@ -391,11 +408,11 @@ pub fn stem_text(text: &str, language: Interface) -> String {
     stemmed
 }
 
-/// Makes the three functions the stem triggers call available on a connection.
+/// Makes the functions this connection's SQL calls available on it.
 ///
-/// All three are needed by an insert or an edit of a memory's text, because the
-/// triggers call them; a delete or an edit of `tool_name`, `type` or `project`
-/// calls none. `named` is the language the setting names, or `None` when it
+/// The three `leteo_stem*` functions are needed by an insert or an edit of a
+/// memory's text, because the triggers call them; a delete or an edit of
+/// `tool_name`, `type` or `project` calls none. `named` is the language the setting names, or `None` when it
 /// names none. `leteo_memory_language(title, content)` is what a row written on
 /// this connection is recorded under: `named` when there is one, and the
 /// language [`detect`] reads from the text when there is not. Both are fixed for
@@ -433,6 +450,17 @@ pub fn register(connection: &Connection, named: Option<Interface>) -> rusqlite::
             (Some(text), Some(language)) => stem_text(&text, language),
             _ => String::new(),
         })
+    })?;
+    // SQLite's own `lower()` folds ASCII only. The substring stage compares a
+    // title against a term Rust has already lowercased with `to_lowercase`, so
+    // `CONFIGURACIÓN` kept its `Ó` on the title's side and `instr` could not
+    // find `guració` in it — the one stage for a half-remembered word was
+    // silent for a memory written in Spanish and shouted. Registered here
+    // because this is the one place a connection is given the functions its SQL
+    // calls.
+    connection.create_scalar_function("leteo_fold", 1, flags, |context| {
+        let text: Option<String> = context.get(0)?;
+        Ok(text.map(|text| text.to_lowercase()))
     })?;
     Ok(())
 }
@@ -582,6 +610,20 @@ mod tests {
             detect("", "de que de que de que de que de que"),
             Interface::English
         );
+    }
+
+    /// A word two languages share is still a function word.
+    ///
+    /// The map `detect` counts keeps only the words that name one language, and
+    /// asking it this question would answer no for `para` and `el`, which are
+    /// exactly the words a Spanish prompt is held together by.
+    #[test]
+    fn a_shared_function_word_is_still_a_function_word() {
+        assert!(is_function_word("the"));
+        assert!(is_function_word("para"));
+        assert!(is_function_word("el"));
+        assert!(is_function_word("THE"), "the prompt's words are lowercased");
+        assert!(!is_function_word("cache"));
     }
 
     #[test]

@@ -15,6 +15,7 @@ mod search;
 mod semantic;
 mod sessions;
 mod stems;
+mod tombstones;
 mod versions;
 
 /// A store whose default test project replicates.
@@ -150,6 +151,7 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "ended_at",
             "summary",
             "declared",
+            "remote",
         ],
     ),
     (

@@ -32,7 +32,10 @@ pub(crate) mod spool;
 #[cfg(test)]
 mod tests;
 
-use context::{memories_due, memory_context, pending_handover, project_memories, prompt_recall};
+use context::{
+    Recalled, UNREADABLE_BLOCK, memories_due, memory_context, pending_handover, project_memories,
+    prompt_recall,
+};
 use nudge::{SessionState, nudge_state_path, save_nudge, sweep_stale_nudges};
 use session::{
     drifted_directory_projects, ensure_session, migrate_directory_project, resolve_directory,
@@ -68,6 +71,13 @@ pub enum HookEvent {
     SubagentStop,
     SessionStop,
 }
+
+/// How long a prompt hook waits for another writer before keeping the prompt.
+///
+/// One constant, read by `store_wait`. The number is a wait a person sits
+/// behind: a prompt that the store cannot take is spooled, so this bounds how
+/// long the agent waits before the hook gives up and says nothing is lost.
+pub const PROMPT_STORE_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl HookEvent {
     /// The agent-facing event name reported back in the hook response.
@@ -129,14 +139,26 @@ impl HookEvent {
     ///                        before   after   patience
     ///   session-start        9942 ms  9453 ms   10 s
     ///   subagent-stop        9957 ms  8949 ms   10 s
-    ///   user-prompt-submit   4474 ms  4048 ms    5 s
+    ///   user-prompt-submit   4474 ms   300 ms    5 s
     ///   session-stop         2294 ms  2075 ms    3 s
     /// ```
     ///
     /// `session-start` keeps the thinnest margin of the four at 0.55 s, because
     /// it is the one that builds the whole opening context after the write it
     /// could not do. The other three land within a second of the intent.
+    ///
+    /// The prompt is the exception, and it is not a margin: its text is the one
+    /// an event can hand to the spool and have stored later, so waiting the
+    /// agent's patience buys nothing a replay cannot. Against an import holding
+    /// the write lock, the old bound ran 4.05 seconds and dropped the prompt
+    /// (three sent, two stored, in the issue's measurement). At
+    /// [`PROMPT_STORE_WAIT`] the hook returns in about 300 ms — one order of
+    /// magnitude above the 17-60 ms idle medians — and the words are in the
+    /// spool.
     pub fn store_wait(self) -> std::time::Duration {
+        if self == Self::UserPromptSubmit {
+            return PROMPT_STORE_WAIT;
+        }
         let budget =
             std::time::Duration::from_secs(self.agent_timeout_seconds().saturating_sub(1).max(1));
         budget * 9 / 10
@@ -432,10 +454,17 @@ pub fn read_input(mut reader: impl Read) -> Result<HookInput> {
     reader
         .read_to_string(&mut body)
         .context("read hook input")?;
+    // A client that writes UTF-8 with a byte-order mark — PowerShell does on
+    // some Windows configurations — sent a payload `serde_json` refuses, and
+    // the hook then ran as an empty one: the prompt was not stored and the
+    // capture of a subagent would have been lost, on every event. The mark is
+    // not part of the JSON; a reader that cannot tell a mark from text is the
+    // one that should change, and it is this one.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
     if body.trim().is_empty() {
         return Ok(HookInput::default());
     }
-    let input: HookInput = serde_json::from_str(&body).context("hook input is not valid JSON")?;
+    let input: HookInput = serde_json::from_str(body).context("hook input is not valid JSON")?;
     // A payload that said something none of which arrived.
     //
     // Every field here defaults and there is no `deny_unknown_fields`, which is
@@ -454,7 +483,7 @@ pub fn read_input(mut reader: impl Read) -> Result<HookInput> {
     // of field names to keep in step: the body was an object with something in
     // it, and what came out is indistinguishable from an empty payload.
     if input == HookInput::default()
-        && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&body)
+        && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(body)
             .is_ok_and(|fields| !fields.is_empty())
     {
         anyhow::bail!(
@@ -538,6 +567,43 @@ pub(crate) fn pending_capture(
     ))
 }
 
+/// The prompt a `user-prompt-submit` payload describes, worked out without a
+/// store.
+///
+/// [`pending_capture`] for the same reason: the CLI reads the payload before it
+/// opens the store, and a prompt whose open fails busy is still the person's
+/// words. A message the harness wrote returns `None`, which is the rule the
+/// live path applies before it stores one.
+pub(crate) fn pending_prompt(
+    input: &HookInput,
+) -> Option<(String, String, String, String, spool::Unsettled)> {
+    if input.prompt.trim().is_empty() || normalize::is_harness_message(&input.prompt) {
+        return None;
+    }
+    let directory = resolve_directory(&input.cwd);
+    let detection = detect_project(&directory);
+    let (project, _) = resolve_project(input, &detection);
+    let (session_id, _) = resolve_session_id(input, &project);
+    let named_by_agent = !input
+        .project
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty();
+    let refused_session = normalize::session_id_refusal(input.session_id.trim()).is_some();
+    let unsettled = spool::Unsettled {
+        guessed: !named_by_agent && detection.is_guess(),
+        derived_session: input.session_id.trim().is_empty() || refused_session,
+    };
+    Some((
+        session_id,
+        project,
+        input.prompt.clone(),
+        directory.to_string_lossy().into_owned(),
+        unsettled,
+    ))
+}
+
 /// The capture a payload stores, under the session and project already resolved.
 ///
 /// One place for the default producer name, because both doors into the spool —
@@ -602,6 +668,48 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
     // An agent that changes directory mid-session would otherwise split one
     // conversation's memories across two projects, and neither would be whole.
     project = session_project(store, &session_id, project);
+
+    // A repository whose name another repository already holds files under a
+    // name of its own, and that has to be settled before the session is derived
+    // so the session and the memories it will hold agree. An agent that named a
+    // project, and a session that already owns one, have decided; so has a
+    // directory whose detection is a guess, which is a folder's name and not a
+    // remote at all.
+    let mut session_reason = session_reason;
+    let mut settlement_warning = None;
+    let mut settled_away = false;
+    if !named_by_agent && !guessed && project == normalize::project(&detection.project) {
+        match store.settle_detected_project(&detection) {
+            Ok(settled) => {
+                if settled.project() != project {
+                    project = settled.project().to_owned();
+                    settled_away = true;
+                    if derived_session {
+                        let (derived, reason) = resolve_session_id(input, &project);
+                        session_id = derived;
+                        session_reason = reason.or(session_reason);
+                    }
+                }
+                settlement_warning = settled.warning;
+            }
+            Err(error) => {
+                settlement_warning = Some(said(
+                    "check which repository owns this project name",
+                    &error,
+                ));
+            }
+        }
+    }
+    // The repository this directory is, recorded with the session so a later
+    // checkout of a *different* repository named the same can be told apart
+    // from this one. Only when the project came from here: an agent that named
+    // another project is writing about somewhere else.
+    let session_remote = if named_by_agent {
+        None
+    } else {
+        crate::project::detected_remote(&detection).map(|remote| remote.key)
+    };
+
     let mut outcome = HookOutcome {
         event: event.hook_event_name(),
         project: project.clone(),
@@ -610,6 +718,7 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
     };
     outcome.warnings.extend(project_reason);
     outcome.warnings.extend(session_reason);
+    outcome.warnings.extend(settlement_warning);
     if project.is_empty() {
         outcome
             .warnings
@@ -640,7 +749,17 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             .file_name()
             .map(|name| normalize::project(&name.to_string_lossy()))
             .unwrap_or_default();
-        match drifted_directory_projects(store, &directory, &project) {
+        // Asked about the name this directory's history is compared against:
+        // the project it already owns when detection guessed, and the plain
+        // name detection read when the checkout was settled under a qualified
+        // one — the qualified name is new here, so nothing was recorded under
+        // it, and its own plain-name rows are not drift.
+        let drift_exclude = if settled_away {
+            detected_project.clone()
+        } else {
+            project.clone()
+        };
+        match drifted_directory_projects(store, &directory, &drift_exclude) {
             Ok(found) => drifted = found,
             // A lookup that could not run is not a lookup that found no drift,
             // so it says which it was rather than passing as agreement.
@@ -654,7 +773,7 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             // The fold can leave sessions behind when the same name was also
             // recorded from another checkout. Those are still drift, and the
             // warning is the only thing that says so.
-            match drifted_directory_projects(store, &directory, &project) {
+            match drifted_directory_projects(store, &directory, &drift_exclude) {
                 Ok(found) => drifted = found,
                 Err(error) => outcome
                     .warnings
@@ -725,7 +844,14 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
 
     match event {
         HookEvent::SessionStart => {
-            ensure_session(store, &session_id, &project, &directory, &mut outcome);
+            ensure_session(
+                store,
+                &session_id,
+                &project,
+                &directory,
+                session_remote.as_deref(),
+                &mut outcome,
+            );
             sweep_stale_nudges(store);
             let mut context = if input.without_directive {
                 String::new()
@@ -755,40 +881,60 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     drifted.join(", ")
                 ));
             }
+            // A cloud file that cannot be read used to stop the server before
+            // this block existed. The session is the one place the person is
+            // certainly looking, so the reason is said here as well as in
+            // `doctor` (#504).
+            if let Some(problem) = crate::cloud::ClientConfig::problem(
+                crate::cloud::ClientConfig::path_in(store.data_dir()),
+            ) {
+                context.push_str(&format!("\n\n{problem}\n"));
+            }
             let recall = std::time::Instant::now();
-            let recalled = memory_context(store, &project, &settings, &mut outcome);
+            let recalled = memory_context(store, &project, &settings, &mut outcome, None);
             outcome.timings.push(PhaseTime::since("recall", recall));
-            if let Some((memory, listed)) = recalled {
-                context.push_str("\n\n");
-                context.push_str(&memory);
-                // What the block lists is in the agent's hands from the first
-                // turn, so the hint must not name it again. Added to whatever
-                // the state holds rather than replacing it: a session start
-                // can be a resume, and the hints named before it are still in
-                // the transcript.
-                if !listed.memories.is_empty() && !input.transient_hints {
-                    let state_path = nudge_state_path(store, &session_id);
-                    let mut state = SessionState::read(state_path.as_ref());
-                    state.remember_listed(&listed);
-                    if let Err(error) = state.write(state_path.as_ref()) {
-                        outcome.warnings.push(format!("hint state: {error}"));
+            match recalled {
+                Recalled::Found(memory, listed) => {
+                    context.push_str("\n\n");
+                    context.push_str(&memory);
+                    // What the block lists is in the agent's hands from the
+                    // first turn, so the hint must not name it again. Added to
+                    // whatever the state holds rather than replacing it: a
+                    // session start can be a resume, and the hints named before
+                    // it are still in the transcript.
+                    if !listed.memories.is_empty() && !input.transient_hints {
+                        let state_path = nudge_state_path(store, &session_id);
+                        let mut state = SessionState::read(state_path.as_ref());
+                        state.remember_listed(&listed);
+                        if let Err(error) = state.write(state_path.as_ref()) {
+                            outcome.warnings.push(format!("hint state: {error}"));
+                        }
                     }
                 }
+                // The opening used to say nothing at all here, which is the
+                // same shape as a fresh install. The warning names the cause on
+                // stderr; this is the sentence the agent reads.
+                Recalled::Unreadable => {
+                    context.push_str("\n\n");
+                    context.push_str(UNREADABLE_BLOCK);
+                }
+                Recalled::Empty => {}
             }
-            // The pairs themselves, not only how many there are. The line below
-            // says the number to whoever is watching; this hands the agent
-            // enough to rule on them without leaving the session, which is what
-            // the number never did — `mem_judge` takes a `judgment_id` that
-            // only `mem_save` ever returned, so a pair missed at the moment it
-            // was proposed had no route back.
+            // The pairs themselves, not only how many there are: `mem_judge`
+            // takes a `judgment_id` that only `mem_save` ever returned, so a
+            // pair missed at the moment it was proposed had no route back
+            // without leaving the session.
             //
             // Outside `voice.reports()` on purpose, and it is the same split
             // `Voice` already draws for the save reminder: silencing Sardi
             // silences what Sardi *says about itself*, not the protocol handed
-            // to a model. A quiet Leteo still has to be a correct one.
-            if let Some(handover) = pending_handover(store, &project) {
+            // to a model. A quiet Leteo still has to be a correct one. The
+            // pairs nothing can settle are the other way round — no agent can
+            // act on them — and go out in the person's message below.
+            let handover = pending_handover(store, &project);
+            if let Some(block) = &handover.agent {
                 context.push_str("\n\n");
-                context.push_str(&handover);
+                context.push_str(block);
             }
             outcome.additional_context = Some(context);
             // What the project holds, said once as it opens. A store with
@@ -796,32 +942,49 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             // their first session is an error report for a store that is only
             // new.
             //
-            // The waiting verdicts go here and nowhere else. Leteo proposes a
-            // pair on the way in and asks the agent to rule on it; if that turn
-            // ends without one, nothing mentions it again. Saying it at every
-            // prompt would nag, and saying it never is how seventy of them
-            // reached two months old unnoticed — a session opening is once.
+            // The pairs nothing can settle reach the person here and nowhere
+            // else: the agent's block says nothing about them because no agent
+            // call acts on one, and saying it at every prompt would nag. A
+            // session opening is once.
+            let mut said: Vec<String> = Vec::new();
             if voice.reports() {
-                let lines = [
-                    crate::sardi::remembers(
-                        language,
-                        project_memories(store, &project, &mut outcome),
-                    ),
-                    // And the memories whose own clock says to read them again.
-                    // The dates are set on every decision, policy and
-                    // preference and migration 15 rewrote all of them; nothing
-                    // ever said the queue existed. `mem_review` reads it, the
-                    // skill lists that tool without saying when to reach for
-                    // it, and the command line has no equivalent. Here for the
-                    // reason the verdicts are: once, as a session opens.
-                    crate::sardi::due(language, memories_due(store, &project)),
-                ];
-                let said = lines.into_iter().flatten().collect::<Vec<_>>().join("\n");
-                outcome.system_message = (!said.is_empty()).then_some(said);
+                said.extend(
+                    [
+                        crate::sardi::remembers(
+                            language,
+                            project_memories(store, &project, &mut outcome),
+                        ),
+                        // And the memories whose own clock says to read them
+                        // again. The dates are set on every decision, policy
+                        // and preference and migration 15 rewrote all of them;
+                        // nothing ever said the queue existed. `mem_review`
+                        // reads it, the skill lists that tool without saying
+                        // when to reach for it, and the command line has no
+                        // equivalent. Here for the reason the verdicts are:
+                        // once, as a session opens.
+                        crate::sardi::due(language, memories_due(store, &project)),
+                    ]
+                    .into_iter()
+                    .flatten(),
+                );
             }
+            // Not gated on the voice: this is not Sardi talking about itself,
+            // it is a queue only the person can clear, and it was sent to an
+            // agent that could do nothing with it.
+            if let Some(line) = handover.person {
+                said.push(line);
+            }
+            outcome.system_message = (!said.is_empty()).then(|| said.join("\n"));
         }
         HookEvent::PostCompaction => {
-            ensure_session(store, &session_id, &project, &directory, &mut outcome);
+            ensure_session(
+                store,
+                &session_id,
+                &project,
+                &directory,
+                session_remote.as_deref(),
+                &mut outcome,
+            );
             // Everything the hint named before this is gone from the agent's
             // context, so it is worth naming again — and so is the sentence
             // that explained it. The state is cleared and then refilled with
@@ -846,10 +1009,14 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             context.push_str(&settings.language_directive());
             context.push_str("\n\n");
             let recall = std::time::Instant::now();
-            let recalled = memory_context(store, &project, &settings, &mut outcome);
+            // This session's own prompts are in the host's compaction summary
+            // and in the conversation that was just replaced; listing them back
+            // is text the agent has already read.
+            let recalled =
+                memory_context(store, &project, &settings, &mut outcome, Some(&session_id));
             outcome.timings.push(PhaseTime::since("recall", recall));
             match recalled {
-                Some((memory, listed)) => {
+                Recalled::Found(memory, listed) => {
                     context.push_str(&memory);
                     if !input.transient_hints {
                         state.remember_listed(&listed);
@@ -862,7 +1029,10 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                             crate::sardi::restored(language, listed.memories.len());
                     }
                 }
-                None => context.push_str("No previous memory found for this project."),
+                Recalled::Empty => {
+                    context.push_str("No previous memory found for this project.");
+                }
+                Recalled::Unreadable => context.push_str(UNREADABLE_BLOCK),
             }
             // A conversation with no state file and nothing to record does not
             // get one made for it.
@@ -874,7 +1044,14 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             outcome.additional_context = Some(context);
         }
         HookEvent::UserPromptSubmit => {
-            ensure_session(store, &session_id, &project, &directory, &mut outcome);
+            ensure_session(
+                store,
+                &session_id,
+                &project,
+                &directory,
+                session_remote.as_deref(),
+                &mut outcome,
+            );
             // A message the harness wrote is not something somebody asked, so
             // it is neither stored nor searched for a hint.
             let harness = normalize::is_harness_message(&input.prompt);
@@ -885,7 +1062,38 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     project: Some(project.clone()),
                 }) {
                     Ok(_) => outcome.prompt_saved = true,
-                    Err(error) => outcome.warnings.push(said("save prompt", &error)),
+                    Err(error) => {
+                        // A busy store is the one refusal a later open mends,
+                        // and the words are the person's: they are written
+                        // beside the database and stored on the next replay,
+                        // exactly as a subagent's learnings are. Any other
+                        // error would fail the replay the same way, so it is
+                        // said and nothing is kept.
+                        let spooled = error.is_busy()
+                            && spool::spool_prompt(
+                                store.data_dir(),
+                                event.hook_event_name(),
+                                &session_id,
+                                &project,
+                                &input.prompt,
+                                &directory.to_string_lossy(),
+                                spool::Unsettled {
+                                    guessed,
+                                    derived_session,
+                                },
+                            )
+                            .is_ok();
+                        if spooled {
+                            outcome.warnings.push(
+                                "save prompt: another process is writing to the store, so this \
+                                 prompt is kept beside it and stored when the store is free; \
+                                 nothing to do"
+                                    .to_owned(),
+                            );
+                        } else {
+                            outcome.warnings.push(said("save prompt", &error));
+                        }
+                    }
                 }
             }
             // What this conversation has already been handed, so the hint does
@@ -942,10 +1150,34 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             let mut lost_capture = None;
             let output = input.output();
             if !output.trim().is_empty() {
-                ensure_session(store, &session_id, &project, &directory, &mut outcome);
+                ensure_session(
+                    store,
+                    &session_id,
+                    &project,
+                    &directory,
+                    session_remote.as_deref(),
+                    &mut outcome,
+                );
                 let capture = capture_of(input, &session_id, &project);
+                // Written before the store is asked to keep it. A hook killed
+                // between two learnings left the first ones committed and the
+                // rest nowhere: the subagent's context is gone and its text
+                // lived only in this process. With the whole capture beside the
+                // database first, the next drain replays the rest, and the
+                // store's hash check keeps the committed ones from doubling.
+                // `settle` takes the entry back once this capture lands.
+                let pending = spool::spool(
+                    store.data_dir(),
+                    event.hook_event_name(),
+                    &capture,
+                    &directory.to_string_lossy(),
+                )
+                .ok();
                 match store.passive_capture_from(capture.clone(), directory.to_str()) {
                     Ok(result) => {
+                        if let Some(path) = &pending {
+                            spool::settle(path);
+                        }
                         outcome.observations_captured = result.saved;
                         outcome.observations_extracted = Some(result.extracted);
                         outcome.observations_duplicate = Some(result.duplicates);
@@ -994,14 +1226,26 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                         // committed some learnings, so its count is handed over
                         // too rather than claiming the whole text is gone.
                         let error = failure.error;
-                        let spooled = error.is_busy()
-                            && spool::spool(
-                                store.data_dir(),
-                                event.hook_event_name(),
-                                &capture,
-                                &directory.to_string_lossy(),
-                            )
-                            .is_ok();
+                        // The entry written above is the one a busy store
+                        // needs, so spooling again would leave two copies of
+                        // the same capture for the next drain. A failure a
+                        // retry cannot mend takes it back, exactly as the live
+                        // path kept nothing before the write existed.
+                        let spooled = if error.is_busy() {
+                            pending.is_some()
+                                || spool::spool(
+                                    store.data_dir(),
+                                    event.hook_event_name(),
+                                    &capture,
+                                    &directory.to_string_lossy(),
+                                )
+                                .is_ok()
+                        } else {
+                            if let Some(path) = &pending {
+                                spool::settle(path);
+                            }
+                            false
+                        };
                         lost_capture = Some(error.capture_lost(failure.partial.saved, spooled));
                         outcome.warnings.push(said("passive capture", &error));
                     }

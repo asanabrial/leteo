@@ -1,19 +1,24 @@
-//! Every command the README shows has to be one the binary accepts.
+//! Every command the README shows has to parse as the binary's own command line.
 //!
-//! Documentation drifts in silence. A flag renamed, a subcommand moved, and the
-//! README keeps promising the old spelling — the code compiles, the tests pass,
-//! and the first person to hit it is somebody following the instructions.
+//! Documentation drifts in silence. A flag renamed, a subcommand moved, a
+//! required argument added, and the README keeps promising the old spelling —
+//! the code compiles, the tests pass, and the first person to hit it is somebody
+//! following the instructions.
 //!
-//! This ran once by hand and found nothing wrong, which is exactly when a check
-//! is worth keeping: it is cheap now and it is what notices the next rename.
+//! The check used to run each line with a trailing `--help`, which clap answers
+//! before it enforces required arguments: `leteo session-start s --project p`
+//! passed there and failed for a reader, because `--directory` was required
+//! (#516). This parses the documented arguments with the real parser instead —
+//! same argv, same required arguments, same value parsers — and executes
+//! nothing.
 
 use std::path::Path;
 
 mod support;
 
-use support::spelled;
+use clap::Parser;
 
-use assert_cmd::Command;
+use support::spelled;
 
 /// Splits a shell-ish line, honouring the double quotes the README uses around
 /// titles with spaces. Nothing here needs escapes or single quotes.
@@ -77,17 +82,11 @@ fn every_command_the_readme_shows_is_one_the_binary_accepts() {
 
     let mut rejected = Vec::new();
     for parts in &commands {
-        // `--help` makes clap walk the subcommand path and validate every flag,
-        // then stop before any argument is required and before a database is
-        // opened. So this checks the spelling without doing anything.
-        let output = Command::cargo_bin("leteo")
-            .expect("find leteo test binary")
-            .args(parts)
-            .arg("--help")
-            .output()
-            .expect("run leteo");
-        if !output.status.success() {
-            let reason = String::from_utf8_lossy(&output.stderr);
+        // The binary's own parser, with the documented arguments: required
+        // arguments and value parsers are enforced, and nothing runs.
+        let argv = std::iter::once("leteo".to_owned()).chain(parts.iter().cloned());
+        if let Err(error) = leteo::cli::Cli::try_parse_from(argv) {
+            let reason = error.to_string();
             let reason = reason.lines().next().unwrap_or("").to_owned();
             rejected.push(format!("leteo {} -> {reason}", parts.join(" ")));
         }

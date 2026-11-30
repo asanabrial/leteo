@@ -287,6 +287,7 @@ async fn a_replayed_chunk_is_accepted_but_a_forged_one_is_not() {
             started_at: Utc::now().to_rfc3339(),
             ended_at: None,
             summary: None,
+            remote: String::new(),
         }],
         ..ChunkData::default()
     };
@@ -324,7 +325,10 @@ async fn a_replayed_chunk_is_accepted_but_a_forged_one_is_not() {
             .unwrap()
             .contains(&format!("session-{stamp}"))
     );
-    let manifest = store.read_manifest(&project).await.unwrap();
+    let manifest = store
+        .read_manifest(&project, MANIFEST_PAGE_LIMIT, None)
+        .await
+        .unwrap();
     assert!(manifest.chunks.iter().any(|entry| entry.id == id));
 }
 
@@ -365,7 +369,12 @@ async fn pausing_a_project_is_recorded_and_reversible() {
 #[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
 async fn an_empty_project_name_is_refused_everywhere_it_is_accepted() {
     let (store, stamp) = test_store().await;
-    assert!(store.read_manifest("   ").await.is_err());
+    assert!(
+        store
+            .read_manifest("   ", MANIFEST_PAGE_LIMIT, None)
+            .await
+            .is_err()
+    );
     assert!(store.known_session_ids("").await.is_err());
     assert!(store.is_project_sync_enabled("  ").await.is_err());
     let principal = store
@@ -440,6 +449,7 @@ async fn postgres_chunk_and_mutation_round_trip() {
             started_at: Utc::now().to_rfc3339(),
             ended_at: None,
             summary: None,
+            remote: String::new(),
         }],
         ..ChunkData::default()
     };
@@ -452,7 +462,15 @@ async fn postgres_chunk_and_mutation_round_trip() {
             .unwrap(),
         id
     );
-    assert_eq!(store.read_manifest(&project).await.unwrap().chunks.len(), 1);
+    assert_eq!(
+        store
+            .read_manifest(&project, MANIFEST_PAGE_LIMIT, None)
+            .await
+            .unwrap()
+            .chunks
+            .len(),
+        1
+    );
     assert_eq!(
         decode_chunk(&store.read_chunk(&project, &id).await.unwrap()).unwrap(),
         chunk
@@ -895,6 +913,382 @@ async fn a_pull_never_advances_past_a_push_that_has_not_committed() {
     );
 
     sqlx::query("DELETE FROM cloud_mutations WHERE project = $1")
+        .bind(&project)
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// A revoke keeps the row and answers which of the three things happened.
+///
+/// A person who mistyped an id and a person whose leaked token was already
+/// revoked need opposite next acts, so "it did not change" is not an answer.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn revoking_a_token_answers_whether_it_was_revoked_already_or_never_existed() {
+    let (store, stamp) = test_store().await;
+    let principal = store
+        .create_principal("human", &format!("revoke-{stamp}"), "admin")
+        .await
+        .unwrap();
+    let hasher =
+        crate::cloud::ManagedTokenHasher::new("a-token-pepper-of-at-least-32-bytes-long").unwrap();
+    let token = crate::cloud::ManagedToken::generate("test");
+    let verifier = hasher.hash(&token.raw).unwrap();
+    let token_id = store
+        .store_managed_token(principal, &token, &verifier, "leaked")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store
+            .find_managed_token_ids_by_prefix(&token.prefix)
+            .await
+            .unwrap(),
+        vec![token_id]
+    );
+    assert!(
+        store.find_managed_token_ids_by_prefix("  ").await.is_err(),
+        "an empty prefix matches nothing and is not a lookup"
+    );
+
+    assert_eq!(
+        store
+            .revoke_managed_token(token_id, Some("leaked in a build log"))
+            .await
+            .unwrap(),
+        TokenRevocation::Revoked
+    );
+    assert!(
+        store
+            .find_managed_token(&verifier)
+            .await
+            .unwrap()
+            .expect("the row is kept so the hash still resolves")
+            .revoked,
+        "the next request with the token is refused"
+    );
+
+    assert_eq!(
+        store
+            .revoke_managed_token(token_id, Some("second try"))
+            .await
+            .unwrap(),
+        TokenRevocation::AlreadyRevoked
+    );
+    let row = sqlx::query(
+        "SELECT revocation_reason, revoked_at FROM cloud_principal_tokens WHERE id = $1",
+    )
+    .bind(token_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        row.try_get::<Option<String>, _>("revocation_reason")
+            .unwrap()
+            .as_deref(),
+        Some("leaked in a build log"),
+        "the second call does not overwrite what the first recorded"
+    );
+    let revoked_at: Option<DateTime<Utc>> = row.try_get("revoked_at").unwrap();
+    assert!(revoked_at.is_some());
+
+    assert_eq!(
+        store.revoke_managed_token(-1, None).await.unwrap(),
+        TokenRevocation::NotFound
+    );
+
+    sqlx::query("DELETE FROM cloud_principals WHERE id = $1")
+        .bind(principal)
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// Disabling a principal refuses its tokens without touching them, and enabling
+/// it again is the way back.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn disabling_a_principal_refuses_every_token_it_holds_until_it_is_enabled() {
+    let (store, stamp) = test_store().await;
+    let principal = store
+        .create_principal("human", &format!("disable-{stamp}"), "admin")
+        .await
+        .unwrap();
+
+    let hasher =
+        crate::cloud::ManagedTokenHasher::new("a-token-pepper-of-at-least-32-bytes-long").unwrap();
+    let token = crate::cloud::ManagedToken::generate("test");
+    let verifier = hasher.hash(&token.raw).unwrap();
+    store
+        .store_managed_token(principal, &token, &verifier, "test")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        store.set_principal_enabled(principal, false).await.unwrap(),
+        Some(true)
+    );
+    let identity = store.find_managed_token(&verifier).await.unwrap().unwrap();
+    assert!(
+        !identity.enabled && !identity.revoked,
+        "the token is untouched and refused for its principal: {identity:?}"
+    );
+    assert_eq!(
+        store.set_principal_enabled(principal, false).await.unwrap(),
+        Some(false),
+        "the second disable changes nothing and says so"
+    );
+
+    assert_eq!(
+        store.set_principal_enabled(principal, true).await.unwrap(),
+        Some(true)
+    );
+    assert!(
+        store
+            .find_managed_token(&verifier)
+            .await
+            .unwrap()
+            .unwrap()
+            .enabled
+    );
+    assert_eq!(
+        store.set_principal_enabled(principal, true).await.unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        store.set_principal_enabled(-1, false).await.unwrap(),
+        None,
+        "no such principal is told apart from one already in that state"
+    );
+
+    sqlx::query("DELETE FROM cloud_principals WHERE id = $1")
+        .bind(principal)
+        .execute(store.pool())
+        .await
+        .unwrap();
+}
+
+/// A bootstrap writes the whole administrator or none of it, and a name
+/// already taken is refused before the first insert.
+///
+/// The half-written administrator is what this exists for: a rerun inserted a
+/// second principal and then failed on the duplicate username, leaving a
+/// principal with no user, token or grant that nothing listed and nothing
+/// could finish.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn a_bootstrap_is_one_transaction_and_a_taken_name_writes_nothing() {
+    let (store, stamp) = test_store().await;
+    let name = format!("bootstrap-{stamp}");
+    let hasher =
+        crate::cloud::ManagedTokenHasher::new("a-token-pepper-of-at-least-32-bytes-long").unwrap();
+    let token = crate::cloud::ManagedToken::generate("test");
+    let verifier = hasher.hash(&token.raw).unwrap();
+    let projects = vec![format!("boot-{stamp}"), "*".to_owned()];
+
+    let created = store
+        .bootstrap_admin(
+            &name,
+            Some("admin@example.test"),
+            &token,
+            &verifier,
+            &projects,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.find_principal_by_name(&name).await.unwrap(),
+        Some(created.principal_id)
+    );
+    let identity = store
+        .find_managed_token(&verifier)
+        .await
+        .unwrap()
+        .expect("the token the command prints is the token that was stored");
+    assert_eq!(identity.token_id, created.token_id);
+    assert_eq!(identity.role, "admin");
+    let mut granted = store
+        .list_principal_project_grants(created.principal_id)
+        .await
+        .unwrap();
+    granted.sort();
+    let mut wanted = projects.clone();
+    wanted.sort();
+    assert_eq!(granted, wanted);
+    let users: i64 =
+        sqlx::query("SELECT COUNT(*) AS users FROM cloud_human_users WHERE principal_id = $1")
+            .bind(created.principal_id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+            .try_get("users")
+            .unwrap();
+    assert_eq!(users, 1);
+
+    // A second run under the same name is refused before it writes, rather than
+    // failing halfway through a second administrator.
+    let again = crate::cloud::ManagedToken::generate("test");
+    let again_verifier = hasher.hash(&again.raw).unwrap();
+    let refused = store
+        .bootstrap_admin(&name, None, &again, &again_verifier, &projects)
+        .await
+        .expect_err("the name is taken");
+    assert!(
+        matches!(&refused, CloudStoreError::PrincipalExists(taken) if taken == &name),
+        "{refused:?}"
+    );
+    assert_eq!(
+        store.find_managed_token(&again_verifier).await.unwrap(),
+        None,
+        "the refused token was never stored"
+    );
+
+    // A project the store refuses takes the token it had already inserted with
+    // it, which is the half-written administrator the issue names.
+    let fresh = format!("boot-blank-{stamp}");
+    let blank = crate::cloud::ManagedToken::generate("test");
+    let blank_verifier = hasher.hash(&blank.raw).unwrap();
+    let refused = store
+        .bootstrap_admin(
+            &fresh,
+            None,
+            &blank,
+            &blank_verifier,
+            &[format!("boot-{stamp}"), "   ".to_owned()],
+        )
+        .await
+        .expect_err("a blank project is not a project");
+    assert!(
+        matches!(refused, CloudStoreError::Invalid(_)),
+        "{refused:?}"
+    );
+    assert_eq!(store.find_principal_by_name(&fresh).await.unwrap(), None);
+
+    // A failure after the first insert — here the duplicate username the old
+    // rerun produced — rolls the principal back with everything else.
+    let blocked = format!("boot-blocked-{stamp}");
+    let other = store
+        .create_principal("human", &format!("other-{stamp}"), "member")
+        .await
+        .unwrap();
+    store.create_user(other, &blocked, None).await.unwrap();
+    let doomed = crate::cloud::ManagedToken::generate("test");
+    let doomed_verifier = hasher.hash(&doomed.raw).unwrap();
+    store
+        .bootstrap_admin(&blocked, None, &doomed, &doomed_verifier, &[])
+        .await
+        .expect_err("the username is taken inside the transaction");
+    assert_eq!(
+        store.find_principal_by_name(&blocked).await.unwrap(),
+        None,
+        "a bootstrap that failed after its first insert left its principal behind"
+    );
+    assert_eq!(
+        store.find_managed_token(&doomed_verifier).await.unwrap(),
+        None
+    );
+
+    for id in [created.principal_id, other] {
+        sqlx::query("DELETE FROM cloud_principals WHERE id = $1")
+            .bind(id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    }
+}
+
+/// A manifest is one page, says so, and names where the next one starts.
+///
+/// The whole project at once was the response for a project with ten thousand
+/// pushes; a page boundary at `(manifest_at, chunk_id)` is the pair the order
+/// is built on, so a chunk is neither repeated nor skipped where a page stops.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL pointing to an isolated PostgreSQL database"]
+async fn a_manifest_is_paged_and_names_the_page_that_follows() {
+    let (store, stamp) = test_store().await;
+    let project = format!("manifest-{stamp}");
+    let base = Utc::now() - chrono::Duration::seconds(10);
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let chunk = ChunkData {
+            sessions: vec![crate::memory::model::Session {
+                id: format!("session-{n}-{stamp}"),
+                project: project.clone(),
+                directory: "/tmp/manifest".to_owned(),
+                started_at: base.to_rfc3339(),
+                ended_at: None,
+                summary: None,
+                remote: String::new(),
+            }],
+            ..ChunkData::default()
+        };
+        let payload = encode_chunk(&chunk).unwrap();
+        let id = chunk_id(&payload);
+        store
+            .write_chunk(
+                &project,
+                &id,
+                "test",
+                Some(base + chrono::Duration::seconds(n)),
+                &payload,
+            )
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+
+    let first = store.read_manifest(&project, 2, None).await.unwrap();
+    assert_eq!(first.version, MANIFEST_VERSION);
+    assert_eq!(
+        first
+            .chunks
+            .iter()
+            .map(|chunk| chunk.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![ids[0].as_str(), ids[1].as_str()],
+        "the page is the oldest chunks, in order"
+    );
+    assert!(first.has_more);
+    assert_eq!(first.next.as_deref(), Some(ids[1].as_str()));
+
+    let second = store
+        .read_manifest(&project, 2, first.next.as_deref())
+        .await
+        .unwrap();
+    assert_eq!(
+        second
+            .chunks
+            .iter()
+            .map(|chunk| chunk.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![ids[2].as_str()],
+        "the second page starts after the last chunk of the first"
+    );
+    assert!(!second.has_more);
+    assert_eq!(second.next, None);
+
+    let whole = store
+        .read_manifest(&project, MANIFEST_PAGE_LIMIT, None)
+        .await
+        .unwrap();
+    assert_eq!(whole.chunks.len(), 3);
+    assert!(!whole.has_more, "a manifest that fits says it is whole");
+
+    let one = store.read_manifest(&project, 0, None).await.unwrap();
+    assert_eq!(one.chunks.len(), 1, "a limit below one is applied as one");
+    assert!(one.has_more);
+
+    let refused = store
+        .read_manifest(&project, 2, Some("deadbeef"))
+        .await
+        .expect_err("a cursor naming no chunk of this project is not a page start");
+    assert!(
+        matches!(refused, CloudStoreError::Invalid(ref message) if message.contains("after names no chunk")),
+        "{refused:?}"
+    );
+
+    sqlx::query("DELETE FROM cloud_chunks WHERE project_name = $1")
         .bind(&project)
         .execute(store.pool())
         .await

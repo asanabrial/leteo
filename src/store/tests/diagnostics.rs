@@ -304,6 +304,243 @@ fn a_doctor_check_selects_one_diagnostic_and_refuses_a_typo() {
     );
 }
 
+/// A store whose pages are damaged is reported on rather than refused.
+///
+/// The old order opened the store — which runs the schema pass — before the
+/// report, so a malformed page ended the command with an empty stdout and a
+/// line of SQLite's text: the one command that exists to say what is wrong said
+/// nothing (#513).
+#[test]
+fn doctor_reports_a_malformed_store_instead_of_failing_to_open_it() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    let mut store = Store::open(StoreConfig::new(path.clone())).unwrap();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "Backups", "how to take a backup"))
+        .unwrap();
+    drop(store);
+    // A copy that went through a bad sector or a half-finished copy: the header
+    // is intact, so SQLite opens the file, and every page after it is rubble.
+    let sidecars = ["leteo.db-wal", "leteo.db-shm"];
+    for name in sidecars {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    let mut bytes = std::fs::read(&path).unwrap();
+    for byte in &mut bytes[4096..] {
+        *byte = 0xff;
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let before = std::fs::metadata(&path).unwrap().len();
+
+    let store = Store::open_diagnostic(StoreConfig::new(path.clone())).unwrap();
+    let report = store.doctor().unwrap();
+    assert!(!report.healthy, "{report:?}");
+    let detail = |code: &str| {
+        report
+            .checks
+            .iter()
+            .find(|check| check.code == code)
+            .unwrap_or_else(|| panic!("no {code} in {:?}", report.checks))
+            .detail
+            .clone()
+            .unwrap_or_default()
+    };
+    assert!(
+        detail("store_readable").contains("malformed"),
+        "the report has to name the damage: {}",
+        detail("store_readable")
+    );
+    assert!(
+        detail("sqlite_integrity").contains("malformed"),
+        "the whole-file check has to answer, not stop the report: {}",
+        detail("sqlite_integrity")
+    );
+    assert_eq!(
+        report.observations, -1,
+        "a store whose rows nobody could count is not a store with none"
+    );
+    drop(store);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        before,
+        "the diagnostic wrote to the store it was asked about"
+    );
+}
+
+/// A file with no Leteo schema is not a store, and no open builds one in it.
+#[test]
+fn opening_without_creating_refuses_an_absent_store_and_a_file_with_no_schema() {
+    let temp = TempDir::new().unwrap();
+    let absent = temp.path().join("mistyped").join("leteo.db");
+    for error in [
+        Store::open_existing(StoreConfig::new(absent.clone())).err(),
+        Store::open_diagnostic(StoreConfig::new(absent.clone())).err(),
+    ] {
+        let error = error.expect("an absent store has to be refused");
+        assert!(matches!(error, StoreError::NoStore { .. }), "{error}");
+    }
+    assert!(
+        !absent.parent().unwrap().exists(),
+        "opening a path created the directory the path named"
+    );
+
+    // An emptied store: SQLite accepts the file, and nothing in it is Leteo's.
+    let empty = temp.path().join("empty.db");
+    std::fs::write(&empty, b"").unwrap();
+    let error = Store::open_existing(StoreConfig::new(empty.clone()))
+        .err()
+        .expect("a file with no schema has to be refused");
+    assert!(matches!(error, StoreError::NoStore { .. }), "{error}");
+
+    let store = Store::open_diagnostic(StoreConfig::new(empty.clone())).unwrap();
+    let report = store.doctor().unwrap();
+    let readable = report
+        .checks
+        .iter()
+        .find(|check| check.code == "store_readable")
+        .expect("the report says the store could not be read");
+    assert!(!readable.ok);
+    assert!(
+        readable
+            .detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("holds no Leteo schema"),
+        "{readable:?}"
+    );
+    drop(store);
+    assert_eq!(
+        std::fs::metadata(&empty).unwrap().len(),
+        0,
+        "the diagnostic wrote a schema into an empty file"
+    );
+}
+
+/// A read-only file is reported as that, not as four broken indexes.
+#[cfg(unix)]
+#[test]
+fn doctor_names_a_read_only_file_as_read_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    let mut store = Store::open(StoreConfig::new(path.clone())).unwrap();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    drop(store);
+    for name in ["leteo.db-wal", "leteo.db-shm"] {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let store = Store::open_diagnostic(StoreConfig::new(path.clone())).unwrap();
+    let (report, _) = store.doctor_scoped(Some("store_writable"), None).unwrap();
+    let check = &report.checks[0];
+    assert!(!check.ok, "{check:?}");
+    let detail = check.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("read-only") && detail.contains(&path.display().to_string()),
+        "the sentence has to name the file and what is wrong with it: {detail}"
+    );
+
+    // The sentence says every check that writes was skipped, so no index check
+    // may report a verdict beside it. Each now says it could not be checked
+    // instead of vanishing from the report: one that is simply absent is a check
+    // nobody can tell from a pass, and a scoped request for one of them came
+    // back empty (#687).
+    let (report, _) = store.doctor_scoped(None, None).unwrap();
+    assert!(
+        !report.healthy,
+        "a store that could not be inspected did not pass"
+    );
+    let codes: Vec<&str> = report
+        .checks
+        .iter()
+        .map(|check| check.code.as_str())
+        .collect();
+    assert!(codes.contains(&"store_writable"), "{codes:?}");
+    for skipped in [
+        "observation_fts_integrity",
+        "prompt_fts_integrity",
+        "observation_exact_fts_integrity",
+        "observation_stems_fts_integrity",
+    ] {
+        let check = report
+            .checks
+            .iter()
+            .find(|check| check.code == skipped)
+            .unwrap_or_else(|| {
+                panic!("`{skipped}` writes, and the report has to say it did not run: {codes:?}")
+            });
+        assert!(!check.ok, "`{skipped}` cannot have passed: {check:?}");
+        let detail = check.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
+            "`{skipped}` says why it did not run, naming the file rather than SQLite's message: \
+             {detail}"
+        );
+    }
+
+    // A request for one index check and not for `store_writable` still says why
+    // the check did not run, and the report it comes in is not a pass. It used to
+    // answer with an empty report, which reads as a pass for a check nobody made
+    // (#687); each of the four has its own branch, so each is asked for alone
+    // (#697).
+    for scoped_code in [
+        "observation_fts_integrity",
+        "prompt_fts_integrity",
+        "observation_exact_fts_integrity",
+        "observation_stems_fts_integrity",
+    ] {
+        let (scoped, _) = store.doctor_scoped(Some(scoped_code), None).unwrap();
+        assert_eq!(scoped.checks.len(), 1, "{scoped_code}: {:?}", scoped.checks);
+        let check = &scoped.checks[0];
+        assert_eq!(check.code, scoped_code);
+        assert!(!check.ok, "{scoped_code}: {check:?}");
+        let detail = check.detail.as_deref().unwrap_or_default();
+        assert!(
+            detail.contains("could not be checked") && detail.contains(&path.display().to_string()),
+            "{scoped_code} names the file and what stopped it: {detail}"
+        );
+        assert!(
+            !scoped.healthy,
+            "a check that did not run is not a pass, and a report of one cannot be healthy: \
+             {scoped_code}"
+        );
+    }
+
+    drop(store);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// The report a missing store gets names the path and claims no counts.
+#[test]
+fn a_report_without_a_store_names_the_path_and_claims_no_counts() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("not-there").join("leteo.db");
+    let config = StoreConfig::new(path.clone());
+    let report = report_without_store(&config, None, &StoreError::NoStore { path: path.clone() });
+    // A machine nobody has saved a memory on is a fresh install, not a broken
+    // one: the absence is a note, and the checks that need no store answer.
+    assert!(report.healthy, "{report:?}");
+    assert_eq!(report.observations, -1);
+    let check = &report.checks[0];
+    assert_eq!(check.code, "store_readable");
+    assert!(check.ok, "{check:?}");
+    let detail = check.detail.as_deref().unwrap_or_default();
+    assert!(detail.contains(&path.display().to_string()), "{detail}");
+    assert!(detail.contains("nothing was created"), "{detail}");
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|check| check.code == "semantic_model"),
+        "the model is a fact about the installation, not about the store: {:?}",
+        report.checks
+    );
+    assert!(report.issues.is_empty(), "{report:?}");
+}
+
 #[test]
 fn an_export_never_captures_half_of_a_concurrent_write() {
     use std::sync::Arc;
@@ -475,26 +712,23 @@ fn the_doctor_says_what_the_store_is_at_and_what_this_build_reads() {
 /// each other in the same reply.
 #[test]
 fn an_index_that_could_not_be_checked_does_not_read_as_one_that_failed() {
-    let temp = TempDir::new().unwrap();
-    let config = StoreConfig::new(temp.path().join("readonly.db"));
-    {
-        let mut store = Store::open(config.clone()).unwrap();
-        store.create_session("s1", "leteo", "C:/repo").unwrap();
-        store
-            .add_observation(observation("s1", "A memory", "with a body"))
-            .unwrap();
-        let healthy = store.doctor().unwrap();
-        assert!(healthy.healthy, "{:?}", healthy.issues);
-    }
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    store
+        .add_observation(observation("s1", "A memory", "with a body"))
+        .unwrap();
+    let healthy = store.doctor().unwrap();
+    assert!(healthy.healthy, "{:?}", healthy.issues);
 
-    // Read-only, which is a store Leteo can answer from and cannot check.
-    for entry in std::fs::read_dir(temp.path()).unwrap().flatten() {
-        let mut permissions = entry.metadata().unwrap().permissions();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(entry.path(), permissions).unwrap();
-    }
-
-    let store = Store::open(config).unwrap();
+    // A connection that can read the store and cannot write the index into it.
+    // A read-only *file* used to be this state, and `doctor` now skips the four
+    // writing checks over one instead of running them (#657); `query_only` is
+    // the same SQLite answer — "attempt to write a readonly database" — without
+    // taking away the read the rest of the report comes from.
+    store
+        .connection()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
     let report = store.doctor().unwrap();
 
     assert!(
@@ -520,13 +754,6 @@ fn an_index_that_could_not_be_checked_does_not_read_as_one_that_failed() {
     }
     for detail in integrity {
         assert!(report.issues.contains(detail), "{report:?}");
-    }
-
-    for entry in std::fs::read_dir(temp.path()).unwrap().flatten() {
-        let mut permissions = entry.metadata().unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        std::fs::set_permissions(entry.path(), permissions).unwrap();
     }
 }
 
@@ -912,42 +1139,46 @@ fn the_checks_that_are_only_ever_seen_passing_can_still_go_red() {
     }
 }
 
-/// Two memories under one key is a state the store can reach, and now says so.
+/// A merge refuses a shared key, and `doctor` still catches a store that has
+/// one.
 ///
-/// The invariant is one live memory per key, per
-/// project, per scope, because the revision lookup finds it by exactly that
-/// triple — and names the one operation that can break it. Merging two projects
-/// can, since each may have had its own memory under one key, and the merge
-/// reports how many it left sharing a name rather than choosing which to keep.
+/// The invariant is one live memory per key, per project, per scope, because the
+/// revision lookup finds it by exactly that triple. Merging two projects could
+/// break it — each may have had its own memory under one key — and the merge
+/// used to count the collisions, commit, and leave a store `doctor` calls
+/// unhealthy; the count was one number in one reply that nothing mentioned
+/// again. It refuses now and names the key (#515).
 ///
-/// That report is a number in one reply. Afterwards nothing mentioned it again,
-/// and `doctor` called the store healthy. The cost is not theoretical: driven
-/// here, the next save under that key revises whichever row the lookup reaches
-/// first, and the other can never be revised by its own key again.
-///
-/// Reached the way it is reached in life — by merging — rather than by writing
-/// two rows past the door. A guard that fabricates a state the product cannot
-/// produce proves the check works on something nobody will ever have.
+/// The check stays for the stores older builds left behind: their merges did
+/// produce the pair. The fabricated move below stands in for one of those, which
+/// is the only way to reach the state now that a merge will not make it. The
+/// cost is not theoretical: the next save under that key revises whichever row
+/// the lookup reaches first, and the other can never be revised by its own key
+/// again.
 #[test]
-fn two_memories_under_one_key_is_reported_and_the_second_becomes_unreachable() {
+fn a_merge_that_would_share_a_key_is_refused_and_doctor_still_catches_one() {
     let (_temp, mut store) = store();
+    let mut filed = Vec::new();
     for project in ["uno", "dos"] {
         store
             .create_session(&format!("s-{project}"), project, "C:/repo")
             .unwrap();
-        store
-            .add_observation(AddObservation {
-                session_id: format!("s-{project}"),
-                kind: "decision".to_owned(),
-                title: format!("The {project} version"),
-                content: format!("what {project} had to say"),
-                tool_name: None,
-                project: Some(project.to_owned()),
-                scope: "project".to_owned(),
-                topic_key: Some("shared/key".to_owned()),
-                prompt_sync_id: None,
-            })
-            .unwrap();
+        filed.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: format!("s-{project}"),
+                    kind: "decision".to_owned(),
+                    title: format!("The {project} version"),
+                    content: format!("what {project} had to say"),
+                    tool_name: None,
+                    project: Some(project.to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: Some("shared/key".to_owned()),
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation,
+        );
     }
     let clean = store.doctor().unwrap();
     assert!(
@@ -998,19 +1229,45 @@ fn two_memories_under_one_key_is_reported_and_the_second_becomes_unreachable() {
         "a deleted memory does not share a key with a live one: {with_a_tombstone:?}"
     );
 
-    let merged = store.merge_projects(&["dos".to_owned()], "uno").unwrap();
-    assert_eq!(
-        merged.topic_key_collisions, 1,
-        "the merge says what it left behind"
+    let refused = store
+        .merge_projects(&["dos".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "the merge names the key it would share: {refused}"
+    );
+    let after_refusal = store.doctor().unwrap();
+    assert!(
+        after_refusal
+            .checks
+            .iter()
+            .any(|check| check.code == "topic_key_uniqueness" && check.ok),
+        "the refused merge left the store as it was: {after_refusal:?}"
     );
 
+    // What an older build left: the same merge, committed. One row moved by
+    // hand is the state that build produced.
+    store
+        .connection
+        .execute(
+            "UPDATE observations SET project = 'uno' WHERE id = ?1",
+            [filed[1].id],
+        )
+        .unwrap();
     let report = store.doctor().unwrap();
     let check = report
         .checks
         .iter()
         .find(|check| check.code == "topic_key_uniqueness")
         .expect("the doctor reports it");
-    assert!(!check.ok, "and so does the store afterwards: {report:?}");
+    assert!(!check.ok, "and the state is caught: {report:?}");
     assert!(
         check
             .detail
@@ -1048,6 +1305,283 @@ fn two_memories_under_one_key_is_reported_and_the_second_becomes_unreachable() {
         revised, 1,
         "one of them took the save and the other did not: {before:?} then {after:?}"
     );
+
+    // A merge that brings no key is not refused by the pair it inherited: the
+    // group was there before the merge, and the merge did not touch it. Every
+    // earlier merge into this project was refused for it, naming an operation
+    // that had moved nothing (#661).
+    store
+        .create_session("s-tercero", "tercero", "C:/repo")
+        .unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-tercero".to_owned(),
+            kind: "decision".to_owned(),
+            title: "What tercero decided".to_owned(),
+            content: "with no topic key at all".to_owned(),
+            tool_name: None,
+            project: Some("tercero".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let merged = store
+        .merge_projects(&["tercero".to_owned()], "uno")
+        .expect("a merge that brings no key is not the pair's doing");
+    assert_eq!(merged.sources_merged, vec!["tercero".to_owned()]);
+    let still_reported = store.doctor().unwrap();
+    assert!(
+        still_reported
+            .checks
+            .iter()
+            .any(|check| check.code == "topic_key_uniqueness" && !check.ok),
+        "and the pair is still the store's finding: {still_reported:?}"
+    );
+
+    // A merge that brings a third memory under the shared key is refused: it
+    // does not create the group, but it makes the loss larger, which is the
+    // same loss.
+    store
+        .create_session("s-cuatro", "cuatro", "C:/repo")
+        .unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-cuatro".to_owned(),
+            kind: "decision".to_owned(),
+            title: "A fourth voice on the same key".to_owned(),
+            content: "which the merge would add to the pair".to_owned(),
+            tool_name: None,
+            project: Some("cuatro".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: Some("shared/key".to_owned()),
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let worse = store
+        .merge_projects(&["cuatro".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            worse,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "a merge that enlarges the pair names the key it shares: {worse}"
+    );
+    let untouched: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM observations
+              WHERE deleted_at IS NULL AND ifnull(project, '') = 'cuatro'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(untouched, 1, "and nothing moved");
+
+    // A merge that creates a pair on another key is refused for that key alone:
+    // the pair it inherited is not this merge's doing, so it may not appear in
+    // the number or in the names (#689).
+    store.create_session("s-cinco", "cinco", "C:/repo").unwrap();
+    for (index, title) in ["The first of cinco", "The second of cinco"]
+        .iter()
+        .enumerate()
+    {
+        store
+            .add_observation(AddObservation {
+                session_id: "s-cinco".to_owned(),
+                kind: "decision".to_owned(),
+                title: (*title).to_owned(),
+                content: format!("what cinco had to say about {index}"),
+                tool_name: None,
+                project: Some("cinco".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: Some(format!("cinco/key-{index}")),
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+    store
+        .connection()
+        .execute(
+            "UPDATE observations SET topic_key = 'fresh/key'
+              WHERE ifnull(project, '') = 'cinco'",
+            [],
+        )
+        .unwrap();
+    let fresh = store
+        .merge_projects(&["cinco".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            fresh,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "fresh/key"
+        ),
+        "the pair the merge creates is the only one it names: {fresh}"
+    );
+
+    // The same key grown in two scopes is one key in the sentence. It used to be
+    // counted per (key, scope) group and named per key, so this state said
+    // "2 topic key(s) (shared/key)" (#689).
+    store.create_session("s-seis", "seis", "C:/repo").unwrap();
+    let mut other_scope = Vec::new();
+    for index in 0..2 {
+        other_scope.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: "s-seis".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: format!("The other scope, {index}"),
+                    content: "written in a second scope".to_owned(),
+                    tool_name: None,
+                    project: Some("seis".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: Some(format!("seis/key-{index}")),
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+                .id,
+        );
+    }
+    for id in &other_scope {
+        store
+            .connection()
+            .execute(
+                "UPDATE observations SET project = 'uno', scope = 'global',
+                 topic_key = 'shared/key' WHERE id = ?1",
+                [id],
+            )
+            .unwrap();
+    }
+    store.create_session("s-siete", "siete", "C:/repo").unwrap();
+    for scope in ["project", "global"] {
+        store
+            .add_observation(AddObservation {
+                session_id: "s-siete".to_owned(),
+                kind: "decision".to_owned(),
+                title: format!("One more in the {scope} scope"),
+                content: "which the merge would add to that group".to_owned(),
+                tool_name: None,
+                project: Some("siete".to_owned()),
+                scope: scope.to_owned(),
+                topic_key: Some("shared/key".to_owned()),
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+    let both_scopes = store
+        .merge_projects(&["siete".to_owned()], "uno")
+        .unwrap_err();
+    assert!(
+        matches!(
+            both_scopes,
+            StoreError::MergeTopicKeys {
+                collisions: 1,
+                ref keys,
+                ..
+            } if keys == "shared/key"
+        ),
+        "one key grown in two scopes is one key: {both_scopes}"
+    );
+
+    // More keys than the sentence has room for: the number is all of them and
+    // the list is five, so a reader is told both (#689).
+    store.create_session("s-ocho", "ocho", "C:/repo").unwrap();
+    let mut ocho = Vec::new();
+    for index in 0..12 {
+        ocho.push(
+            store
+                .add_observation(AddObservation {
+                    session_id: "s-ocho".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: format!("The voice {index} of ocho"),
+                    content: "which the merge would pair up".to_owned(),
+                    tool_name: None,
+                    project: Some("ocho".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+                .id,
+        );
+    }
+    for (index, pair) in ocho.chunks(2).enumerate() {
+        for id in pair {
+            store
+                .connection()
+                .execute(
+                    "UPDATE observations SET topic_key = ?1 WHERE id = ?2",
+                    rusqlite::params![format!("ocho/key-{index}"), id],
+                )
+                .unwrap();
+        }
+    }
+    let many = store
+        .merge_projects(&["ocho".to_owned()], "uno")
+        .unwrap_err();
+    let StoreError::MergeTopicKeys {
+        collisions,
+        ref keys,
+        ..
+    } = many
+    else {
+        panic!("the merge is refused for the keys it would pair: {many}");
+    };
+    assert_eq!(collisions, 6, "the number is every key it would pair");
+    assert_eq!(
+        keys.split(", ").count(),
+        5,
+        "and the list is cut where the sentence says it is: {keys}"
+    );
+    assert!(
+        keys.starts_with("ocho/key-0"),
+        "the keys are named in order: {keys}"
+    );
+
+    // A memory entering a scope where the key has no pair creates nothing: the
+    // group holds one memory, and one is not a collision. Grouped by key alone
+    // the key's total would grow and the merge would be refused for a pair no
+    // scope holds (#699).
+    store.create_session("s-nueve", "nueve", "C:/repo").unwrap();
+    store
+        .add_observation(AddObservation {
+            session_id: "s-nueve".to_owned(),
+            kind: "decision".to_owned(),
+            title: "The only one in this scope".to_owned(),
+            content: "under the key another scope shares".to_owned(),
+            tool_name: None,
+            project: Some("nueve".to_owned()),
+            scope: "personal".to_owned(),
+            topic_key: Some("shared/key".to_owned()),
+            prompt_sync_id: None,
+        })
+        .unwrap();
+    let allowed = store
+        .merge_projects(&["nueve".to_owned()], "uno")
+        .expect("a scope holding one memory under the key is not a pair");
+    assert_eq!(allowed.sources_merged, vec!["nueve".to_owned()]);
+    let alone: i64 = store
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM observations
+              WHERE deleted_at IS NULL AND ifnull(project, '') = 'uno'
+                AND scope = 'personal' AND topic_key = 'shared/key'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(alone, 1, "and it landed in the scope it came from");
 }
 
 /// The live memories under one key, as (id, revision_count).
@@ -1228,6 +1762,87 @@ fn a_setting_that_is_read_past_is_named() {
         crate::settings::load(temp.path()).context_size(),
         crate::settings::ContextSize::default(),
         "the default is used, exactly as before"
+    );
+}
+
+/// A cloud configuration the servers ignore is named, and the store stays well.
+///
+/// `leteo mcp` and `leteo serve` used to propagate the parse error, so a typo in
+/// an optional feature's file took away every memory tool with the reason on a
+/// stream most hosts hide (#504). They start without replication now. This is
+/// where the file that caused it is named — a warning, because every memory tool
+/// works and the store is not broken.
+#[test]
+fn a_cloud_configuration_that_cannot_be_used_is_named_as_a_warning() {
+    let temp = TempDir::new().unwrap();
+    let store = Store::open(StoreConfig::new(temp.path().join("cloud.db"))).unwrap();
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    let verdict = |store: &Store| -> crate::memory::model::DoctorCheck {
+        store
+            .doctor()
+            .unwrap()
+            .checks
+            .into_iter()
+            .find(|check| check.code == "cloud_config")
+            .expect("the doctor reports it")
+    };
+
+    assert!(verdict(&store).ok, "no file is not a broken file");
+
+    std::fs::write(
+        &cloud,
+        r#"{"server":"https://memory.example.com","poll_interval_seconds":"60"}"#,
+    )
+    .unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a value the schema cannot read is named");
+    assert_eq!(
+        said.severity,
+        crate::memory::model::DoctorSeverity::Warning,
+        "the memories are all still served"
+    );
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be parsed"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+    assert!(
+        detail.contains(&cloud.display().to_string()),
+        "naming the file to fix: {detail}"
+    );
+
+    let report = store.doctor().unwrap();
+    assert!(
+        report.healthy,
+        "a warning leaves the store healthy: {:?}",
+        report.issues
+    );
+
+    // Not JSON at all, and a path that cannot be read: each has its own
+    // sentence, and none of them is `serde_json`'s wording, which the doctor
+    // has no business promising.
+    std::fs::write(&cloud, b"{ not json").unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a file that is not JSON is named");
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be parsed"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+
+    std::fs::remove_file(&cloud).unwrap();
+    std::fs::create_dir(&cloud).unwrap();
+    let said = verdict(&store);
+    assert!(!said.ok, "a path that cannot be read is named");
+    let detail = said.detail.clone().unwrap_or_default();
+    assert!(detail.contains("could not be read"), "{detail}");
+    assert!(detail.contains("cloud replication is off"), "{detail}");
+    assert!(
+        detail.contains(&cloud.display().to_string()),
+        "naming the file to fix: {detail}"
+    );
+    std::fs::remove_dir(&cloud).unwrap();
+
+    std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
+    assert!(
+        verdict(&store).ok,
+        "a file that reads is not a problem, however incomplete the configuration"
     );
 }
 
@@ -2621,4 +3236,318 @@ fn a_row_whose_title_is_not_text_says_the_language_check_could_not_run() {
         "and the report still holds its roll: {:?}",
         report.checks
     );
+}
+
+/// The doctor says how many prompts the harness wrote and what they cost.
+///
+/// They are hidden and never shown, so nothing else in the store surfaces them:
+/// the count and the bytes are the only evidence a person has that a quarter of
+/// the prompt text is not theirs.
+#[test]
+fn the_doctor_names_the_prompts_a_harness_wrote_and_the_text_they_hold() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for content in [
+        "<task-notification>the job is done</task-notification>",
+        "<agent-message>hello from another session</agent-message>",
+        "what did we decide about the storage engine?",
+    ] {
+        store
+            .add_prompt(AddPrompt {
+                session_id: "s1".to_owned(),
+                content: content.to_owned(),
+                project: Some("leteo".to_owned()),
+            })
+            .unwrap();
+    }
+    let stored = store.stored_harness_prompts().unwrap();
+    assert_eq!(stored.prompts, 2);
+
+    let (report, _) = store
+        .doctor_scoped(Some("stored_harness_prompts"), None)
+        .unwrap();
+    assert_eq!(report.checks.len(), 1);
+    let check = &report.checks[0];
+    assert_eq!(check.code, "stored_harness_prompts");
+    assert!(!check.ok);
+    assert_eq!(
+        check.severity,
+        DoctorSeverity::Warning,
+        "the store works; what it holds is text nobody wrote"
+    );
+    let detail = check.detail.as_deref().expect("a warning says what it saw");
+    assert!(detail.contains("2 prompt(s)"), "{detail}");
+    assert!(
+        detail.contains(&format!("{} bytes of stored text", stored.bytes)),
+        "{detail}"
+    );
+    assert!(detail.contains("doctor --repair"), "{detail}");
+
+    // A warning is a finding and not a broken store.
+    let (full, _) = store.doctor_scoped(None, None).unwrap();
+    assert!(full.healthy, "{:?}", full.issues);
+
+    // Once the repair has run, the check passes rather than warning about 0.
+    store.remove_harness_prompts().unwrap();
+    let (report, _) = store
+        .doctor_scoped(Some("stored_harness_prompts"), None)
+        .unwrap();
+    assert!(report.checks[0].ok);
+    assert_eq!(report.checks[0].severity, DoctorSeverity::Info);
+}
+
+/// The figure reads in the unit a file size is read in, and the trunk is exact.
+#[test]
+fn the_byte_figure_reads_in_the_unit_a_file_is_measured_in() {
+    use crate::store::diagnostics::describe_bytes;
+
+    assert_eq!(describe_bytes(0), "0 bytes");
+    assert_eq!(describe_bytes(1023), "1023 bytes");
+    assert_eq!(describe_bytes(1024), "1.0 KB");
+    assert_eq!(describe_bytes(2048), "2.0 KB");
+    assert_eq!(describe_bytes(1024 * 1024), "1.0 MB");
+    assert_eq!(describe_bytes(39_958_700), "38.1 MB");
+}
+
+/// An export with `count` memories, all in one session, each with a marker.
+fn export_with_observations(count: usize) -> ExportData {
+    let observations = (0..count)
+        .map(|index| Observation {
+            id: index as i64 + 1,
+            sync_id: format!("obs-batch-{index:016}"),
+            session_id: "batch-session".to_owned(),
+            kind: "discovery".to_owned(),
+            title: format!("Memory {index}"),
+            content: format!("the batch marker is in memory {index}"),
+            tool_name: None,
+            project: Some("leteo".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            revision_count: 1,
+            duplicate_count: 1,
+            last_seen_at: None,
+            review_after: None,
+            prompt_sync_id: None,
+            directory: None,
+            pinned: false,
+            created_at: "2026-07-28 17:00:39".to_owned(),
+            updated_at: "2026-07-28 17:00:39".to_owned(),
+            deleted_at: None,
+        })
+        .collect();
+    ExportData {
+        version: "0.1.0".to_owned(),
+        exported_at: "2026-07-28 17:00:39".to_owned(),
+        sessions: vec![Session {
+            id: "batch-session".to_owned(),
+            project: "leteo".to_owned(),
+            directory: "C:/repo".to_owned(),
+            started_at: "2026-07-28 17:00:39".to_owned(),
+            ended_at: None,
+            summary: None,
+            remote: String::new(),
+        }],
+        observations,
+        prompts: Vec::new(),
+        relations: Vec::new(),
+        observation_versions: Vec::new(),
+        prompt_tombstones: Vec::new(),
+        observation_tombstones: Vec::new(),
+    }
+}
+
+/// An import larger than one batch keeps every row and indexes the last one.
+///
+/// The batches are invisible from outside except in what they must not change:
+/// the count is the file's, the row in the final chunk is findable because the
+/// trigger indexed it as it landed, and every trigger is still there. A batch
+/// boundary that dropped a row would fail here.
+#[test]
+fn an_import_writes_more_rows_than_one_batch_and_indexes_them_all() {
+    let (_temp, mut store) = store();
+    let count = crate::store::diagnostics::IMPORT_BATCH_ROWS * 2 + 3;
+    let mut exported = export_with_observations(count);
+    let last = exported.observations.last_mut().expect("the last memory");
+    last.content = "the last chunk carries zarandaja".to_owned();
+
+    let result = store.import(&exported).unwrap();
+    assert_eq!(result.observations_imported, count as i64, "{result:?}");
+
+    assert_eq!(
+        store.export().unwrap().observations.len(),
+        count,
+        "every row of every chunk is there"
+    );
+    assert_eq!(
+        store
+            .search("zarandaja", SearchOptions::default())
+            .unwrap()
+            .len(),
+        1,
+        "the row in the final chunk reached the index the import rebuilt"
+    );
+    let missing = crate::store::schema::missing_full_text_triggers(store.connection()).unwrap();
+    assert!(missing.is_empty(), "the import left without {missing:?}");
+    let report = store.doctor().unwrap();
+    assert!(report.healthy, "{:?}", report.issues);
+}
+
+/// A batch that fails leaves the batches before it, and the next run finishes.
+///
+/// This is what a process killed between batches looks like from the store's
+/// side: the rows up to the last commit are there, the failing batch is not.
+/// The file that killed it — here a memory naming a session the export does not
+/// carry — is not something a second run can complete, so the second run is
+/// given the same file without that row, and it must finish without duplicates.
+#[test]
+fn an_import_that_fails_after_a_batch_keeps_what_the_batches_before_it_wrote() {
+    let (_temp, mut store) = store();
+    let batch = crate::store::diagnostics::IMPORT_BATCH_ROWS;
+    let mut exported = export_with_observations(batch + 2);
+    // The ghost lands in the second chunk, after the first has committed.
+    let mut ghost = exported.observations[0].clone();
+    ghost.sync_id = "obs-batch-ghost".to_owned();
+    ghost.session_id = "a-session-this-export-does-not-carry".to_owned();
+    exported.observations.push(ghost);
+
+    let failed = store.import(&exported);
+    assert!(
+        failed.is_err(),
+        "an observation without its session is refused"
+    );
+    assert_eq!(
+        store.export().unwrap().observations.len(),
+        batch,
+        "the rows the first batch committed are kept, and the failing batch is not"
+    );
+
+    // The same file, minus the row that cannot land.
+    exported
+        .observations
+        .retain(|observation| observation.session_id != "a-session-this-export-does-not-carry");
+    let finished = store.import(&exported).unwrap();
+    assert_eq!(
+        finished.observations_imported, 2,
+        "the second run writes what is missing, not what is there: {finished:?}"
+    );
+    assert_eq!(
+        store.export().unwrap().observations.len(),
+        batch + 2,
+        "and the store holds every row exactly once"
+    );
+    let missing = crate::store::schema::missing_full_text_triggers(store.connection()).unwrap();
+    assert!(
+        missing.is_empty(),
+        "the failed import left without {missing:?}"
+    );
+}
+
+/// A batch that fails keeps none of its rows.
+///
+/// The batch is the unit the commit is made of, so a row written inside one
+/// that fails is not half-kept: either the batch committed or nothing in it
+/// did. This is what keeps a second import from finding half a row.
+#[test]
+fn a_failed_batch_keeps_none_of_its_rows() {
+    let (_temp, mut store) = store();
+    let failed = store.import_batch(false, |tx| {
+        tx.execute(
+            "INSERT INTO sessions (id, project, directory, started_at)
+             VALUES ('failed-batch', 'leteo', '', '2026-07-28 17:00:39')",
+            [],
+        )?;
+        Err(StoreError::InvalidParameter(
+            "a batch that fails".to_owned(),
+        ))
+    });
+    assert!(failed.is_err(), "the closure's error is the batch's");
+    assert!(
+        store.get_session("failed-batch").is_err(),
+        "the row written inside the failed batch is gone"
+    );
+}
+
+/// A row the file did not name is imported once, however often the file runs.
+///
+/// The export's `id` column is unique only within the store that wrote it, so a
+/// blank sync id is derived from the row and its place in the file. A random
+/// one — which is what this used to mint — made a resumed import insert every
+/// row the kill had already committed a second time, because the only guard
+/// against a duplicate is the sync id.
+#[test]
+fn an_import_of_rows_without_sync_ids_is_idempotent() {
+    let (_temp, mut store) = store();
+    let mut exported = export_with_observations(3);
+    for observation in &mut exported.observations {
+        observation.sync_id.clear();
+    }
+    exported.prompts.push(Prompt {
+        id: 1,
+        sync_id: String::new(),
+        session_id: "batch-session".to_owned(),
+        content: "a prompt the file did not name".to_owned(),
+        project: "leteo".to_owned(),
+        created_at: "2026-07-28 17:00:39".to_owned(),
+    });
+
+    // What a kill after the first batch would leave.
+    let mut partial = exported.clone();
+    partial.observations.truncate(2);
+    partial.prompts.clear();
+    let first = store.import(&partial).unwrap();
+    assert_eq!(first.observations_imported, 2, "{first:?}");
+
+    let rest = store.import(&exported).unwrap();
+    assert_eq!(
+        rest.observations_imported, 1,
+        "only the row the kill left: {rest:?}"
+    );
+    assert_eq!(rest.prompts_imported, 1, "{rest:?}");
+    assert_eq!(store.export().unwrap().observations.len(), 3);
+    assert_eq!(store.export().unwrap().prompts.len(), 1);
+
+    // And the whole file again changes nothing.
+    let again = store.import(&exported).unwrap();
+    assert_eq!(again.observations_imported, 0, "{again:?}");
+    assert_eq!(again.prompts_imported, 0, "{again:?}");
+    assert_eq!(store.export().unwrap().observations.len(), 3);
+}
+
+/// An unusable session id is refused before the first batch commits.
+///
+/// With one transaction the refusal could happen anywhere and roll everything
+/// back. Batches make the order visible: the ids are read before any transaction
+/// opens, so a file with a good session first and a bad one second still leaves
+/// nothing, rather than a store whose first five hundred rows are committed.
+#[test]
+fn an_unusable_session_id_refuses_the_import_before_the_first_batch() {
+    let (_temp, mut store) = store();
+    let unusable = "s".repeat(crate::memory::normalize::SESSION_ID_MAX_BYTES + 1);
+    let export = serde_json::json!({
+        "version": "0.1.0",
+        "exported_at": "2026-07-28 17:00:39",
+        "sessions": [
+            {"id": "good-session", "project": "leteo", "directory": "/repo",
+             "started_at": "2026-07-28 17:00:39"},
+            {"id": unusable, "project": "leteo", "directory": "/repo",
+             "started_at": "2026-07-28 17:00:39"}
+        ],
+        "observations": [
+            {"id": 1, "sync_id": "obs-before-the-refusal", "session_id": "good-session",
+             "type": "discovery", "title": "A memory", "content": "a body",
+             "project": "leteo", "scope": "project", "revision_count": 1,
+             "duplicate_count": 1, "created_at": "2026-07-28 17:00:39",
+             "updated_at": "2026-07-28 17:00:39"}
+        ]
+    })
+    .to_string();
+
+    let refused = store.import_json(&export);
+    assert!(
+        matches!(refused, Err(StoreError::InvalidParameter(_))),
+        "{refused:?}"
+    );
+    let exported = store.export().unwrap();
+    assert!(exported.sessions.is_empty(), "no session landed");
+    assert!(exported.observations.is_empty(), "and no memory");
 }

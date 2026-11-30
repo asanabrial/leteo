@@ -332,7 +332,16 @@ engine's measured version, the run date, the Leteo commit and the per-kind
 numbers. Beside it, in the same call, it records the digest of each block it
 wrote in [`docs/comparison.generated.json`](../docs/comparison.generated.json);
 `cargo test` fails when a block stops matching, so a number typed into the page
-by hand is caught and only a regeneration, which writes both, passes. The
+by hand is caught and only a regeneration passes. The digest is over the bytes
+the block holds on disk, on every platform: both writes take the bytes they were
+given rather than letting the text writer turn `\n` into the platform separator.
+
+The page and that file are **two writes, not one**. An interrupted run leaves
+the page regenerated beside the previous digest, which the guard reports as a
+block that is not the bytes the generator wrote; running the command again is
+the fix. Every `<!-- BEGIN GENERATED: … -->` marker the page carries has to be
+named by an entry in that file, so a block cannot stop being watched by
+deleting its entry. The
 numbers live there rather than here, where they were dated prose and
 drifted; the individual scripts (`bench_engines.py` for the head-to-head,
 `load_engram.py`, `load_leteo.sh`, `bench_search.py`, `bench_any.py`,
@@ -392,9 +401,15 @@ most of its bytes and is not sent to the model.
 `--labels FILE.tsv` replays the per-prompt hint instead: once per labelled
 prompt, in a fresh session, over the store as it is (`source` other than `real`)
 or cut back to how it stood at the prompt's `created_at` (`source` `real`). It
-reports how often the hook is silent on prompts labelled `neutral` and how often
-it names a memory from `best_memory_ids` on prompts labelled `related`, with the
-tokens it cost. `--only real|synthetic` replays one source. The columns are
+reports how often the hook is silent on prompts labelled `neutral`, how often it
+names a memory from `best_memory_ids` on prompts labelled `related`, the
+precision of every line it names, and the tokens and bytes it cost.
+`session_cost_data/labels.hint.tsv` is the set the hint is tuned against: 40
+prompts in English and Spanish over `hint_corpus.py`, 25 related and 15 neutral,
+the paella prompt the hint was caught answering with database memories among
+them. `--build-fixture OUT.db --fixture-corpus hint` writes the store it is
+labelled against; a test holds each labelled id to the memory the file at that
+position holds. `--only real|synthetic` replays one source. The columns are
 `id, created_at, project, source, prompt, label, best_memory_ids`, and later
 columns are ignored. `session_cost_data/labels.example.tsv` is a synthetic
 example; `--build-fixture OUT.db` writes the store it was labelled against, the

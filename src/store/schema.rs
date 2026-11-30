@@ -61,10 +61,10 @@ pub(super) const BASELINE_NORMALIZE_SQL: &str =
 ///   0025_observation_deletions.sql      <- the tombstone a hard delete leaves
 ///   0026_observation_directory.sql      <- where a memory was written from
 ///   0027_session_declared.sql           <- whether a caller opened a session on purpose
-///   0028_something.sql                  <- add here, and bump SCHEMA_VERSION
+///   0028_session_remote.sql             <- the repository a session was opened in
 /// ```
 ///
-/// The next number is 28 rather than 2 because 2 through 17 are spent history
+/// The next number is 29 rather than 2 because 2 through 17 are spent history
 /// and are refused rather than migrated; `LAST_PRE_RELEASE_VERSION` owns that
 /// band and says why.
 ///
@@ -99,7 +99,19 @@ pub(super) const MIGRATIONS: &[(i32, Migration)] = &[
         Migration::Rust(OBSERVATION_DIRECTORY, observation_directory),
     ),
     (27, Migration::Rust(SESSION_DECLARED, session_declared)),
+    (28, Migration::Rust(SESSION_REMOTE, session_remote)),
 ];
+
+/// Migration 28: the repository a session was opened in, folded to
+/// `host/owner/name`.
+///
+/// A step in Rust because the column cannot be added idempotently in SQL; the
+/// file carries the reasoning, and the default is empty rather than invented.
+pub(super) const SESSION_REMOTE: &str = include_str!("../../migrations/0028_session_remote.sql");
+
+fn session_remote(connection: &Connection) -> Result<(), rusqlite::Error> {
+    add_column_if_missing(connection, "sessions", "remote", "TEXT NOT NULL DEFAULT ''")
+}
 
 /// Migration 27: whether a caller opened a session to bring its project into
 /// being.
@@ -241,7 +253,7 @@ pub(super) enum Migration {
 /// What raising it past them does *not* do is make them migratable: see
 /// `LAST_PRE_RELEASE_VERSION` and the refusal in `migrate`. They stop being
 /// ambiguous and stay refused.
-pub(crate) const SCHEMA_VERSION: i32 = 27;
+pub(crate) const SCHEMA_VERSION: i32 = 28;
 
 /// The highest number stamped by the numbering that predates any release.
 ///
@@ -285,6 +297,33 @@ pub(super) fn prepare(
             Err(error) => return Err(error),
         }
     }
+}
+
+/// [`prepare`] for a store that was already there before this open.
+///
+/// The one case `prepare` cannot tell apart from a fresh install is a file
+/// SQLite accepts which holds no Leteo schema: an emptied `leteo.db`, an empty
+/// file somebody made, a path that was never a store. `prepare` migrates that
+/// from stamp 0 — the baseline runs and a 344 KB database appears — which is
+/// how a diagnostic "cured" the store it was asked about and a read created
+/// one in a mistyped data directory (#513). A store at any real stamp is
+/// brought forward exactly as before.
+///
+/// Stamped 0 with the `observations` table present is not treated as absent:
+/// that is what a store looks like part-way through its first migration, and
+/// refusing it would take a half-built store away from the repair that can
+/// finish it.
+pub(super) fn prepare_existing(
+    connection: &Connection,
+    wait: Duration,
+    path: &Path,
+) -> Result<(), StoreError> {
+    if schema_version(connection)? == 0 && !table_exists(connection, "observations")? {
+        return Err(StoreError::NoStore {
+            path: path.to_path_buf(),
+        });
+    }
+    prepare(connection, wait, path)
 }
 
 fn prepare_once(connection: &Connection, path: &Path) -> Result<(), StoreError> {
@@ -494,7 +533,9 @@ pub(super) fn backup_before_migrate(
     // opener that won the race has already left the real one.
     if copy_version(&temporary) != Some(from) {
         let _ = std::fs::remove_file(&temporary);
-        return Ok(());
+        // Whether that is the race or a copy that went wrong is not in this
+        // file: it is in the one another opener would have left.
+        return a_copy_is_left(target.as_path(), copy_version(&target), from);
     }
     if let Err(error) = std::fs::rename(&temporary, &target) {
         let _ = std::fs::remove_file(&temporary);
@@ -505,6 +546,34 @@ pub(super) fn backup_before_migrate(
     }
     prune_backups(path, &name);
     Ok(())
+}
+
+/// Whether discarding this opener's copy left the way back behind it.
+///
+/// Two states arrive together at the branch that discards a copy reading at
+/// another schema, and the file under the final name is the only thing that
+/// tells them apart. Another opener finished migrating while this one vacuumed,
+/// and its copy at the schema the name claims is the real way back — the open
+/// carries on silently, because two openers of a store that needs migrating is
+/// ordinary. Or the vacuum produced something SQLite cannot read at all,
+/// when nothing was left under the final name either: carrying on would run the
+/// migration in place with no copy to return to, which is worse than not
+/// opening, so it fails naming the file it could not keep (#558).
+///
+/// `kept` is the final name's version, handed in rather than read here so this
+/// decision is testable without a filesystem that fails mid-write.
+pub(super) fn a_copy_is_left(
+    target: &Path,
+    kept: Option<i32>,
+    from: i32,
+) -> Result<(), StoreError> {
+    if kept == Some(from) {
+        return Ok(());
+    }
+    Err(StoreError::Io(std::io::Error::other(format!(
+        "keep {}: the copy taken for schema {from} cannot be read back, and no copy another opener made is there either",
+        target.display()
+    ))))
 }
 
 /// The name a copy is written under until it is complete.

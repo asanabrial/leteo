@@ -27,6 +27,7 @@ struct SyncSessionPayload {
     pub(super) id: String,
     pub(super) project: String,
     pub(super) directory: String,
+    pub(super) remote: String,
     pub(super) started_at: String,
     pub(super) ended_at: Option<String>,
     pub(super) summary: Option<String>,
@@ -236,22 +237,35 @@ fn apply_session_upsert_tx(
     // And the summary, which nothing normalised on either path: see
     // `normalize::session_summary`.
     let summary = normalize::session_summary(payload.summary.as_deref(), max_content_bytes);
+    // A peer that predates the column sends nothing, and an empty value is not
+    // a claim: it must not erase the remote this store already recorded for
+    // the same session id, or the collision would resolve differently on the
+    // two machines. A value that is too long to be a remote is treated the same
+    // way as no value, by the same bound the local door applies.
+    let remote = payload.remote.trim();
+    let remote = if remote.len() <= crate::project::REMOTE_MAX_BYTES {
+        remote
+    } else {
+        ""
+    };
     tx.execute(
-        "INSERT INTO sessions (id, project, directory, started_at, ended_at, summary)
-         VALUES (?1, ?2, ?3, COALESCE(NULLIF(?4, ''), datetime('now')), ?5, ?6)
+        "INSERT INTO sessions (id, project, directory, started_at, ended_at, summary, remote)
+         VALUES (?1, ?2, ?3, COALESCE(NULLIF(?4, ''), datetime('now')), ?5, ?6, ?7)
          ON CONFLICT(id) DO UPDATE SET
              project = excluded.project,
              directory = excluded.directory,
              started_at = COALESCE(NULLIF(excluded.started_at, ''), sessions.started_at),
              ended_at = COALESCE(excluded.ended_at, sessions.ended_at),
-             summary = COALESCE(excluded.summary, sessions.summary)",
+             summary = COALESCE(excluded.summary, sessions.summary),
+             remote = COALESCE(NULLIF(excluded.remote, ''), sessions.remote)",
         params![
             payload.id,
             project,
             crate::project::recordable_directory(&payload.directory),
             payload.started_at,
             payload.ended_at,
-            summary
+            summary,
+            remote
         ],
     )?;
     Ok(())
@@ -312,7 +326,8 @@ fn apply_observation_upsert_tx(
     }
     let existing = tx
         .query_row(
-            "SELECT id, revision_count, duplicate_count, last_seen_at, created_at, updated_at
+            "SELECT id, revision_count, duplicate_count, last_seen_at, created_at, updated_at,
+                    deleted_at
              FROM observations WHERE sync_id = ?1 ORDER BY id DESC LIMIT 1",
             [&payload.sync_id],
             |row| {
@@ -323,6 +338,7 @@ fn apply_observation_upsert_tx(
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, String>(4)?,
                     row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             },
         )
@@ -354,6 +370,23 @@ fn apply_observation_upsert_tx(
     } else {
         payload.updated_at
     };
+    // A soft delete is this store's decision, and a peer's edit queued before
+    // it does not outrank it. The update below clears `deleted_at`
+    // unconditionally, so such an edit brought the memory back to search and to
+    // the opening block on this machine only: the peer had already applied the
+    // delete, and the two stores disagreed from then on.
+    //
+    // `updated_at` is the delete's own clock — `delete_observation` writes the
+    // same value into both columns — so comparing the arriving edit with the
+    // local `deleted_at` is comparing the two writes. Only a strictly newer
+    // edit may revive the memory; equal is not newer, which is the answer
+    // `apply_prompt_upsert_tx` gives its tombstone and the one equality has to
+    // keep: two stores that clamp the same second must land on the same state.
+    if let Some((.., Some(deleted_at))) = &existing
+        && normalize_comparable_timestamp(&updated_at) <= normalize_comparable_timestamp(deleted_at)
+    {
+        return Ok(());
+    }
     // The same rules a local save goes through. This path used to normalise on
     // its own and had fallen behind on five of them, so a memory arriving over
     // the wire kept its private tags, ignored the length cap, and could put back

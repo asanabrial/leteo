@@ -18,6 +18,182 @@
     "new": "let topic_key = Some(query.to_owned());"
   },
   {
+    "name": "save: a hidden topic-key copy wins on age again",
+    "file": "src/store/observations.rs",
+    "old": "ORDER BY hidden ASC, datetime(o.updated_at) DESC,",
+    "new": "ORDER BY datetime(o.updated_at) DESC,"
+  },
+  {
+    "name": "save: a hidden repeat wins the dedupe window again",
+    "file": "src/store/observations.rs",
+    "old": "ORDER BY hidden ASC, o.created_at DESC LIMIT 1",
+    "new": "ORDER BY o.created_at DESC LIMIT 1"
+  },
+  {
+    "name": "update: an unknown type is folded again",
+    "file": "src/mcp/tools.rs",
+    "old": "crate::memory::normalize::kind_or_unknown(asked).is_none()",
+    "new": "crate::memory::normalize::kind_or_unknown(asked).is_none() && false"
+  },
+  {
+    "name": "update: a no-op counts a revision again",
+    "file": "src/store/observations.rs",
+    "old": "        if unchanged {\n            return Ok(UpdateOutcome {",
+    "new": "        if false {\n            return Ok(UpdateOutcome {"
+  },
+  {
+    "name": "update: a folded scope is not reported again",
+    "file": "src/mcp/tools.rs",
+    "old": "        if let Some(refiled) = refiled {\n            hints.push(refiled);\n        }",
+    "new": "        let _ = refiled;"
+  },
+  {
+    "name": "summary: the hint hides the four-word rule again",
+    "file": "src/mcp/output.rs",
+    "old": "not a heading, is not a bare date, and is at least four words long",
+    "new": "not a heading and is not a date"
+  },
+  {
+    "name": "hook: a byte-order mark is not JSON again",
+    "file": "src/hooks/mod.rs",
+    "old": "    let body = body.strip_prefix('\\u{feff}').unwrap_or(&body);",
+    "new": "    let body = body.as_str();"
+  },
+  {
+    "name": "sweep: a killed write's nudge temporary survives again",
+    "file": "src/hooks/nudge.rs",
+    "old": "            || crate::files::is_temporary_for(name, \".nudge\");",
+    "new": ";"
+  },
+  {
+    "name": "capture: a landed capture keeps its spool entry again",
+    "file": "src/hooks/mod.rs",
+    "old": "                        if let Some(path) = &pending {\n                            spool::settle(path);\n                        }\n",
+    "new": ""
+  },
+  {
+    "name": "cloud: a malformed file stops the servers again",
+    "file": "src/cli/bootstrap.rs",
+    "old": "            return Ok(BackgroundAutosync::default());",
+    "new": "            return Err(error);"
+  },
+  {
+    "name": "cloud: a malformed file is not a problem again",
+    "file": "src/cloud/client.rs",
+    "old": "        match Self::load(path) {\n            Ok(_) => None,\n            Err(error) => Some(format!(\n                \"{error}, so cloud replication is off; fix that file or run `leteo cloud config clear`, and every memory tool works without it\"\n            )),\n        }\n",
+    "new": "        let _ = Self::load(path);\n        None\n"
+  },
+  {
+    "name": "doctor: the cloud file goes unchecked again",
+    "file": "src/store/diagnostics.rs",
+    "old": "                Some(detail) => DoctorCheck::warned(\"cloud_config\", detail),",
+    "new": "                Some(_) => DoctorCheck::passed(\"cloud_config\"),"
+  },
+  {
+    "name": "opening block: the cloud file is not said again",
+    "file": "src/hooks/mod.rs",
+    "old": "            if let Some(problem) = crate::cloud::ClientConfig::problem(\n                crate::cloud::ClientConfig::path_in(store.data_dir()),\n            ) {\n                context.push_str(&format!(\"\\n\\n{problem}\\n\"));\n            }\n",
+    "new": ""
+  },
+  {
+    "name": "readme: a documented example loses its directory again",
+    "file": "README.md",
+    "old": "leteo session-start session-1 --project leteo --directory .",
+    "new": "leteo session-start session-1 --project leteo"
+  },
+  {
+    "name": "scan: zero means one inserted relation again",
+    "file": "src/store/projects.rs",
+    "old": "        let max_insert = options.max_insert.unwrap_or(100);",
+    "new": "        let max_insert = options.max_insert.unwrap_or(100).max(1);"
+  },
+  {
+    "name": "scope: the command line folds an unknown word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::memory::normalize::SCOPES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "type: the command line accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    match crate::memory::normalize::kind_or_unknown(value) {",
+    "new": "    match Some(\"discovery\".to_owned()) {"
+  },
+  {
+    "name": "statuses: the relation filter accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::store::JUDGMENT_STATUSES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "statuses: the deferred filter accepts any word again",
+    "file": "src/cli/args.rs",
+    "old": "    if crate::store::DEFERRED_APPLY_STATUSES.contains(&value.as_str()) {",
+    "new": "    if true {"
+  },
+  {
+    "name": "semantic: the scan knobs no longer need --semantic",
+    "file": "src/cli/args.rs",
+    "old": "        #[arg(long, default_value_t = 100, requires = \"semantic\")]",
+    "new": "        #[arg(long, default_value_t = 100)]"
+  },
+  {
+    "name": "semantic: a zero thread or timeout is accepted again",
+    "file": "src/cli/args.rs",
+    "edits": [
+      {
+        "old": "fn positive_usize(value: &str) -> Result<usize, String> {\n    match value.trim().parse::<usize>() {\n        Ok(0) => Err(\"must be at least 1\".to_owned()),",
+        "new": "fn positive_usize(value: &str) -> Result<usize, String> {\n    match value.trim().parse::<usize>() {\n        Ok(0) => Ok(0),"
+      },
+      {
+        "old": "fn positive_u64(value: &str) -> Result<u64, String> {\n    match value.trim().parse::<u64>() {\n        Ok(0) => Err(\"must be at least 1\".to_owned()),",
+        "new": "fn positive_u64(value: &str) -> Result<u64, String> {\n    match value.trim().parse::<u64>() {\n        Ok(0) => Ok(0),"
+      }
+    ]
+  },
+  {
+    "name": "session-end: a second summary overwrites the first again",
+    "file": "src/store/sessions.rs",
+    "old": "                (Some(_), Some(_)) => return Err(StoreError::SessionAlreadyEnded(id.to_owned())),",
+    "new": "                (Some(_), Some(_)) => {}"
+  },
+  {
+    "name": "session-end: the first summary after a bare end is refused again",
+    "file": "src/store/sessions.rs",
+    "old": "                (Some(_), None) => {}",
+    "new": "                (Some(_), None) => return Err(StoreError::SessionAlreadyEnded(id.to_owned())),"
+  },
+  {
+    "name": "session-end: a later summary moves the end time again",
+    "file": "src/store/sessions.rs",
+    "old": "ended_at = COALESCE(ended_at, datetime('now'))",
+    "new": "ended_at = datetime('now')"
+  },
+  {
+    "name": "prompt: a named project is invented again",
+    "file": "src/cli/mod.rs",
+    "old": "            if let Some(named) = project.as_deref().filter(|name| !name.trim().is_empty())\n                && session.as_deref().is_none_or(|id| id.trim().is_empty())\n                && !store.project_exists(named)?\n",
+    "new": "            if let Some(named) = project.as_deref().filter(|name| !name.trim().is_empty())\n                && session.as_deref().is_none_or(|id| id.trim().is_empty())\n                && false\n"
+  },
+  {
+    "name": "export: an unknown project writes an empty file again",
+    "file": "src/cli/mod.rs",
+    "old": "            if let Some(named) = project.as_deref()\n                && !named.trim().is_empty()\n                && !store.project_exists(named)?\n",
+    "new": "            if let Some(named) = project.as_deref()\n                && !named.trim().is_empty()\n                && false\n"
+  },
+  {
+    "name": "delete session: the prompts it took are hidden again",
+    "file": "src/store/sessions.rs",
+    "old": "        Ok(prompts_deleted)",
+    "new": "        Ok(0)"
+  },
+  {
+    "name": "deleted: the error sends a terminal to the MCP tool again",
+    "file": "src/store/mod.rs",
+    "old": "        \"observation {id} was deleted on {deleted_at}; its body is still stored and the MCP tool mem_get_observation returns it, while no leteo command does, and saving the same thing again writes a new memory rather than restoring this one\"",
+    "new": "        \"observation {id} was deleted on {deleted_at}; its body is still readable with mem_get_observation, and saving the same thing again writes a new memory rather than restoring this one\""
+  },
+  {
     "name": "search: the prefix stage stops opening words",
     "file": "src/memory/normalize.rs",
     "old": "    fts_terms(query)\n        .into_iter()\n        .map(|term| format!(\"{term}*\"))\n        .collect::<Vec<_>>()\n        .join(\" \")",
@@ -88,6 +264,42 @@
     "file": "src/store/diagnostics.rs",
     "old": "        for tombstone in &data.prompt_tombstones {",
     "new": "        for tombstone in data.prompt_tombstones.iter().take(0) {"
+  },
+  {
+    "name": "import: a hard-deleted memory is restored again",
+    "file": "src/store/diagnostics.rs",
+    "old": "               AND NOT EXISTS (SELECT 1 FROM observation_deletions WHERE sync_id = ?1)\",",
+    "new": "               AND 1 = 1\","
+  },
+  {
+    "name": "import: a hard-deleted memory's versions are restored again",
+    "file": "src/store/diagnostics.rs",
+    "old": "            \"SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1)\",",
+    "new": "            \"SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1 AND 0)\","
+  },
+  {
+    "name": "consolidate: the pin is dropped again",
+    "file": "src/store/observations.rs",
+    "old": "        if sources.iter().any(|source| source.pinned) {",
+    "new": "        if false {"
+  },
+  {
+    "name": "merge: an unknown source is a success again",
+    "file": "src/store/projects.rs",
+    "old": "            if !is_enrolled(connection, &source)? {",
+    "new": "            if false {"
+  },
+  {
+    "name": "merge: a shared topic key is committed again",
+    "file": "src/store/projects.rs",
+    "old": "        if collisions > 0 {",
+    "new": "        if false {"
+  },
+  {
+    "name": "projects: a soft delete hides that it took the prompts",
+    "file": "src/store/projects.rs",
+    "old": "        result.prompts_removed_permanently = !hard_delete && result.prompts_deleted > 0;",
+    "new": "        result.prompts_removed_permanently = false;"
   },
   {
     "name": "opencode: the plugin stops serving 2.x",
@@ -3044,5 +3256,341 @@
     "file": "src/store/wire.rs",
     "old": "    if payload.source_id == payload.target_id {",
     "new": "    if false && payload.source_id == payload.target_id {"
+  },
+  {
+    "name": "prompt replay: a hard session delete drops the tombstone first",
+    "file": "src/store/sessions.rs",
+    "old": "        for prompt in &prompts {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }\n        tx.execute(\"DELETE FROM prompts WHERE session_id = ?1\", [id])?;",
+    "new": "        for prompt in &prompts {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }\n        tx.execute(\"DELETE FROM prompts WHERE session_id = ?1\", [id])?;"
+  },
+  {
+    "name": "prompt replay: a hard project delete drops the tombstone first",
+    "file": "src/store/projects.rs",
+    "old": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            prompts::erase_deleted_prompt_tx(\n                &tx,\n                &prompt.sync_id,\n                &prompt.session_id,\n                &prompt.project,\n                None,\n            )?;\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }",
+    "new": "        for prompt in &collect_prompts_tx(&tx, &project)? {\n            enqueue_prompt_delete_tx(&tx, prompt)?;\n        }"
+  },
+  {
+    "name": "typing: any burst in the query line is a paste again",
+    "file": "src/tui/mod.rs",
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || presses > 1 {"
+  },
+  {
+    "name": "typing: a lone key is read as a burst",
+    "file": "src/tui/mod.rs",
+    "old": "    if labelled || (presses > 1 && focus != Focus::Query) {",
+    "new": "    if labelled || (presses >= 1 && focus != Focus::Query) {"
+  },
+  {
+    "name": "typing: pressed characters are joined like a paste again",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if copied || text.contains(['\\n', '\\t']) {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = app.paste(&text);"
+  },
+  {
+    "name": "keys: a key that ends the run stops ending it",
+    "file": "src/tui/mod.rs",
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;",
+    "new": "        if typing && app.focus != Focus::Query && false {\n            after_leaving = true;"
+  },
+  {
+    "name": "keys: the run of text ends again behind a key that acted",
+    "file": "src/tui/mod.rs",
+    "old": "        if typing && app.focus != Focus::Query {\n            after_leaving = true;\n            joined = matches!(key.code, KeyCode::Enter);\n        }",
+    "new": "        after_leaving = typing && app.focus != Focus::Query;\n        if after_leaving {\n            joined = matches!(key.code, KeyCode::Enter);\n        }"
+  },
+  {
+    "name": "keys: a line behind Enter is joined as a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.type_text(&text)\n    } else {\n        app.type_text(&text)\n    };"
+  },
+  {
+    "name": "keys: the text behind a leaving key is trimmed like a block",
+    "file": "src/tui/mod.rs",
+    "old": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.type_text(&text)\n    };",
+    "new": "    let action = if joined {\n        app.paste(&text)\n    } else {\n        app.paste(&text)\n    };"
+  },
+  {
+    "name": "keys: the text behind a leaving key takes the line back",
+    "file": "src/tui/mod.rs",
+    "old": "    app.focus = focus;\n    action",
+    "new": "    let _ = focus;\n    action"
+  },
+  {
+    "name": "keys: the keys behind a leaving key are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                // Everything else is still a key: an arrow behind the one that\n                // left the line moves the list, and the run of text it\n                // interrupted keeps going afterwards.\n                _ => {}",
+    "new": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');\n                    continue;\n                }\n                _ => continue,"
+  },
+  {
+    "name": "keys: a burst keeps only its characters",
+    "file": "src/tui/mod.rs",
+    "old": "        Delivery::Keys(keys) => deliver_keys(app, store, keys),",
+    "new": "        Delivery::Keys(keys) => deliver_keys(app, store, keys.into_iter().filter(|key| carries_text(key)).collect()),"
+  },
+  {
+    "name": "paste: the keys beside the text are dropped again",
+    "file": "src/tui/mod.rs",
+    "old": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let action = app.handle_key(*key);\n        if apply_action(app, store, action) {\n            return true;\n        }",
+    "new": "        if flush_text(app, store, &mut chunk, copied) {\n            return true;\n        }\n        let _ = key;"
+  },
+  {
+    "name": "paste: a repeated character runs as a key again",
+    "file": "src/tui/mod.rs",
+    "old": "        if types_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "        if carries_text(key) {\n            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {"
+  },
+  {
+    "name": "typing: the query can hold a line break again",
+    "file": "src/tui/app.rs",
+    "old": "            self.query.push(if matches!(character, '\\r' | '\\n' | '\\t') {\n                ' '\n            } else {\n                character\n            });",
+    "new": "            self.query.push(character);"
+  },
+  {
+    "name": "keys: a tab in a typed burst does nothing again",
+    "file": "src/tui/mod.rs",
+    "old": "        if app.focus == Focus::Query && matches!(key.code, KeyCode::Tab) {\n            held.push(' ');\n            continue;\n        }\n",
+    "new": ""
+  },
+  {
+    "name": "paste: the copied text and the presses beside it merge",
+    "file": "src/tui/mod.rs",
+    "old": "            if !chunk.is_empty() && copied && flush_text(app, store, &mut chunk, copied) {",
+    "new": "            if !chunk.is_empty() && copied && false {"
+  },
+  {
+    "name": "drift gate: the save door files under the detected name again",
+    "file": "src/cli/mod.rs",
+    "old": "            let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;\n            // The same attribution the tool makes, on the other door into the",
+    "new": "            let session = resolve_write_session(&mut store, session, project, Filing::Elsewhere)?;\n            // The same attribution the tool makes, on the other door into the"
+  },
+  {
+    "name": "drift gate: the prompt door files under the detected name again",
+    "file": "src/cli/mod.rs",
+    "old": "            let session = resolve_write_session(&mut store, session, project, Filing::Detection)?;\n            print_json(&store.add_prompt(AddPrompt {",
+    "new": "            let session = resolve_write_session(&mut store, session, project, Filing::Elsewhere)?;\n            print_json(&store.add_prompt(AddPrompt {"
+  },
+  {
+    "name": "jsonc: a rendered value ignores the file's line ending",
+    "file": "src/setup/jsonc.rs",
+    "old": "    Ok(rendered.replace('\\n', &format!(\"{newline}{indent}\")))",
+    "new": "    Ok(rendered.replace('\\n', &format!(\"\\n{indent}\")))"
+  },
+  {
+    "name": "jsonc: an unindented member keeps its line's newline",
+    "file": "src/setup/jsonc.rs",
+    "old": "        if starts_line {\n            if text[to..].starts_with(\"\\r\\n\") {",
+    "new": "        if own_line != item.start {\n            if text[to..].starts_with(\"\\r\\n\") {"
+  },
+  {
+    "name": "jsonc: a comment after the last member moves to the new one",
+    "file": "src/setup/jsonc.rs",
+    "old": "        } else if closer_line > after {",
+    "new": "        } else if closer_line > after && false {"
+  },
+  {
+    "name": "setup: a hooks member left empty of entries stays in the file",
+    "file": "src/setup/mod.rs",
+    "old": "    if events_object_is_empty(&settings, &[\"hooks\"]) {\n        return Ok(jsonc::remove_member(&edited, &[], \"hooks\")?.unwrap_or(edited));\n    }",
+    "new": "    if events_object_is_empty(&settings, &[\"hooks\"]) {\n        return Ok(edited);\n    }"
+  },
+  {
+    "name": "setup: uninstall removes the foreign hook instead of Leteo's",
+    "file": "src/setup/mod.rs",
+    "old": "            edited = jsonc::remove_elements(&edited, &path, &indices)?;",
+    "new": "            edited = jsonc::remove_elements(&edited, &path, &[0])?;"
+  },
+  {
+    "name": "jsonc: a block comment ending on the closers line is spliced into",
+    "file": "src/setup/jsonc.rs",
+    "old": "    let comment_ends_on_closer_line = text[last.end.max(closer_line)..close].contains(\"*/\");",
+    "new": "    let comment_ends_on_closer_line = false;"
+  },
+  {
+    "name": "files: a temporary name's fields need not be numbers",
+    "file": "src/files.rs",
+    "old": "            .all(|field| !field.is_empty() && field.chars().all(|digit| digit.is_ascii_digit()))",
+    "new": "            .all(|field| !field.is_empty())"
+  },
+  {
+    "name": "files: any target counts as the one the temporary was written for",
+    "file": "src/files.rs",
+    "old": "    if !target.ends_with(target_suffix) {\n        return false;\n    }\n    let fields",
+    "new": "    let fields"
+  },
+  {
+    "name": "files: a name without the leading dot is temporary",
+    "file": "src/files.rs",
+    "old": "    let Some(rest) = name.strip_prefix('.') else {\n        return false;\n    };",
+    "new": "    let rest = name;"
+  },
+  {
+    "name": "files: a temporary name may carry more fields",
+    "file": "src/files.rs",
+    "old": "    fields.len() == 2\n",
+    "new": "    fields.len() >= 2\n"
+  },
+  {
+    "name": "hooks: a busy capture is spooled again beside the entry it already has",
+    "file": "src/hooks/mod.rs",
+    "old": "                            pending.is_some()\n                                || spool::spool(",
+    "new": "                            spool::spool("
+  },
+  {
+    "name": "hooks: a capture a retry cannot mend keeps its entry",
+    "file": "src/hooks/mod.rs",
+    "old": "                        } else {\n                            if let Some(path) = &pending {\n                                spool::settle(path);\n                            }\n                            false\n                        };",
+    "new": "                        } else {\n                            false\n                        };"
+  },
+  {
+    "name": "schema: a copy discarded with no other left carries on",
+    "file": "src/store/schema.rs",
+    "old": "        return a_copy_is_left(target.as_path(), copy_version(&target), from);",
+    "new": "        return Ok(());"
+  },
+  {
+    "name": "schema: any file under the final name counts as the way back",
+    "file": "src/store/schema.rs",
+    "old": "    if kept == Some(from) {\n        return Ok(());\n    }\n    Err(StoreError::Io(",
+    "new": "    if kept.is_some() {\n        return Ok(());\n    }\n    Err(StoreError::Io("
+  },
+  {
+    "name": "schema: a discarded copy that leaves no way back is not an error",
+    "file": "src/store/schema.rs",
+    "old": "    if kept == Some(from) {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!(",
+    "new": "    if kept == Some(from) {\n        return Ok(());\n    }\n    if true {\n        return Ok(());\n    }\n    Err(StoreError::Io(std::io::Error::other(format!("
+  },
+  {
+    "name": "generated blocks: a marker written twice is read as one",
+    "file": "tests/repository_guards.rs",
+    "old": "            match text.matches(begin).count() {",
+    "new": "            match usize::from(text.contains(begin)) {"
+  },
+  {
+    "name": "generated blocks: an entry naming a missing file is skipped",
+    "file": "tests/repository_guards.rs",
+    "old": "        let Ok(text) = text else {\n            let error = text.as_ref().unwrap_err();\n            offenders.push(format!(\n                \"{file} is named by a recorded block and cannot be read: {error}\"\n            ));\n            continue;\n        };",
+    "new": "        let Ok(text) = text else {\n            continue;\n        };"
+  },
+  {
+    "name": "generated blocks: a marker recorded for another page counts here",
+    "file": "tests/repository_guards.rs",
+    "old": "                block[\"file\"].as_str() == Some(*file) && block[\"begin\"].as_str() == Some(line)",
+    "new": "                block[\"begin\"].as_str() == Some(line)"
+  },
+  {
+    "name": "generated blocks: every entry is read from one page",
+    "file": "tests/repository_guards.rs",
+    "old": "            named.push((file, std::fs::read_to_string(root.join(file))));",
+    "new": "            named.push((file, std::fs::read_to_string(root.join(\"page.md\"))));"
+  },
+  {
+    "name": "doctor: the observation index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_fts_integrity\") {\n            if true {"
+  },
+  {
+    "name": "doctor: the prompt index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"prompt_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"prompt_fts_integrity\") {\n            if true {"
+  },
+  {
+    "name": "doctor: the unstemmed index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_exact_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_exact_fts_integrity\") {\n            if true {"
+  },
+  {
+    "name": "doctor: the stems index check runs over a read-only file",
+    "file": "src/store/diagnostics.rs",
+    "old": "        if want(\"observation_stems_fts_integrity\") {\n            if writable {",
+    "new": "        if want(\"observation_stems_fts_integrity\") {\n            if true {"
+  },
+  {
+    "name": "doctor: nothing is read-only, so every writing check runs",
+    "file": "src/store/diagnostics.rs",
+    "old": "        let writable = matches!(read_only, Ok(false));",
+    "new": "        let writable = true;"
+  },
+  {
+    "name": "projects: a merge is refused by a pair it inherited",
+    "file": "src/store/projects.rs",
+    "old": "            if *count > was {",
+    "new": "            if *count > 0 {"
+  },
+  {
+    "name": "projects: the count before the merge is taken as nothing",
+    "file": "src/store/projects.rs",
+    "old": "        let shared_before = super::diagnostics::shared_topic_key_counts(&tx, &canonical)?;",
+    "new": "        let shared_before: BTreeMap<(String, String), i64> = Default::default();"
+  },
+  {
+    "name": "projects: a merge that enlarges a pair is allowed",
+    "file": "src/store/projects.rs",
+    "old": "            if *count > was {",
+    "new": "            if *count < was {"
+  },
+  {
+    "name": "projects: the group count includes keys held once",
+    "file": "src/store/diagnostics.rs",
+    "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"\n    ))?;\n    let groups = statement",
+    "new": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 0\"\n    ))?;\n    let groups = statement"
+  },
+  {
+    "name": "cloud: a file that could not be read is blamed on its contents",
+    "file": "src/cloud/client.rs",
+    "old": "                write!(formatter, \"{} could not be read: {error}\", path.display())",
+    "new": "                write!(formatter, \"{} could not be parsed: {error}\", path.display())"
+  },
+  {
+    "name": "cloud: a missing file is reported as unreadable",
+    "file": "src/cloud/client.rs",
+    "old": "            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),",
+    "new": "            Err(_error) if false => Self::default(),"
+  },
+  {
+    "name": "keys: an Enter behind the leaving key acts again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {\n                    held.push('\\n');",
+    "new": "                KeyCode::Tab => {\n                    held.push('\\n');"
+  },
+  {
+    "name": "paste: a delivery is applied out of arrival order",
+    "file": "src/tui/mod.rs",
+    "old": "    events.push(event);\n    events.extend(waiting);",
+    "new": "    events.extend(waiting);\n    events.push(event);"
+  },
+  {
+    "name": "projects: the refusal counts groups instead of keys",
+    "file": "src/store/projects.rs",
+    "old": "            let collisions = named.len() as i64;",
+    "new": "            let collisions = named\n                .iter()\n                .map(|key| {\n                    shared_after\n                        .iter()\n                        .filter(|((other, _), _)| other == *key)\n                        .count()\n                })\n                .sum::<usize>() as i64;"
+  },
+  {
+    "name": "projects: the refusal lists every key it counts",
+    "file": "src/store/projects.rs",
+    "old": "named.iter().take(5).map(|key| key.as_str())",
+    "new": "named.iter().take(6).map(|key| key.as_str())"
+  },
+  {
+    "name": "keys: a Tab behind the leaving key acts again",
+    "file": "src/tui/mod.rs",
+    "old": "                KeyCode::Enter | KeyCode::Tab => {",
+    "new": "                KeyCode::Enter => {"
+  },
+  {
+    "name": "doctor: a check that could not run is only a warning",
+    "file": "src/store/diagnostics.rs",
+    "old": "    DoctorCheck::failed(code, format!(\"{what} could not be checked: {error}\"))",
+    "new": "    DoctorCheck::warned(code, format!(\"{what} could not be checked: {error}\"))"
+  },
+  {
+    "name": "projects: the grouping forgets the scope it counts by",
+    "file": "src/store/diagnostics.rs",
+    "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"",
+    "new": "          GROUP BY o.topic_key, o.project\n         HAVING COUNT(*) > 1\""
   }
 ]

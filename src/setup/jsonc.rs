@@ -121,7 +121,7 @@ pub(super) fn set_member(
                 Some(b'n') if &text[item.value_start..item.end] == "null" => {
                     let nested = chain(&path[depth + 1..], name, value);
                     let indent = line_indent(text, item.start).unwrap_or_default();
-                    let rendered = render(&nested, &indent, step)?;
+                    let rendered = render(&nested, &indent, step, newline(text))?;
                     return Ok(format!(
                         "{}{rendered}{}",
                         &text[..item.value_start],
@@ -439,7 +439,12 @@ fn chain(path: &[&str], name: &str, value: &Value) -> Value {
     node
 }
 
-fn render(value: &Value, indent: &str, step: &str) -> Result<String> {
+/// Serialises a value into the file's own layout.
+///
+/// The pretty formatter writes bare newlines whatever the file uses, so the
+/// line ending is the caller's: a value written into a CRLF file with LF lines
+/// of its own turns the whole file into a diff (#552).
+fn render(value: &Value, indent: &str, step: &str, newline: &str) -> Result<String> {
     let mut output = Vec::new();
     let mut serializer = serde_json::Serializer::with_formatter(
         &mut output,
@@ -447,7 +452,7 @@ fn render(value: &Value, indent: &str, step: &str) -> Result<String> {
     );
     value.serialize(&mut serializer)?;
     let rendered = String::from_utf8(output)?;
-    Ok(rendered.replace('\n', &format!("\n{indent}")))
+    Ok(rendered.replace('\n', &format!("{newline}{indent}")))
 }
 
 fn newline(text: &str) -> &'static str {
@@ -499,9 +504,9 @@ fn insert_member(text: &str, open: usize, name: &str, value: &Value, step: &str)
     let items = items(text, open)?;
     let close = matching_close(text.as_bytes(), open).context("an unterminated object")?;
     let indent = item_indent(text, open, &items, step);
-    let rendered = render(value, &indent, step)?;
-    let key = serde_json::to_string(name)?;
     let newline = newline(text);
+    let rendered = render(value, &indent, step, newline)?;
+    let key = serde_json::to_string(name)?;
     if items.is_empty() {
         if text[open + 1..close].trim().is_empty() {
             let close_indent = leading_indent(text, open);
@@ -518,31 +523,47 @@ fn insert_member(text: &str, open: usize, name: &str, value: &Value, step: &str)
         ));
     }
     let last = items.last().expect("an empty list was answered above");
+    let close_indent = leading_indent(text, open);
+    // Where the new member can go without landing inside a comment.
+    //
+    // A comment after the last member annotates that member, so it stays where
+    // it was written and Leteo's member goes after it. A line comment ends its
+    // line, so the closer's line below it is already free; a block comment may
+    // end on the closer's own line, and then that line begins inside the
+    // comment. A member spliced at its start is commented out: the entry Leteo
+    // said it wrote is absent from the parsed configuration, the file keeps a
+    // comma after the last member, and the comment gained a line (#552). The
+    // closer takes a line of its own there, and the member goes above it.
+    let closer_line = line_start(bytes(text), close);
+    let comment_ends_on_closer_line = text[last.end.max(closer_line)..close].contains("*/");
+    let place = |after: usize| {
+        if comment_ends_on_closer_line {
+            (
+                close,
+                format!("{newline}{indent}{key}: {rendered}{newline}{close_indent}"),
+            )
+        } else if closer_line > after {
+            (closer_line, format!("{indent}{key}: {rendered}{newline}"))
+        } else {
+            (after, format!("{newline}{indent}{key}: {rendered}"))
+        }
+    };
     match last.comma {
         // The comma already separates this member from the new one, so the new
-        // one goes before whatever is left — which keeps a trailing comment
-        // attached to the member it was written under.
-        Some(_) => {
-            let closer_line = line_start(bytes(text), close);
-            if closer_line > last.end {
-                return Ok(format!(
-                    "{}{indent}{key}: {rendered}{newline}{}",
-                    &text[..closer_line],
-                    &text[closer_line..]
-                ));
-            }
-            let comma = last.comma.expect("the arm answered a comma");
+        // one goes after it rather than at it.
+        Some(comma) => {
+            let (at, inserted) = place(comma + 1);
+            Ok(format!("{}{inserted}{}", &text[..at], &text[at..]))
+        }
+        None => {
+            let (at, inserted) = place(last.end);
             Ok(format!(
-                "{}{newline}{indent}{key}: {rendered}{}",
-                &text[..comma + 1],
-                &text[comma + 1..]
+                "{},{}{inserted}{}",
+                &text[..last.end],
+                &text[last.end..at],
+                &text[at..]
             ))
         }
-        None => Ok(format!(
-            "{},{newline}{indent}{key}: {rendered}{}",
-            &text[..last.end],
-            &text[last.end..]
-        )),
     }
 }
 
@@ -554,7 +575,7 @@ fn upsert_member(text: &str, open: usize, name: &str, value: &Value, step: &str)
     match member_in(text, open, name)? {
         Some(item) => {
             let indent = line_indent(text, item.start).unwrap_or_default();
-            let rendered = render(value, &indent, step)?;
+            let rendered = render(value, &indent, step, newline(text))?;
             Ok(format!(
                 "{}{rendered}{}",
                 &text[..item.value_start],
@@ -569,11 +590,11 @@ fn append_elements(text: &str, open: usize, values: &[Value], step: &str) -> Res
     let items = items(text, open)?;
     let close = matching_close(text.as_bytes(), open).context("an unterminated array")?;
     let indent = item_indent(text, open, &items, step);
+    let newline = newline(text);
     let rendered = values
         .iter()
-        .map(|value| render(value, &indent, step))
+        .map(|value| render(value, &indent, step, newline))
         .collect::<Result<Vec<_>>>()?;
-    let newline = newline(text);
     let joined = rendered.join(&format!(",{newline}{indent}"));
     if items.is_empty() {
         if text[open + 1..close].trim().is_empty() {
@@ -620,16 +641,22 @@ fn remove_item(text: &str, open: usize, items: &[Item], index: usize) -> String 
     let item = &items[index];
     let bytes = text.as_bytes();
     if let Some(comma) = item.comma {
-        let own_line = line_indent(text, item.start)
-            .map(|_| line_start(bytes, item.start))
-            .unwrap_or(item.start);
+        // A member that starts its line takes that line's newline with it, at
+        // column zero as much as under an indent: the guard used to compare the
+        // line's start with the member's position, which is equal at column
+        // zero, so an unindented member left an empty line where it was
+        // (#552).
+        let starts_line = line_indent(text, item.start).is_some();
+        let own_line = if starts_line {
+            line_start(bytes, item.start)
+        } else {
+            item.start
+        };
         let mut to = comma + 1;
         while matches!(bytes.get(to), Some(b' ') | Some(b'\t')) {
             to += 1;
         }
-        // A member alone on its line takes the line's newline with it, or the
-        // file keeps an empty line where Leteo's entry was.
-        if own_line != item.start {
+        if starts_line {
             if text[to..].starts_with("\r\n") {
                 to += 2;
             } else if text[to..].starts_with('\n') {
@@ -887,5 +914,77 @@ mod tests {
         let text = "{\r\n  \"a\": 1\r\n}\r\n";
         let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
         assert!(edited.contains("\"a\": 1,\r\n  \"b\": 2"), "{edited:?}");
+
+        // A value with lines of its own is written by the same renderer as the
+        // separators around it, and the pretty formatter emits bare newlines:
+        // an object written into a CRLF file with LF lines of its own turns the
+        // whole file into a diff (#552).
+        let nested = set_member(text, &[], "b", &json!({"c": 1, "d": 2}), "  ").unwrap();
+        assert!(
+            !nested.replace("\r\n", "").contains('\n'),
+            "every line in the file ends the way the file ends them: {nested:?}"
+        );
+        assert!(
+            nested.contains("    \"d\": 2"),
+            "the nested value keeps a level of its own: {nested:?}"
+        );
+    }
+
+    #[test]
+    fn removing_an_unindented_member_leaves_no_blank_line() {
+        let text = "{\n\"a\": 1,\n\"b\": 2\n}\n";
+        let edited = remove_member(text, &[], "a").unwrap().unwrap();
+        assert_eq!(edited, "{\n\"b\": 2\n}\n");
+    }
+
+    #[test]
+    fn a_comment_after_the_last_member_stays_on_that_member() {
+        let text = "{\n  \"a\": 1 // about a\n}\n";
+        let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+        assert_eq!(edited, "{\n  \"a\": 1, // about a\n  \"b\": 2\n}\n");
+    }
+
+    #[test]
+    fn a_block_comment_ending_on_the_closers_line_keeps_the_new_member_out_of_it() {
+        // `line_start(close)` is inside the comment, so a member spliced there
+        // lands between `/*` and `*/`: it parses away with the comment, the
+        // file keeps a comma after the last member, and the entry Leteo said it
+        // wrote is not in the configuration (#552).
+        let text = "{\n  \"a\": 1 /* about\n  a */}";
+        let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+        assert_eq!(edited, "{\n  \"a\": 1, /* about\n  a */\n  \"b\": 2\n}");
+        assert_eq!(
+            parse(edited.as_bytes()).unwrap()["b"],
+            json!(2),
+            "the entry has to survive the comment: {edited}"
+        );
+    }
+
+    #[test]
+    fn a_block_comment_on_the_closers_line_stays_with_the_member_it_follows() {
+        let text = "{\n  \"a\": 1 /* about a */}";
+        let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+        assert_eq!(edited, "{\n  \"a\": 1, /* about a */\n  \"b\": 2\n}");
+        assert_eq!(parse(edited.as_bytes()).unwrap()["b"], json!(2));
+    }
+
+    #[test]
+    fn the_same_two_comment_shapes_hold_after_a_trailing_comma() {
+        // The arm that already has its comma spliced at the same line and had
+        // the same hole (#552): the rule is the comment, not which arm asked.
+        for (text, expected) in [
+            (
+                "{\n  \"a\": 1, /* about\n  a */}",
+                "{\n  \"a\": 1, /* about\n  a */\n  \"b\": 2\n}",
+            ),
+            (
+                "{\n  \"a\": 1, /* about a */}",
+                "{\n  \"a\": 1, /* about a */\n  \"b\": 2\n}",
+            ),
+        ] {
+            let edited = set_member(text, &[], "b", &json!(2), "  ").unwrap();
+            assert_eq!(edited, expected);
+            assert_eq!(parse(edited.as_bytes()).unwrap()["b"], json!(2), "{edited}");
+        }
     }
 }

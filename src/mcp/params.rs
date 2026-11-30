@@ -30,10 +30,10 @@ pub(super) struct SaveParams {
     /// Short searchable title, stored at up to 1024 bytes: a longer one is cut,
     /// and `title_storage_truncation` says by how much.
     pub(super) title: String,
-    /// Full observation content.
+    /// Full observation content. Also accepted as `observation`, which is what
+    /// clients written against Engram send.
+    #[serde(alias = "observation")]
     pub(super) content: Option<String>,
-    /// Backward-compatible alias for content.
-    pub(super) observation: Option<String>,
     /// One of: bugfix, decision, policy, architecture, discovery, pattern,
     /// config, preference. The category is a search filter, and a word outside
     /// this list folds onto `discovery` on the way in, so the memory is still
@@ -80,7 +80,7 @@ pub(super) struct UpdateParams {
     /// memory filed under a different one is refused with `project_mismatch`
     /// and left untouched.
     pub(super) expected_project: String,
-    /// New observation category. One of: bugfix, decision, policy, architecture, discovery, pattern, config, preference.
+    /// New observation category. One of: bugfix, decision, policy, architecture, discovery, pattern, config, preference. A documented synonym folds; a word outside that vocabulary is refused and nothing is changed, because an update keeps a memory that already exists.
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,
     /// New title, stored at up to 1024 bytes; a longer one is cut and reported
@@ -100,7 +100,7 @@ pub(super) struct UpdateParams {
     /// Project to move this memory into. `expected_project` names where it is
     /// now, and this names where it goes.
     pub(super) project: Option<String>,
-    /// New scope: project, personal, or global.
+    /// New scope: project, personal, or global. An unknown value is filed as project and reported in `hint`, as a save does.
     pub(super) scope: Option<String>,
     /// New topic key, at most 120 bytes: a longer one is cut. Two live
     /// memories may not share one, so a key another memory holds is refused
@@ -150,10 +150,9 @@ pub(super) struct ReviewParams {
     #[schemars(range(min = 1, max = 20))]
     #[serde(default = "default_review_limit")]
     pub(super) limit: usize,
-    /// Observation identifier for mark_reviewed.
+    /// Observation identifier for mark_reviewed. Also accepted as `id`.
+    #[serde(alias = "id")]
     pub(super) observation_id: Option<i64>,
-    /// Backward-compatible alias for observation_id.
-    pub(super) id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -335,6 +334,9 @@ pub(super) struct SessionEndParams {
     pub(super) id: String,
     /// Optional concise session summary.
     pub(super) summary: Option<String>,
+    /// The project the session is expected to belong to. A session filed under
+    /// a different one is refused with `project_mismatch` and left open.
+    pub(super) expected_project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

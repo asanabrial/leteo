@@ -318,8 +318,9 @@ jobs:
   # them. `tests/plugin_assets.rs` reads the TypeScript as text and pins
   # wording, which passes on a plugin that no longer behaves; these are the
   # suites the packages run themselves, on the Node they are published for.
-  # `publish-registries.yml` runs the same suites again before a version
-  # reaches npm.
+  # `publish-registries.yml` runs the Pi package's suite again before a version
+  # reaches npm; the OpenCode plugin is installed from source and never
+  # published.
   plugins:
     needs: [lane-guard]
     if: always() && needs.lane-guard.outputs.skip != 'true'

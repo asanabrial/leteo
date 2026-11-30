@@ -934,6 +934,140 @@ fn normalised_pattern(pattern: &str) -> String {
         .collect()
 }
 
+/// Only the jobs that publish hold a write token in the release.
+///
+/// `release.yml` granted `contents: write` and `packages: write` to the whole
+/// workflow, so the licence check and the builds held tokens that could write
+/// releases and packages, and several of those jobs run third-party actions.
+/// #503 moved each write scope to the job that uses it. This holds that: the
+/// workflow-level block names reads only, and a job may write a scope only when
+/// it is named here, each because it publishes something —
+/// `publish` the release, `container` and `container-manifest` the image, and
+/// `registries` the dispatch the registry workflow runs from.
+///
+/// A job that adds `permissions:` and forgets a read it needs fails at run
+/// time, in a release; that is the cost of the narrowing, and this guard does
+/// not measure which reads each job needs.
+#[test]
+fn only_the_publishing_jobs_hold_a_write_token_in_the_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        std::fs::read_to_string(root.join(".github").join("workflows").join("release.yml"))
+            .expect("read release.yml");
+    let lines: Vec<&str> = workflow.lines().collect();
+    let indent = indentation;
+
+    let jobs_at = lines
+        .iter()
+        .position(|line| line.trim_end() == "jobs:")
+        .expect("release.yml has a jobs block");
+    let mut problems: Vec<String> = lines[..jobs_at]
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.trim_start().starts_with("permissions:"))
+        .map(|(at, _)| permission_entries(&lines, at))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, _, access)| access == "write")
+        .map(|(line, scope, _)| format!("release.yml:{line}: the workflow grants {scope}: write"))
+        .collect();
+
+    let mut headers: Vec<(usize, String)> = Vec::new();
+    for (at, line) in lines.iter().enumerate().skip(jobs_at + 1) {
+        let trimmed = line.trim_start();
+        if indent(line) == 2
+            && !trimmed.starts_with('-')
+            && let Some(name) = trimmed.trim_end().strip_suffix(':')
+            && !name.contains(' ')
+        {
+            headers.push((at, name.to_owned()));
+        }
+    }
+    let allowed: [(&str, &[&str]); 4] = [
+        ("publish", &["contents"]),
+        ("container", &["packages"]),
+        ("container-manifest", &["packages"]),
+        ("registries", &["actions"]),
+    ];
+    for (index, (at, job)) in headers.iter().enumerate() {
+        let end = headers
+            .get(index + 1)
+            .map(|(next, _)| *next)
+            .unwrap_or(lines.len());
+        let block = lines[*at + 1..end]
+            .iter()
+            .position(|line| line.trim_start().starts_with("permissions:"));
+        let Some(offset) = block else { continue };
+        for (line, scope, access) in permission_entries(&lines, at + 1 + offset) {
+            if access != "write" {
+                continue;
+            }
+            let permitted = allowed
+                .iter()
+                .any(|(name, scopes)| name == job && scopes.contains(&scope.as_str()));
+            if !permitted {
+                problems.push(format!("release.yml:{line}: {job} grants {scope}: write"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The access a `scope: access` pair names, with any trailing YAML comment
+/// removed: `contents: write # the release` grants `write`, not a sentence.
+fn access_of(access: &str) -> String {
+    access.split('#').next().unwrap_or("").trim().to_owned()
+}
+
+/// The `scope: access` pairs a `permissions:` line declares, with the line
+/// number each was found on.
+///
+/// GitHub honours three spellings and the guard reads all of them: this block
+/// form, a one-line mapping (`{ contents: write, packages: write }`), and the
+/// `write-all` scalar. `write-all` is reported under its own scope because it
+/// is every scope at once, so no job's allowance covers it. A guard that read
+/// only the block form would let `permissions: write-all` back in while
+/// staying green, which is the regression it exists to catch.
+fn permission_entries(lines: &[&str], at: usize) -> Vec<(usize, String, String)> {
+    let base = indentation(lines[at]);
+    let declared = lines[at]
+        .trim_start()
+        .strip_prefix("permissions:")
+        .unwrap_or("")
+        .trim();
+    let declared = access_of(declared);
+    if !declared.is_empty() {
+        if declared == "write-all" {
+            return vec![(at + 1, "write-all".to_owned(), "write".to_owned())];
+        }
+        return declared
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .split(',')
+            .filter_map(|pair| pair.split_once(':'))
+            .map(|(scope, access)| (at + 1, scope.trim().to_owned(), access_of(access)))
+            .collect();
+    }
+    let mut entries = Vec::new();
+    for (offset, line) in lines.iter().enumerate().skip(at + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if indentation(line) <= base {
+            break;
+        }
+        if let Some((scope, access)) = trimmed.split_once(':') {
+            entries.push((offset + 1, scope.trim().to_owned(), access_of(access)));
+        }
+    }
+    entries
+}
+
 /// Every `metadata-action` step in `release.yml` derives the version alike.
 ///
 /// `docker/metadata-action` computes `org.opencontainers.image.version` from

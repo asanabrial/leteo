@@ -454,10 +454,17 @@ pub fn read_input(mut reader: impl Read) -> Result<HookInput> {
     reader
         .read_to_string(&mut body)
         .context("read hook input")?;
+    // A client that writes UTF-8 with a byte-order mark — PowerShell does on
+    // some Windows configurations — sent a payload `serde_json` refuses, and
+    // the hook then ran as an empty one: the prompt was not stored and the
+    // capture of a subagent would have been lost, on every event. The mark is
+    // not part of the JSON; a reader that cannot tell a mark from text is the
+    // one that should change, and it is this one.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(&body);
     if body.trim().is_empty() {
         return Ok(HookInput::default());
     }
-    let input: HookInput = serde_json::from_str(&body).context("hook input is not valid JSON")?;
+    let input: HookInput = serde_json::from_str(body).context("hook input is not valid JSON")?;
     // A payload that said something none of which arrived.
     //
     // Every field here defaults and there is no `deny_unknown_fields`, which is
@@ -476,7 +483,7 @@ pub fn read_input(mut reader: impl Read) -> Result<HookInput> {
     // of field names to keep in step: the body was an object with something in
     // it, and what came out is indistinguishable from an empty payload.
     if input == HookInput::default()
-        && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&body)
+        && serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(body)
             .is_ok_and(|fields| !fields.is_empty())
     {
         anyhow::bail!(
@@ -874,6 +881,15 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     drifted.join(", ")
                 ));
             }
+            // A cloud file that cannot be read used to stop the server before
+            // this block existed. The session is the one place the person is
+            // certainly looking, so the reason is said here as well as in
+            // `doctor` (#504).
+            if let Some(problem) = crate::cloud::ClientConfig::problem(
+                crate::cloud::ClientConfig::path_in(store.data_dir()),
+            ) {
+                context.push_str(&format!("\n\n{problem}\n"));
+            }
             let recall = std::time::Instant::now();
             let recalled = memory_context(store, &project, &settings, &mut outcome, None);
             outcome.timings.push(PhaseTime::since("recall", recall));
@@ -1143,8 +1159,25 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     &mut outcome,
                 );
                 let capture = capture_of(input, &session_id, &project);
+                // Written before the store is asked to keep it. A hook killed
+                // between two learnings left the first ones committed and the
+                // rest nowhere: the subagent's context is gone and its text
+                // lived only in this process. With the whole capture beside the
+                // database first, the next drain replays the rest, and the
+                // store's hash check keeps the committed ones from doubling.
+                // `settle` takes the entry back once this capture lands.
+                let pending = spool::spool(
+                    store.data_dir(),
+                    event.hook_event_name(),
+                    &capture,
+                    &directory.to_string_lossy(),
+                )
+                .ok();
                 match store.passive_capture_from(capture.clone(), directory.to_str()) {
                     Ok(result) => {
+                        if let Some(path) = &pending {
+                            spool::settle(path);
+                        }
                         outcome.observations_captured = result.saved;
                         outcome.observations_extracted = Some(result.extracted);
                         outcome.observations_duplicate = Some(result.duplicates);
@@ -1193,14 +1226,26 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                         // committed some learnings, so its count is handed over
                         // too rather than claiming the whole text is gone.
                         let error = failure.error;
-                        let spooled = error.is_busy()
-                            && spool::spool(
-                                store.data_dir(),
-                                event.hook_event_name(),
-                                &capture,
-                                &directory.to_string_lossy(),
-                            )
-                            .is_ok();
+                        // The entry written above is the one a busy store
+                        // needs, so spooling again would leave two copies of
+                        // the same capture for the next drain. A failure a
+                        // retry cannot mend takes it back, exactly as the live
+                        // path kept nothing before the write existed.
+                        let spooled = if error.is_busy() {
+                            pending.is_some()
+                                || spool::spool(
+                                    store.data_dir(),
+                                    event.hook_event_name(),
+                                    &capture,
+                                    &directory.to_string_lossy(),
+                                )
+                                .is_ok()
+                        } else {
+                            if let Some(path) = &pending {
+                                spool::settle(path);
+                            }
+                            false
+                        };
                         lost_capture = Some(error.capture_lost(failure.partial.saved, spooled));
                         outcome.warnings.push(said("passive capture", &error));
                     }

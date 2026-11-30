@@ -38,7 +38,19 @@ pub(super) fn start_background_autosync(
     store_config: &StoreConfig,
     cloud_config_path: &Path,
 ) -> Result<BackgroundAutosync> {
-    let config = crate::cloud::ClientConfig::load(cloud_config_path)?;
+    // An optional feature's configuration cannot take the memory tools away.
+    // The error used to travel out of here and end `leteo mcp` and `leteo
+    // serve` before any tool existed, with the reason on a stream most hosts
+    // hide (#504). The servers run without replication instead, and `doctor`
+    // and the session's opening block read the same sentence from
+    // `ClientConfig::problem`.
+    let config = match crate::cloud::ClientConfig::load(cloud_config_path) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!(%error, "cloud replication is off, and the memory tools are not");
+            return Ok(BackgroundAutosync::default());
+        }
+    };
     if !config.is_runnable() {
         return Ok(BackgroundAutosync::default());
     }

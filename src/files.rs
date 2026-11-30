@@ -112,12 +112,47 @@ fn write_then_rename(path: &Path, data: &[u8], visibility: Visibility) -> io::Re
     Ok(())
 }
 
+/// Whether `name` is a temporary file this module wrote beside `target_suffix`.
+///
+/// `create_temporary_file` writes `.<target>.tmp.<pid>.<sequence>`, and this
+/// is the one place that shape is read back: the leading dot, the target's own
+/// name ending with `target_suffix`, and two fields after `.tmp.` that are both
+/// non-empty and all digits. The pid separates processes and the sequence
+/// separates the threads of one, so neither may be missing.
+///
+/// It is a predicate, not a parser: no file is opened and nothing is read. The
+/// caller sweeps with it, and a name it answers `true` for is deleted, so a
+/// shape it accepts too loosely is somebody else's file removed from a
+/// directory Leteo does not own (`src/hooks/nudge.rs` asks it of every entry in
+/// the state directory).
+pub fn is_temporary_for(name: &str, target_suffix: &str) -> bool {
+    let Some(rest) = name.strip_prefix('.') else {
+        return false;
+    };
+    let Some((target, tail)) = rest.rsplit_once(".tmp.") else {
+        return false;
+    };
+    if !target.ends_with(target_suffix) {
+        return false;
+    }
+    let fields: Vec<&str> = tail.split('.').collect();
+    fields.len() == 2
+        && fields
+            .iter()
+            .all(|field| !field.is_empty() && field.chars().all(|digit| digit.is_ascii_digit()))
+}
 /// Opens a file beside the target that no other writer can be holding.
 ///
 /// The name carries the process id and a counter, so two Leteos writing the
 /// same file at once — a hook and a `setup`, say — cannot land on the same
 /// temporary path. `create_new` is what makes that a guarantee rather than a
 /// hope: it fails instead of opening a file somebody else made.
+///
+/// A process killed between this call and the rename leaves one behind, and
+/// nothing in this module sweeps them: the directory's owner is the only one who
+/// knows which names beside it are worth removing. The shape written here is
+/// `.<target file name>.tmp.<pid>.<sequence>`, and it is stated once, in this
+/// place.
 fn create_temporary_file(target: &Path) -> io::Result<(PathBuf, File)> {
     let parent = target.parent().ok_or_else(|| {
         io::Error::new(
@@ -271,6 +306,41 @@ fn rename_replacing(source: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shape the writer uses, and the near misses around it.
+    ///
+    /// The predicate decides what `src/hooks/nudge.rs` deletes out of a
+    /// directory the user's own files live in, so a name it accepts too loosely
+    /// is a delete with nothing behind it. Each field is exercised on its own:
+    /// the leading dot, the target's suffix, the two numeric fields and the
+    /// count of them.
+    #[test]
+    fn only_the_shape_the_writer_uses_is_temporary_for_the_target() {
+        assert!(is_temporary_for(".agent.nudge.tmp.4242.17", ".nudge"));
+        assert!(
+            is_temporary_for(".a.tmp.b.nudge.tmp.4242.17", ".nudge"),
+            "the fields are split from the right, so a target may itself hold `.tmp.`"
+        );
+
+        for name in [
+            "agent.nudge.tmp.4242.17",
+            ".agent.nudge.tmp.4242",
+            ".agent.nudge.tmp.4242.17.0",
+            ".agent.nudge.tmp.pid.17",
+            ".agent.nudge.tmp.4242.seq",
+            ".agent.nudge.tmp..17",
+            ".agent.nudge.tmp.4242.",
+            ".agent.nudge.tmp.4242.-17",
+            ".agent.state.tmp.4242.17",
+            ".nudge.tmp.4242.17",
+            ".agent.nudge.tmp.4242.17.nudge",
+        ] {
+            assert!(
+                !is_temporary_for(name, ".nudge"),
+                "`{name}` is not this writer's, and the sweep would delete it"
+            );
+        }
+    }
 
     #[test]
     fn a_file_that_was_not_there_is_created_along_with_its_directory() {

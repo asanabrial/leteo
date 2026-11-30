@@ -449,8 +449,24 @@ pub fn one_line(value: &str) -> String {
 /// them across six words and they kept arriving. The word itself is not lost —
 /// it is in the title and the body, which full-text search reads.
 pub fn kind(value: &str) -> String {
+    kind_or_unknown(value).unwrap_or_else(|| "discovery".to_owned())
+}
+
+/// The documented kind a word folds onto, or `None` when the vocabulary does
+/// not name it.
+///
+/// [`kind`] folds an unknown word onto `discovery`, which is right for a save:
+/// the memory is worth keeping, and the type is only a filter. An update is a
+/// different question — it names a memory that already exists, so refusing an
+/// unknown word loses nothing and keeps the memory's own type and review date
+/// — and this is how its door tells a synonym from a word nobody documented.
+///
+/// The match below is the only list of synonyms. A second list at the door
+/// would be the copy that drifts, and the two answers would disagree about
+/// whether `bug` is the vocabulary's word for `bugfix`.
+pub fn kind_or_unknown(value: &str) -> Option<String> {
     let value = value.trim().to_lowercase();
-    match value.as_str() {
+    let folded = match value.as_str() {
         "bug" | "fix" | "hotfix" | "incident" | "regression" => "bugfix",
         "design" | "adr" | "refactor" => "architecture",
         // `passive` was what `passive_capture` filed everything under, and it
@@ -482,19 +498,17 @@ pub fn kind(value: &str) -> String {
         "setup" | "infra" | "infrastructure" | "ci" | "configuration" => "config",
         "feedback" | "user" | "preferences" => "preference",
         // A documented kind, and the one kind Leteo writes itself, pass
-        // through. Everything else folds onto `discovery` rather than keeping a
-        // word no filter can ask for.
+        // through. Everything else is a word no filter can ask for.
         _ => {
-            return if crate::memory::rules::KINDS.contains(&value.as_str())
+            if crate::memory::rules::KINDS.contains(&value.as_str())
                 || value == crate::memory::model::SESSION_SUMMARY
             {
-                value
-            } else {
-                "discovery".to_owned()
-            };
+                return Some(value);
+            }
+            return None;
         }
-    }
-    .to_owned()
+    };
+    Some(folded.to_owned())
 }
 
 pub fn topic_key(value: Option<&str>) -> Option<String> {

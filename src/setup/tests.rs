@@ -663,6 +663,56 @@ fn hooks_are_installed_idempotently_and_preserve_foreign_entries() {
     );
 }
 
+/// Uninstall takes Leteo's hooks out of a file somebody also keeps comments in,
+/// and says nothing by moving what is left.
+///
+/// The removal reads and splices the text now, and the shape it was tested on
+/// was a settings file Leteo had just written: valid JSON, no comments, every
+/// event holding Leteo's entry and a foreign one. A commented file is what a
+/// person's own settings look like, and the hooks member is what has to go when
+/// Leteo's were the only entries in it (#552).
+#[test]
+fn uninstall_removes_only_leteo_hooks_from_a_commented_settings_file() {
+    let temp = TempDir::new().unwrap();
+    let setup_options = SetupOptions {
+        install_hooks: true,
+        ..options(&temp)
+    };
+    let paths = resolve_agent_paths("claude-code", &setup_options).unwrap();
+    let hooks_path = paths.hooks.expect("Claude Code supports hooks");
+    write_fixture(
+        &hooks_path,
+        "{\n  // the model this machine runs\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      // Warden's own prompt hook\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"warden prompt\"}]},\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"/bin/leteo hook user-prompt-submit\"}]}\n    ]\n  }\n}\n",
+    );
+
+    uninstall("claude-code", &setup_options).unwrap();
+    let settings = fs::read_to_string(&hooks_path).unwrap();
+    assert_eq!(
+        settings,
+        "{\n  // the model this machine runs\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      // Warden's own prompt hook\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"warden prompt\"}]}\n    ]\n  }\n}\n"
+    );
+}
+
+/// A hooks member holding only Leteo's entries goes with them.
+#[test]
+fn uninstall_removes_the_hooks_member_when_only_leteo_hooks_were_in_it() {
+    let temp = TempDir::new().unwrap();
+    let setup_options = SetupOptions {
+        install_hooks: true,
+        ..options(&temp)
+    };
+    let paths = resolve_agent_paths("claude-code", &setup_options).unwrap();
+    let hooks_path = paths.hooks.expect("Claude Code supports hooks");
+    write_fixture(
+        &hooks_path,
+        "{\n  \"model\": \"opus\",\n  \"hooks\": {\n    \"UserPromptSubmit\": [\n      {\"hooks\": [{\"type\": \"command\", \"command\": \"/bin/leteo hook user-prompt-submit\"}]}\n    ]\n  }\n}\n",
+    );
+
+    uninstall("claude-code", &setup_options).unwrap();
+    let settings = fs::read_to_string(&hooks_path).unwrap();
+    assert_eq!(settings, "{\n  \"model\": \"opus\"\n}\n");
+}
+
 #[test]
 fn another_tool_using_the_same_event_names_keeps_its_hooks() {
     let temp = TempDir::new().unwrap();
@@ -3067,6 +3117,44 @@ fn a_hook_stops_waiting_before_the_agent_stops_waiting_for_it() {
             event.store_wait()
         );
     }
+}
+
+/// Cursor's user rule is a `.mdc` under `~/.cursor/rules` and applies only when
+/// its frontmatter says so.
+///
+/// The protocol used to be written to `~/.cursor/leteo-memory-protocol.md`,
+/// beside `mcp.json`, where Cursor's rules system never looked: project rules
+/// are `.cursor/rules/*.mdc`, and a plain `.md` there is ignored for carrying no
+/// frontmatter (`cursor.com/docs/rules`, read 2026-11-28). A setup that
+/// reported success changed nothing the agent reads.
+#[test]
+fn cursor_installs_the_protocol_as_a_rule_it_always_applies() {
+    let temp = TempDir::new().unwrap();
+    let setup_options = options(&temp);
+    setup(
+        "cursor",
+        &SetupOptions {
+            install_instructions: true,
+            ..setup_options.clone()
+        },
+    )
+    .unwrap();
+
+    let rule = temp
+        .path()
+        .join(".cursor")
+        .join("rules")
+        .join("leteo-memory-protocol.mdc");
+    let text = std::fs::read_to_string(&rule)
+        .unwrap_or_else(|error| panic!("cursor reads {}: {error}", rule.display()));
+    assert!(
+        text.starts_with("---\nalwaysApply: true\n---\n"),
+        "a rule without its frontmatter is only used when somebody mentions it: {text}"
+    );
+    assert!(
+        text.contains(super::MEMORY_PROTOCOL_BEGIN),
+        "and the protocol is in the file that was written: {text}"
+    );
 }
 
 #[test]

@@ -22,6 +22,31 @@ fn every_doctor_check_names_the_repairs_it_has() {
     );
 }
 
+/// An optional feature's typo cannot take the memory tools away.
+///
+/// `leteo mcp` and `leteo serve` propagated this load error, so a malformed
+/// `cloud.json` exited before any tool existed — with the reason on a stream
+/// most hosts hide (#504). The servers start without replication now; the
+/// reason is in `doctor` and in the session's opening block.
+#[test]
+fn a_cloud_file_that_cannot_be_read_does_not_stop_the_servers() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let config = crate::store::StoreConfig::new(temp.path().join("cli.db"));
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    std::fs::write(
+        &cloud,
+        r#"{"server":"https://memory.example.com","poll_interval_seconds":"60"}"#,
+    )
+    .unwrap();
+
+    let autosync = super::start_background_autosync(&config, &cloud)
+        .expect("an optional feature's typo is not a reason to refuse to run");
+    assert!(
+        !autosync.is_running(),
+        "replication is off, and the memory tools are not"
+    );
+}
+
 /// One check's repairs are its own and drag no others in.
 ///
 /// The bug this table exists for: `--check hook_spool --repair` rebuilt three
@@ -60,6 +85,7 @@ fn a_check_repairs_only_what_it_names() {
         "busy_timeout",
         "journal_mode",
         "settings_readable",
+        "cloud_config",
         "topic_key_uniqueness",
         "supersession_cycles",
         "sqlite_integrity",

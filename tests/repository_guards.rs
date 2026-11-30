@@ -934,6 +934,183 @@ fn normalised_pattern(pattern: &str) -> String {
         .collect()
 }
 
+/// Only the jobs that publish hold a write token in the release.
+///
+/// `release.yml` granted `contents: write` and `packages: write` to the whole
+/// workflow, so the licence check and the builds held tokens that could write
+/// releases and packages, and several of those jobs run third-party actions.
+/// #503 moved each write scope to the job that uses it. This holds that: the
+/// workflow-level block names reads only, and a job may write a scope only when
+/// it is named here, each because it publishes something —
+/// `publish` the release, `container` and `container-manifest` the image, and
+/// `registries` the dispatch the registry workflow runs from.
+///
+/// A job that adds `permissions:` and forgets a read it needs fails at run
+/// time, in a release; that is the cost of the narrowing, and this guard does
+/// not measure which reads each job needs.
+#[test]
+fn only_the_publishing_jobs_hold_a_write_token_in_the_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        std::fs::read_to_string(root.join(".github").join("workflows").join("release.yml"))
+            .expect("read release.yml");
+    let lines: Vec<&str> = workflow.lines().collect();
+    let indent = indentation;
+
+    let jobs_at = lines
+        .iter()
+        .position(|line| line.trim_end() == "jobs:")
+        .expect("release.yml has a jobs block");
+    let mut problems: Vec<String> = lines[..jobs_at]
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.trim_start().starts_with("permissions:"))
+        .map(|(at, _)| permission_entries(&lines, at))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, _, access)| access == "write")
+        .map(|(line, scope, _)| format!("release.yml:{line}: the workflow grants {scope}: write"))
+        .collect();
+
+    let mut headers: Vec<(usize, String)> = Vec::new();
+    for (at, line) in lines.iter().enumerate().skip(jobs_at + 1) {
+        let trimmed = line.trim_start();
+        if indent(line) == 2
+            && !trimmed.starts_with('-')
+            && let Some(name) = trimmed.trim_end().strip_suffix(':')
+            && !name.contains(' ')
+        {
+            headers.push((at, name.to_owned()));
+        }
+    }
+    let allowed: [(&str, &[&str]); 4] = [
+        ("publish", &["contents"]),
+        ("container", &["packages"]),
+        ("container-manifest", &["packages"]),
+        ("registries", &["actions"]),
+    ];
+    for (index, (at, job)) in headers.iter().enumerate() {
+        let end = headers
+            .get(index + 1)
+            .map(|(next, _)| *next)
+            .unwrap_or(lines.len());
+        let block = lines[*at + 1..end]
+            .iter()
+            .position(|line| line.trim_start().starts_with("permissions:"));
+        let Some(offset) = block else { continue };
+        for (line, scope, access) in permission_entries(&lines, at + 1 + offset) {
+            if access != "write" {
+                continue;
+            }
+            let permitted = allowed
+                .iter()
+                .any(|(name, scopes)| name == job && scopes.contains(&scope.as_str()));
+            if !permitted {
+                problems.push(format!("release.yml:{line}: {job} grants {scope}: write"));
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The release gate's step runs the program its check exercises.
+///
+/// `tools/release-gate/tests/check.sh` can only prove what `ci-status.sh` does.
+/// The step that runs it used to hold the program inline, which is where the
+/// refused `--slurp … --jq` query lived while the suite stayed green; a step
+/// that goes back to an inline block leaves the check passing against a program
+/// the release no longer runs. Read from the workflow, so a renamed job fails
+/// here rather than watching nothing.
+#[test]
+fn the_release_gate_step_runs_the_script_its_check_exercises() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        std::fs::read_to_string(root.join(".github").join("workflows").join("release.yml"))
+            .expect("read release.yml");
+    let lines: Vec<&str> = workflow.lines().collect();
+
+    let start = lines
+        .iter()
+        .position(|line| indentation(line) == 2 && line.trim() == "ci-gate:")
+        .expect("release.yml has a ci-gate job");
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| {
+            indentation(line) == 2
+                && !line.trim_start().starts_with('-')
+                && line.trim_end().ends_with(':')
+        })
+        .map(|(at, _)| at)
+        .unwrap_or(lines.len());
+
+    assert!(
+        lines[start..end]
+            .iter()
+            .any(|line| line.trim() == "run: sh tools/release-gate/ci-status.sh"),
+        "the ci-gate job no longer runs tools/release-gate/ci-status.sh, so \
+         `sh tools/release-gate/tests/check.sh` exercises a program the release \
+         does not run. The step must stay `run: sh \
+         tools/release-gate/ci-status.sh`."
+    );
+}
+
+fn indentation(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The access a `scope: access` pair names, with any trailing YAML comment
+/// removed: `contents: write # the release` grants `write`, not a sentence.
+fn access_of(access: &str) -> String {
+    access.split('#').next().unwrap_or("").trim().to_owned()
+}
+
+/// The `scope: access` pairs a `permissions:` line declares, with the line
+/// number each was found on.
+///
+/// GitHub honours three spellings and the guard reads all of them: this block
+/// form, a one-line mapping (`{ contents: write, packages: write }`), and the
+/// `write-all` scalar. `write-all` is reported under its own scope because it
+/// is every scope at once, so no job's allowance covers it. A guard that read
+/// only the block form would let `permissions: write-all` back in while
+/// staying green, which is the regression it exists to catch.
+fn permission_entries(lines: &[&str], at: usize) -> Vec<(usize, String, String)> {
+    let base = indentation(lines[at]);
+    let declared = lines[at]
+        .trim_start()
+        .strip_prefix("permissions:")
+        .unwrap_or("")
+        .trim();
+    let declared = access_of(declared);
+    if !declared.is_empty() {
+        if declared == "write-all" {
+            return vec![(at + 1, "write-all".to_owned(), "write".to_owned())];
+        }
+        return declared
+            .trim_start_matches('{')
+            .trim_end_matches('}')
+            .split(',')
+            .filter_map(|pair| pair.split_once(':'))
+            .map(|(scope, access)| (at + 1, scope.trim().to_owned(), access_of(access)))
+            .collect();
+    }
+    let mut entries = Vec::new();
+    for (offset, line) in lines.iter().enumerate().skip(at + 1) {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if indentation(line) <= base {
+            break;
+        }
+        if let Some((scope, access)) = trimmed.split_once(':') {
+            entries.push((offset + 1, scope.trim().to_owned(), access_of(access)));
+        }
+    }
+    entries
+}
+
 /// Every `metadata-action` step in `release.yml` derives the version alike.
 ///
 /// `docker/metadata-action` computes `org.opencontainers.image.version` from
@@ -1692,10 +1869,106 @@ fn every_ranking_input_is_watched() {
 /// the generator wrote, never that the run was faithful — this repository has no
 /// way to know that second thing, and saying so here is the difference between a
 /// guard and a claim.
-#[test]
-fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
+/// What is wrong with the recorded generated blocks, given the files they name.
+///
+/// Split out of the guard so its own failure can be shown: what it protects is
+/// a number typed into a generated block between two runs of a generator no CI
+/// machine can repeat, and a comparison that could only run against the real
+/// page could never be watched failing.
+///
+/// It takes the whole record and the root every `file` is relative to, never a
+/// list a caller has already filtered (#652). The filter this replaced kept only
+/// the entries naming `docs/comparison.md` and dropped the rest without a word,
+/// so an entry naming another page — or with a mistyped `file` — was recorded,
+/// never compared, and still read as verified.
+fn generated_block_offenders(root: &Path, blocks: &[serde_json::Value]) -> Vec<String> {
     use sha2::{Digest, Sha256};
 
+    // Each named file is read once: the entries are checked per file, and the
+    // reverse pass below has to look at every page an entry watches rather than
+    // only at one.
+    let mut named: Vec<(&str, std::io::Result<String>)> = Vec::new();
+    for block in blocks {
+        let file = block["file"]
+            .as_str()
+            .unwrap_or_else(|| panic!("a recorded block has no `file`"));
+        if !named.iter().any(|(name, _)| *name == file) {
+            named.push((file, std::fs::read_to_string(root.join(file))));
+        }
+    }
+
+    let mut offenders = Vec::new();
+    for (file, text) in &named {
+        let Ok(text) = text else {
+            let error = text.as_ref().unwrap_err();
+            offenders.push(format!(
+                "{file} is named by a recorded block and cannot be read: {error}"
+            ));
+            continue;
+        };
+        for block in blocks.iter().filter(|block| block["file"] == *file) {
+            let field = |key: &str| -> &str {
+                block[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{file} has an entry with no `{key}`"))
+            };
+            let (begin, end, expected) = (field("begin"), field("end"), field("sha256"));
+            // `write_generated` splits the page at the first `begin` and records
+            // one entry per marker, so a marker appearing twice can only have
+            // come from a hand edit, and hashing the first block twice would
+            // leave the second copy unchecked. `find` alone did exactly that.
+            match text.matches(begin).count() {
+                0 => {
+                    offenders.push(format!("{file} carries no `{begin}`"));
+                    continue;
+                }
+                1 => {}
+                times => {
+                    offenders.push(format!(
+                        "{file} carries `{begin}` {times} times; a marker written twice leaves the second block unchecked"
+                    ));
+                    continue;
+                }
+            }
+            let after_begin = text.find(begin).expect("one occurrence") + begin.len();
+            let rest = &text[after_begin..];
+            let Some(length) = rest.find(end) else {
+                offenders.push(format!("{file} opens `{begin}` and never closes it"));
+                continue;
+            };
+            // The digest covers the bytes between the markers, which is what
+            // `write_generated` hashes: the newline it puts above and below the
+            // block are part of it.
+            let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
+            if digest != expected {
+                offenders.push(format!("{file} between `{begin}` and `{end}`"));
+            }
+        }
+        // A block a page carries and the record does not name *for that page* is
+        // a block nothing compares: deleting one entry is enough to stop
+        // watching it, and asserting the list is non-empty still passes. The
+        // file is part of the key because a marker recorded for one page says
+        // nothing about the same marker on another.
+        for line in text.lines() {
+            let line = line.trim_end();
+            if !line.contains("BEGIN GENERATED") {
+                continue;
+            }
+            let recorded = blocks.iter().any(|block| {
+                block["file"].as_str() == Some(*file) && block["begin"].as_str() == Some(line)
+            });
+            if !recorded {
+                offenders.push(format!(
+                    "{file} carries `{line}` and nothing records its bytes"
+                ));
+            }
+        }
+    }
+    offenders
+}
+
+#[test]
+fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let recorded_path = root.join("docs").join("comparison.generated.json");
     let shown = recorded_path.display();
@@ -1710,37 +1983,146 @@ fn the_generated_comparison_blocks_are_the_ones_the_generator_wrote() {
         !blocks.is_empty(),
         "{shown} names no block, so this guard is watching nothing"
     );
-
-    let mut offenders = Vec::new();
-    for block in blocks {
-        let field = |key: &str| -> &str {
-            block[key]
-                .as_str()
-                .unwrap_or_else(|| panic!("{shown} has a block with no `{key}`"))
-        };
-        let (file, begin, end, expected) =
-            (field("file"), field("begin"), field("end"), field("sha256"));
-        let text = std::fs::read_to_string(root.join(file))
-            .unwrap_or_else(|error| panic!("{file}: {error}"));
-        let after_begin = text.find(begin).unwrap_or_else(|| {
-            panic!("{file} carries no `{begin}`, and {shown} names it as a generated block")
-        }) + begin.len();
-        let rest = &text[after_begin..];
-        let length = rest
-            .find(end)
-            .unwrap_or_else(|| panic!("{file} opens `{begin}` and never closes it"));
-        let digest = hex::encode(Sha256::digest(&rest.as_bytes()[..length]));
-        if digest != expected {
-            offenders.push(format!("{file} between `{begin}` and `{end}`"));
-        }
-    }
-
+    // The record is what says which pages this guard reads: the reverse pass
+    // walks only the files some entry names. Deleting every entry for the page
+    // this test exists for would leave its markers unwatched with the check
+    // above still green, which is the unwatching the guard is here to stop, one
+    // size larger than a deleted entry (#685).
+    let comparison = "docs/comparison.md";
+    assert!(
+        blocks
+            .iter()
+            .any(|block| block["file"].as_str() == Some(comparison)),
+        "{shown} names no block on {comparison}, so nothing compares that page's generated blocks"
+    );
+    let offenders = generated_block_offenders(root, blocks);
     assert!(
         offenders.is_empty(),
-        "these generated blocks are not the bytes the generator wrote: {offenders:?}. \
-         Edit the prose around a block freely; a number inside one is regenerated with \
-         `tools/memory-bench/compare.py`, which writes the page and its digest in \
-         `docs/comparison.generated.json` together."
+        "these generated blocks are not the bytes the generator wrote: {offenders:?}. 
+         Edit the prose around a block freely; a number inside one is regenerated with 
+         `tools/memory-bench/compare.py`, which writes the page and then the digest in 
+         `docs/comparison.generated.json`. An interrupted run leaves the two disagreeing, 
+         and running it again is the fix."
+    );
+}
+
+/// The guard's own failure path, on a page it builds itself.
+///
+/// The real page is regenerated by a run no CI machine can repeat, so a guard
+/// whose comparison was never watched failing could be comparing the wrong
+/// slice of the file and reporting a pass for ever.
+#[test]
+fn the_generated_block_guard_names_a_tampered_block_an_unclosed_one_and_an_unwatched_one() {
+    use sha2::{Digest, Sha256};
+    use tempfile::TempDir;
+
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let page = root.join("page.md");
+    let begin = "<!-- BEGIN GENERATED: compare.py -->";
+    let end = "<!-- END GENERATED: compare.py -->";
+    let body = "\n| a | 1 |\n";
+    let digest = |body: &str| hex::encode(Sha256::digest(body.as_bytes()));
+    let entry = |file: &str, begin: &str, end: &str, body: &str| {
+        serde_json::json!({
+            "file": file,
+            "begin": begin,
+            "end": end,
+            "sha256": digest(body),
+        })
+    };
+    let record = |page: &str| [entry(page, begin, end, body)];
+    let clean = format!("prose\n{begin}{body}{end}\nmore prose\n");
+
+    std::fs::write(&page, &clean).unwrap();
+    assert!(
+        generated_block_offenders(root, &record("page.md")).is_empty(),
+        "a faithful page must pass"
+    );
+
+    let tampered = clean.replace("| a | 1 |", "| a | 2 |");
+    std::fs::write(&page, &tampered).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("page.md")),
+        vec![format!("page.md between `{begin}` and `{end}`")],
+        "one digit typed into the block has to name the block"
+    );
+
+    let unclosed = format!("prose\n{begin}{body}");
+    std::fs::write(&page, &unclosed).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("page.md")),
+        vec![format!("page.md opens `{begin}` and never closes it")],
+        "an end marker taken away has to be its own sentence"
+    );
+
+    let extra = format!("{clean}<!-- BEGIN GENERATED: nothing.py -->\nbody\n");
+    std::fs::write(&page, &extra).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("page.md")),
+        vec![
+            "page.md carries `<!-- BEGIN GENERATED: nothing.py -->` and nothing records its bytes"
+                .to_owned()
+        ],
+        "a block no entry names has to be reported, or deleting the entry is enough to stop watching it"
+    );
+
+    // The second marker used to be invisible: `text.find` reached the first
+    // block, and the reverse pass counted the duplicate as recorded because an
+    // entry names the marker.
+    let twice = format!("{begin}{body}{end}\n{begin}{body}{end}\n");
+    std::fs::write(&page, &twice).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("page.md")),
+        vec![format!(
+            "page.md carries `{begin}` 2 times; a marker written twice leaves the second block unchecked"
+        )],
+        "a marker written twice has to be reported, not hashed once"
+    );
+
+    // An entry naming another page is compared there. The filter that dropped
+    // it was how a recorded page stopped being watched without a word.
+    let other = root.join("other.md");
+    std::fs::write(&other, &clean).unwrap();
+    assert!(
+        generated_block_offenders(root, &record("other.md")).is_empty(),
+        "a page named by an entry is compared where it lives"
+    );
+    std::fs::write(&other, &tampered).unwrap();
+    assert_eq!(
+        generated_block_offenders(root, &record("other.md")),
+        vec![format!("other.md between `{begin}` and `{end}`")],
+        "and a change on that page is named for it, not for the comparison page"
+    );
+
+    // An entry whose file is not a readable file is named, not skipped.
+    let missing = generated_block_offenders(root, &record("missing.md"));
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(
+        missing[0].starts_with("missing.md is named by a recorded block and cannot be read"),
+        "{missing:?}"
+    );
+
+    // A marker is recorded for one page or another, never for both at once: the
+    // reverse pass reads the record's `file` and not the marker alone.
+    let elsewhere = "<!-- BEGIN GENERATED: nothing.py -->";
+    let elsewhere_end = "<!-- END GENERATED: nothing.py -->";
+    let both = format!("{begin}{body}{end}\n{elsewhere}{body}{elsewhere_end}\n");
+    std::fs::write(&page, &both).unwrap();
+    std::fs::write(&other, &both).unwrap();
+    assert_eq!(
+        generated_block_offenders(
+            root,
+            &[
+                entry("page.md", begin, end, body),
+                entry("other.md", begin, end, body),
+                entry("other.md", elsewhere, elsewhere_end, body),
+            ],
+        ),
+        vec![format!(
+            "page.md carries `{elsewhere}` and nothing records its bytes"
+        )],
+        "a marker recorded for another page does not record this one"
     );
 }
 

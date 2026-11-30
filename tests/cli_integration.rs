@@ -31,12 +31,30 @@ fn leteo(database: &Path) -> Command {
     // reads, and every hook test would then be answered with nothing.
     command.env_remove("PI_CODING_AGENT");
     command.env_remove("LETEO_HOOK_CLIENT");
+    // `--semantic` falls back to this, so a developer who exported it would
+    // satisfy `requires = "semantic"` and decide what a test measures.
+    command.env_remove("LETEO_AGENT_CLI");
     command
 }
 
 fn run_json(command: &mut Command) -> Value {
     let output = command.assert().success().get_output().stdout.clone();
     serde_json::from_slice(&output).expect("CLI stdout is JSON")
+}
+
+/// Makes a store at `database`, the way a first save does.
+///
+/// A read used to bring the store into being as a side effect of opening it,
+/// and #513 took that away: `doctor` and `search` now refuse a path with no
+/// store and create nothing. So a fixture that wants one has to ask for it, and
+/// this is what asking looks like.
+fn create_store(database: &Path) {
+    run_json(
+        leteo(database)
+            .arg("save")
+            .arg("The store exists")
+            .arg("A fixture memory, so that the store it was saved into is a store"),
+    );
 }
 
 /// The JSON a command printed even though it exited non-zero.
@@ -1396,6 +1414,21 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert!(env_database.is_file());
 
+    // A read no longer brings the store it names into being (#513), so each
+    // store the flags name is made by a write and then read: what the test
+    // holds is that the flag, in either position, names the store both of them
+    // use.
+    run_json(
+        bare_leteo()
+            .env("LETEO_DATABASE", &env_database)
+            .arg("--data-dir")
+            .arg(&from_flag)
+            .arg("save")
+            .arg("In the flag's store")
+            .arg("The store the flag names, and no other, holds this"),
+    );
+    assert!(from_flag.join("leteo.db").is_file());
+
     let stats = run_json(
         bare_leteo()
             .env("LETEO_DATABASE", &env_database)
@@ -1405,12 +1438,21 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert_eq!(
         stats["total_observations"],
-        json!(0),
+        json!(1),
         "`--data-dir` must not be overruled by LETEO_DATABASE"
     );
-    assert!(from_flag.join("leteo.db").is_file());
 
     let after_subcommand = temp.path().join("after-subcommand");
+    run_json(
+        bare_leteo()
+            .env("LETEO_DATA_DIR", &from_env)
+            .env("LETEO_DATABASE", &env_database)
+            .arg("save")
+            .arg("Named after the subcommand")
+            .arg("The flag that follows the subcommand names this store")
+            .arg("--data-dir")
+            .arg(&after_subcommand),
+    );
     let stats = run_json(
         bare_leteo()
             .env("LETEO_DATA_DIR", &from_env)
@@ -1421,7 +1463,7 @@ fn an_explicit_store_flag_beats_the_environment_that_names_another_store() {
     );
     assert_eq!(
         stats["total_observations"],
-        json!(0),
+        json!(1),
         "the flag also wins when it follows the subcommand"
     );
     assert!(
@@ -1448,11 +1490,15 @@ fn an_empty_database_variable_names_no_store() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let data_dir = temp.path().join("named-by-data-dir");
 
+    // `stats` read a store and used to make one (#513), so the store this
+    // test is about is made by a write.
     run_json(
         bare_leteo()
             .env("LETEO_DATABASE", "")
             .env("LETEO_DATA_DIR", &data_dir)
-            .arg("stats"),
+            .arg("save")
+            .arg("Named by the directory")
+            .arg("The empty database variable left the data directory in charge"),
     );
 
     assert!(
@@ -2428,14 +2474,16 @@ fn an_empty_search_past_the_stores_maximum_says_the_elsewhere_count_is_a_floor()
     );
 }
 
-/// `leteo save` folds a type no filter reaches onto a documented one.
+/// A command-line save folds a documented synonym and refuses a word the
+/// vocabulary does not name.
 ///
-/// The type is a search filter, and a word outside the vocabulary used to be
-/// kept verbatim and reported on both surfaces — which left the memory one no
-/// filtered search could return. It folds onto `discovery` now, the bucket the
-/// rest of the unclassifiable lands in, so there is nothing to warn about.
+/// The store folds an unknown type onto `discovery` so a save is never lost,
+/// and says nothing a terminal reads. `--type optimization` was therefore
+/// accepted and filed as a discovery with no warning at all (#516). The MCP
+/// door keeps folding; the command line, where the person can see the word,
+/// refuses it and names the eight.
 #[test]
-fn a_command_line_save_folds_a_type_no_filter_reaches() {
+fn a_command_line_save_folds_a_synonym_and_refuses_an_unknown_type() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("unfiled.db");
 
@@ -2446,18 +2494,27 @@ fn a_command_line_save_folds_a_type_no_filter_reaches() {
         .arg("--project")
         .arg("alpha")
         .arg("--type")
-        .arg("optimization")
+        .arg("bug")
         .assert()
         .success();
-    // stdout stays what a script parses.
     let printed: Value =
         serde_json::from_slice(&folded.get_output().stdout).expect("stdout is the save's JSON");
-    assert_eq!(printed["observation"]["type"], json!("discovery"));
+    assert_eq!(printed["observation"]["type"], json!("bugfix"));
+
+    let refused = leteo(&database)
+        .arg("save")
+        .arg("A memory under a word nobody documented")
+        .arg("with a body of its own")
+        .arg("--project")
+        .arg("alpha")
+        .arg("--type")
+        .arg("optimization")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
     assert!(
-        String::from_utf8_lossy(&folded.get_output().stderr)
-            .trim()
-            .is_empty(),
-        "a folded type has nothing to warn about"
+        said.contains("unknown type") && said.contains("optimization"),
+        "the word and the vocabulary are both named: {said}"
     );
 
     let filed = leteo(&database)
@@ -2855,6 +2912,49 @@ fn doctor_exits_non_zero_only_when_it_found_an_error() {
     assert_eq!(broken["healthy"], json!(false), "{broken}");
 }
 
+/// A store this build refuses for its version is not a healthy store.
+///
+/// `doctor` falls back to the connection that writes nothing for a store the
+/// ordinary open refuses, which is what lets it report on a damaged file. A
+/// stamp above this build's is not damage: the schema is whole and simply not
+/// ours, so every check passed over the fallback and the report answered
+/// `"healthy": true` with exit 0 for a file `search`, `save` and `export` all
+/// refuse — the false report the panel exists to prevent.
+#[test]
+fn doctor_does_not_call_a_store_from_a_newer_version_healthy() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("newer.db");
+    create_store(&database);
+    // From the report rather than a literal, so the fixture stays one ahead of
+    // whatever this build understands.
+    let supported = run_json(leteo(&database).arg("doctor"))["schema_supported"]
+        .as_i64()
+        .expect("the report names the schema this build supports");
+    let connection = rusqlite::Connection::open(&database).expect("open the store directly");
+    connection
+        .pragma_update(None, "user_version", supported + 1)
+        .expect("stamp the store above this build");
+    drop(connection);
+
+    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(false), "{report}");
+    let readable = report["checks"]
+        .as_array()
+        .and_then(|checks| {
+            checks
+                .iter()
+                .find(|check| check["code"] == json!("store_readable"))
+        })
+        .expect("the report carries store_readable");
+    assert_eq!(readable["ok"], json!(false), "{report}");
+    assert!(
+        readable["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("schema version")),
+        "the refusal is named rather than passed over: {report}"
+    );
+}
+
 /// `leteo --version` names the build, not only the release number.
 ///
 /// The reason the issue exists: a binary built from `main` between releases
@@ -2882,11 +2982,141 @@ fn version_names_the_build_and_the_schema_it_supports() {
     );
 }
 
+/// A read says there is no store, and creates nothing.
+///
+/// `leteo search x --data-dir <mistyped>` answered `[]` against a store it had
+/// just made, and `doctor` on the same path reported `"healthy": true` — the
+/// two commands somebody runs when something is wrong, agreeing that the store
+/// they invented is fine (#513).
+#[test]
+fn a_read_says_there_is_no_store_and_creates_nothing() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let data_dir = temp.path().join("mistyped-data-dir");
+    let database = data_dir.join("leteo.db");
+
+    let searched = leteo(&database)
+        .arg("search")
+        .arg("anything")
+        .assert()
+        .failure();
+    let stderr = String::from_utf8_lossy(&searched.get_output().stderr).to_string();
+    assert!(
+        stderr.contains("no Leteo store at") && stderr.contains(&database.display().to_string()),
+        "the refusal has to name the store that is not there: {stderr}"
+    );
+    assert!(
+        !database.exists(),
+        "a read created the store it was asked about"
+    );
+    assert!(
+        !data_dir.exists(),
+        "a read created the directory the mistyped path named"
+    );
+
+    // No store is a fresh install rather than damage: the report says so, the
+    // model it can check without a store is answered, and nothing is made.
+    let report = run_json(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(true), "{report}");
+    assert_eq!(report["checks"][0]["code"], json!("store_readable"));
+    assert_eq!(report["checks"][0]["ok"], json!(true));
+    assert_eq!(
+        report["observations"],
+        json!(-1),
+        "a store that is not there is not a store holding nothing"
+    );
+    assert!(
+        report["checks"][0]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("nothing was created"),
+        "{report}"
+    );
+    assert!(
+        report["checks"]
+            .as_array()
+            .expect("checks")
+            .iter()
+            .any(|check| check["code"] == json!("semantic_model")),
+        "the install scripts ask doctor about the model on a fresh prefix: {report}"
+    );
+    assert!(
+        !database.exists(),
+        "doctor created the store it was asked to report on"
+    );
+}
+
+/// `doctor` prints its report for a store whose pages are damaged.
+///
+/// This is the one command that has to keep failing loudly, and it used to
+/// fail silently: `open` ran the schema pass, the malformed page stopped it,
+/// and the command exited with an empty stdout and a line of SQLite's text
+/// (#513).
+#[test]
+fn doctor_reports_a_store_whose_pages_are_damaged() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo-damaged.db");
+    create_store(&database);
+    // The header stays, so SQLite opens the file, and everything after the
+    // first page is rubble. The sidecars go first: a copy that lost a sector
+    // has no uncommitted WAL to replay.
+    for name in ["leteo-damaged.db-wal", "leteo-damaged.db-shm"] {
+        let _ = std::fs::remove_file(temp.path().join(name));
+    }
+    let mut bytes = std::fs::read(&database).expect("read the store");
+    for byte in &mut bytes[4096..] {
+        *byte = 0xff;
+    }
+    std::fs::write(&database, &bytes).expect("write the damaged store");
+    let before = std::fs::metadata(&database).expect("stat the store").len();
+
+    let report = run_json_unhealthy(leteo(&database).arg("doctor"));
+    assert_eq!(report["healthy"], json!(false), "{report}");
+    let details: Vec<String> = report["checks"]
+        .as_array()
+        .expect("the report carries checks")
+        .iter()
+        .filter_map(|check| check["detail"].as_str().map(str::to_owned))
+        .collect();
+    assert!(
+        details.iter().any(|line| line.contains("malformed")),
+        "the report has to name the damage: {details:?}"
+    );
+    // The whole-file check has to have *run*, which the fallback that only
+    // names the open error cannot do: without it this passes for a report that
+    // says nothing about the damage beyond SQLite's own sentence.
+    let integrity: Vec<&Value> = report["checks"]
+        .as_array()
+        .expect("the report carries checks")
+        .iter()
+        .filter(|check| check["code"] == json!("sqlite_integrity"))
+        .collect();
+    assert_eq!(
+        integrity.len(),
+        1,
+        "the integrity check has to answer: {report}"
+    );
+    assert_eq!(integrity[0]["ok"], json!(false), "{report}");
+    assert!(
+        integrity[0]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("malformed"),
+        "{report}"
+    );
+    assert_eq!(
+        std::fs::metadata(&database).expect("stat the store").len(),
+        before,
+        "the report was written by a connection that changed the store"
+    );
+}
+
 /// `doctor` names the build it ran from, as `--version` does.
 #[test]
 fn doctor_reports_the_build_identity() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
-    let report = run_json(leteo(&temp.path().join("identity.db")).arg("doctor"));
+    let database = temp.path().join("identity.db");
+    create_store(&database);
+    let report = run_json(leteo(&database).arg("doctor"));
     assert_eq!(
         report["version"],
         json!(leteo::build_info::version()),
@@ -3009,6 +3239,8 @@ fn the_search_command_refuses_a_query_over_the_byte_cap() {
     let cap = leteo::store::MAX_QUERY_BYTES;
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("leteo-query-cap.db");
+    // A search reads a store, and a read no longer makes one (#513).
+    create_store(&database);
 
     let over = format!("{}b", "a ".repeat(cap / 2));
     assert_eq!(over.len(), cap + 1);
@@ -3413,6 +3645,8 @@ fn doctor_says_whether_the_model_is_missing_wrong_or_verified() {
     };
     let temp = tempfile::tempdir().unwrap();
     let database = temp.path().join("data/leteo.db");
+    // `doctor` no longer makes the store it reports on (#513).
+    create_store(&database);
 
     let missing = model_check(&database);
     assert_eq!(
@@ -3493,6 +3727,9 @@ fn model_install_from_a_copy_installs_what_verifies_and_refuses_what_does_not() 
     let database = temp.path().join("data/leteo.db");
     let copy = temp.path().join("copy");
     copy_model(&copy);
+    // The model checks run against a store, and `doctor` no longer makes one
+    // (#513).
+    create_store(&database);
 
     let broken = copy.join("model.safetensors");
     let good = std::fs::read(&broken).unwrap();
@@ -4029,6 +4266,8 @@ fn a_verbose_hook_times_its_phases_on_standard_error() {
 fn a_since_date_that_cannot_be_read_is_refused_with_the_formats() {
     let temp = tempfile::tempdir().expect("create CLI test directory");
     let database = temp.path().join("leteo-since.db");
+    // `conflicts list` reads, and a read no longer makes the store (#513).
+    create_store(&database);
 
     for command in ["list", "scan"] {
         let refusal = leteo(&database)
@@ -4646,9 +4885,14 @@ fn cli_context_with_a_zero_limit_lists_no_memories() {
     );
 }
 
-/// An unknown scope is refiled quietly by the store, so the command says so.
+/// A scope the store does not apply is refused before anything is written.
+///
+/// The save door folds it onto `project` and says so in its hint; the command
+/// line folded it too and printed the hint on stderr, after the memory had
+/// already been filed under a scope nobody asked for (#516). A word outside the
+/// three is a usage error now, and the store is untouched.
 #[test]
-fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
+fn cli_save_refuses_a_scope_the_store_does_not_apply() {
     let temp = tempfile::tempdir().expect("temporary directory");
     let database = temp.path().join("scope.db");
     run_json(
@@ -4661,7 +4905,7 @@ fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
             .arg(temp.path()),
     );
 
-    let saved = leteo(&database)
+    let refused = leteo(&database)
         .arg("save")
         .arg("A scoped memory")
         .arg("the body")
@@ -4672,12 +4916,14 @@ fn cli_save_says_when_the_scope_it_was_given_does_not_exist() {
         .arg("--scope")
         .arg("team")
         .assert()
-        .success();
-    let stderr = String::from_utf8_lossy(&saved.get_output().stderr).to_string();
+        .failure();
+    let stderr = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
     assert!(
-        stderr.contains("team") && stderr.contains("filed as project"),
-        "the command names what was asked for and what happened instead: {stderr}"
+        stderr.contains("unknown scope") && stderr.contains("team"),
+        "the command names the word and the scopes it accepts: {stderr}"
     );
+    let recent = run_json(leteo(&database).arg("recent").arg("--project").arg("alpha"));
+    assert_eq!(recent, json!([]), "nothing was filed: {recent}");
 }
 
 /// A limit the caller asked past is reported, on every surface that has one.
@@ -5018,4 +5264,294 @@ fn two_repositories_with_one_name_keep_their_memories_apart() {
     let degraded = run_json(leteo(&unopenable).current_dir(&otra).arg("current-project"));
     assert_eq!(degraded["project"], "api");
     assert_eq!(degraded["project_source"], "git_remote");
+}
+
+/// The command line refuses what it cannot apply, and names what it did.
+///
+/// Three separate silences, each of which sent somebody down a path that was
+/// not there (#516): a `--project` no store holds invented the project and
+/// filed a prompt under it; an export of the same name wrote an empty file and
+/// exited 0; and deleting an empty session took its prompts without saying so.
+#[test]
+fn the_command_line_refuses_a_project_it_cannot_file_or_export() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo.db");
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s1")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    run_json(
+        leteo(&database)
+            .arg("save")
+            .arg("A memory that makes the store")
+            .arg("its body, so the project exists")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--session")
+            .arg("s1"),
+    );
+    run_json(
+        leteo(&database)
+            .arg("prompt")
+            .arg("a question somebody asked")
+            .arg("--session")
+            .arg("s1"),
+    );
+
+    // A prompt naming a project nobody opened used to invent it.
+    let refused = leteo(&database)
+        .arg("prompt")
+        .arg("a question under a typo")
+        .arg("--project")
+        .arg("zzz-new")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("project not found") && said.contains("zzz-new"),
+        "{said}"
+    );
+    let names = run_json(leteo(&database).arg("projects").arg("list"));
+    assert!(
+        !names
+            .as_array()
+            .expect("project list")
+            .iter()
+            .any(|project| project["name"] == "zzz-new"),
+        "the typo is not a project: {names}"
+    );
+
+    // An export of the same name used to be an empty file and exit 0.
+    let export = temp.path().join("nonesuch.json");
+    let refused = leteo(&database)
+        .arg("export")
+        .arg("--project")
+        .arg("nonesuch")
+        .arg("--output")
+        .arg(&export)
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(said.contains("project not found"), "{said}");
+    assert!(!export.exists(), "and nothing was written");
+
+    // An empty session still takes its prompts with it, and the reply says so.
+    // The first session is not empty: its memory is what makes the project
+    // exist, and deleting it is refused by design.
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s2")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    run_json(
+        leteo(&database)
+            .arg("prompt")
+            .arg("a question in the session that goes")
+            .arg("--session")
+            .arg("s2"),
+    );
+    let deleted = run_json(leteo(&database).arg("delete").arg("session").arg("s2"));
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    assert_eq!(
+        deleted["prompts_deleted"], 1,
+        "the prompt is gone for good and the reply names it: {deleted}"
+    );
+}
+
+/// A summary cannot overwrite one an ended session already has.
+///
+/// `session-end` ran the same `UPDATE` whatever state the row was in, so a stop
+/// hook or a second command replaced the summary and exited 0 (#516). Ending it
+/// again without a summary stays a no-op, which is what a twice-run hook needs.
+#[test]
+fn ending_a_session_twice_keeps_the_summary_it_has() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo.db");
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s1")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    let ended = run_json(
+        leteo(&database)
+            .arg("session-end")
+            .arg("s1")
+            .arg("--summary")
+            .arg("what the session was for"),
+    );
+    assert_eq!(ended["summary"], "what the session was for");
+
+    let refused = leteo(&database)
+        .arg("session-end")
+        .arg("s1")
+        .arg("--summary")
+        .arg("a different story")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(said.contains("already ended"), "{said}");
+
+    let again = run_json(leteo(&database).arg("session-end").arg("s1"));
+    assert_eq!(
+        again["summary"], "what the session was for",
+        "a second end without a summary keeps it: {again}"
+    );
+
+    // The order a stop hook produces: the session is closed with no summary and
+    // the agent writes the summary afterwards. That one is the session's first
+    // summary, not a replacement, so it goes in and the end time stays the one
+    // the hook recorded (#516, #669).
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("s2")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    let closed_by_the_hook = run_json(leteo(&database).arg("session-end").arg("s2"));
+    assert!(
+        closed_by_the_hook["ended_at"].is_string(),
+        "a closed session has an end time: {closed_by_the_hook}"
+    );
+
+    // A fixed end time, so the assertion below cannot pass by both writes
+    // landing in the same second — `datetime('now')` has one-second resolution
+    // and the two commands run back to back, which made this check pass whether
+    // or not the time was preserved (#692).
+    rusqlite::Connection::open(&database)
+        .expect("open the store directly")
+        .execute(
+            "UPDATE sessions SET ended_at = '2000-01-01 00:00:00' WHERE id = 's2'",
+            [],
+        )
+        .unwrap();
+
+    let summary = run_json(
+        leteo(&database)
+            .arg("session-end")
+            .arg("s2")
+            .arg("--summary")
+            .arg("what the hook could not know"),
+    );
+    assert_eq!(
+        summary["summary"], "what the hook could not know",
+        "the first summary after a bare end is recorded: {summary}"
+    );
+    assert_eq!(
+        summary["ended_at"], "2000-01-01 00:00:00",
+        "and the end time stays the one the hook wrote: {summary}"
+    );
+}
+
+/// The semantic scan's knobs are refused beside a word-mode scan.
+///
+/// They were accepted and never read, so a script that passed `--max-semantic`
+/// with no `--semantic` believed it had bounded a scan that never ran (#516).
+/// The refusal names the flag it needs.
+#[test]
+fn the_semantic_scan_knobs_need_semantic() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("semantic.db");
+    for args in [
+        ["--max-semantic", "5"],
+        ["--concurrency", "2"],
+        ["--timeout-per-call", "5"],
+    ] {
+        let refused = leteo(&database)
+            .arg("conflicts")
+            .arg("scan")
+            .args(args)
+            .assert()
+            .failure();
+        let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+        assert!(
+            said.contains("--semantic"),
+            "{args:?} was accepted beside a word-mode scan: {said}"
+        );
+    }
+}
+
+/// A drifted directory is refused at the door that writes, not only in the
+/// helper that decides.
+///
+/// The gate #415 added lives in `join_or_open_manual_session`, and its own test
+/// hands the `Filing` in. Nothing proved which `Filing` a command passes, so an
+/// arm swapped for `Filing::Elsewhere` would leave every unit test green while
+/// `leteo save` filed a renamed checkout under its new name (#537). The same
+/// holds for `leteo prompt`, which was given the gate for parity.
+#[test]
+fn save_and_prompt_in_a_drifted_directory_are_refused_by_the_commands() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("drift.db");
+    let repo = temp.path().join("renamed");
+    std::fs::create_dir_all(repo.join(".git")).expect("create .git");
+    let record = |remote: &str| {
+        std::fs::write(
+            repo.join(".git").join("config"),
+            format!("[remote \"origin\"]\n\turl = https://example.com/{remote}.git\n"),
+        )
+        .expect("record the remote");
+    };
+    record("old-remote");
+
+    let before = run_json(
+        leteo(&database)
+            .current_dir(&repo)
+            .arg("save")
+            .arg("Written before the rename")
+            .arg("its body, from the folder as it was called"),
+    );
+    assert_eq!(before["observation"]["project"], json!("old-remote"));
+
+    record("new-remote");
+    let refused = leteo(&database)
+        .current_dir(&repo)
+        .arg("save")
+        .arg("Written after the rename")
+        .arg("its body, from the folder as it is called now")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("old-remote") && said.contains("new-remote") && said.contains("--project"),
+        "the refusal names both names and the flag that settles it: {said}"
+    );
+
+    let refused = leteo(&database)
+        .current_dir(&repo)
+        .arg("prompt")
+        .arg("a question asked in the meantime")
+        .assert()
+        .failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).to_string();
+    assert!(
+        said.contains("old-remote") && said.contains("new-remote"),
+        "the prompt door refuses where the save door does: {said}"
+    );
+
+    let named = run_json(
+        leteo(&database)
+            .current_dir(&repo)
+            .arg("save")
+            .arg("Written under the recorded name")
+            .arg("its body, filed on purpose")
+            .arg("--project")
+            .arg("old-remote"),
+    );
+    assert_eq!(named["observation"]["project"], json!("old-remote"));
 }

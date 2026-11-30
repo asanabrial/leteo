@@ -677,15 +677,50 @@ fn deleting_a_project_leaves_a_tombstone_and_no_text_in_the_journal() {
     assert_deleted_cleanly(&store, &asked, "delete_project");
 }
 
+/// A peer replaying the prompt it pulled before the delete, older than the
+/// tombstone, which is the shape a backfill arrives in.
+///
+/// One construction, so the three tests below are about what the delete wrote
+/// and not about the payload they happen to share.
+fn replayed_prompt(asked: &Prompt) -> SyncMutation {
+    SyncMutation {
+        seq: 7,
+        target_key: "cloud".to_owned(),
+        entity: "prompt".to_owned(),
+        entity_key: asked.sync_id.clone(),
+        op: crate::sync::OP_UPSERT.to_owned(),
+        payload: serde_json::json!({
+            "sync_id": asked.sync_id,
+            "session_id": "s1",
+            "content": "la clave del proxy es swordfish-42",
+            "project": "leteo",
+            "created_at": "2026-08-05 04:00:00",
+        })
+        .to_string(),
+        source: "remote".to_owned(),
+        project: "leteo".to_owned(),
+        occurred_at: "2026-08-05 04:00:00".to_owned(),
+        acked_at: None,
+    }
+}
+
+fn prompt_rows_with_sync_id(store: &Store, sync_id: &str) -> i64 {
+    store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM prompts WHERE sync_id = ?1",
+            [sync_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 /// The tombstone is what refuses the peer, and a session delete used to write
 /// none for the prompts it took with it.
 ///
 /// The delete here keeps the session row — a soft session delete takes the
-/// prompts and leaves it — because a hard one takes the session too and the
-/// prompt insert then fails its foreign key whatever the tombstone says. The
-/// first version of this test used the hard delete and passed on the unfixed
-/// tree for exactly that reason, which is a test that proves nothing; the
-/// `assert` below is what keeps it from going back to that.
+/// prompts and leaves it — so the tombstone is the only thing that can refuse
+/// the replay and the test is about the tombstone alone.
 #[test]
 fn an_upsert_of_a_prompt_deleted_with_its_session_is_refused() {
     let (_temp, mut store) = store();
@@ -696,39 +731,70 @@ fn an_upsert_of_a_prompt_deleted_with_its_session_is_refused() {
         "the session has to survive for the tombstone to be the only thing refusing the peer"
     );
 
-    // A peer replaying the prompt it pulled before the delete: older than the
-    // tombstone, which is the shape a backfill arrives in.
-    store
-        .apply_pulled(&SyncMutation {
-            seq: 7,
-            target_key: "cloud".to_owned(),
-            entity: "prompt".to_owned(),
-            entity_key: asked.sync_id.clone(),
-            op: crate::sync::OP_UPSERT.to_owned(),
-            payload: serde_json::json!({
-                "sync_id": asked.sync_id,
-                "session_id": "s1",
-                "content": "la clave del proxy es swordfish-42",
-                "project": "leteo",
-                "created_at": "2026-08-05 04:00:00",
-            })
-            .to_string(),
-            source: "remote".to_owned(),
-            project: "leteo".to_owned(),
-            occurred_at: "2026-08-05 04:00:00".to_owned(),
-            acked_at: None,
-        })
-        .unwrap();
+    store.apply_pulled(&replayed_prompt(&asked)).unwrap();
 
-    let rows: i64 = store
-        .connection
-        .query_row(
-            "SELECT COUNT(*) FROM prompts WHERE sync_id = ?1",
-            [&asked.sync_id],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(rows, 0, "the deleted prompt came back from the peer");
+    assert_eq!(
+        prompt_rows_with_sync_id(&store, &asked.sync_id),
+        0,
+        "the deleted prompt came back from the peer"
+    );
+}
+
+/// The same refusal where the session row goes too.
+///
+/// Before #455 wrote the tombstone ahead of the rows, this replay reached the
+/// insert with a `session_id` no row held and failed its foreign key. That is
+/// not a quiet refusal: `apply_pulled_sync_mutation` returns it, the pull
+/// records a failure and backs off, and the next attempt fetches the same page
+/// and fails identically, so the sync never recovers — the cost
+/// `backfill_project_tx` records for the observation path.
+#[test]
+fn an_upsert_of_a_prompt_deleted_with_a_hard_session_is_refused() {
+    let (_temp, mut store) = store();
+    let asked = ask_once(&mut store);
+    store.delete_session("s1").unwrap();
+    assert!(
+        store.get_session("s1").is_err(),
+        "the session goes with its prompts, so only the tombstone can refuse the replay"
+    );
+
+    let applied = store.apply_pulled(&replayed_prompt(&asked));
+    assert!(
+        applied.is_ok(),
+        "refused, not a pull that never finishes: {applied:?}"
+    );
+    assert_eq!(
+        prompt_rows_with_sync_id(&store, &asked.sync_id),
+        0,
+        "the deleted prompt came back from the peer"
+    );
+}
+
+/// And where a hard project delete takes the session with the prompts.
+///
+/// The project path erases the tombstones of earlier soft deletes before it
+/// deletes the live rows, so it is the one place where "the tombstone was
+/// written first" has to hold over a sweep rather than over a single prompt.
+#[test]
+fn an_upsert_of_a_prompt_deleted_with_its_project_is_refused() {
+    let (_temp, mut store) = store();
+    let asked = ask_once(&mut store);
+    store.delete_project("leteo", true).unwrap();
+    assert!(
+        store.get_session("s1").is_err(),
+        "a hard project delete takes the emptied sessions"
+    );
+
+    let applied = store.apply_pulled(&replayed_prompt(&asked));
+    assert!(
+        applied.is_ok(),
+        "refused, not a pull that never finishes: {applied:?}"
+    );
+    assert_eq!(
+        prompt_rows_with_sync_id(&store, &asked.sync_id),
+        0,
+        "the deleted prompt came back from the peer"
+    );
 }
 
 /// The prompt deletes an origin queues travel before the session's own, but a

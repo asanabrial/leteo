@@ -435,7 +435,7 @@ and records what it replaced rather than deleting it:
 ```powershell
 leteo save "SQLite architecture" "One writer, many readers" --project leteo --type architecture
 leteo consolidate 12 13 --title "SQLite architecture" --content "One writer, many readers" --type architecture
-leteo session-start session-1 --project leteo
+leteo session-start session-1 --project leteo --directory .
 leteo session-end session-1
 ```
 
@@ -453,7 +453,11 @@ leteo setup opencode --dry-run
 why; `--repair` carries out the repairs that are safe to make on their own —
 restoring missing full-text triggers, rebuilding the indexes, recomputing
 stale hashes, folding the memory types an older adoption left unfolded, and
-replaying any captures a busy hook kept beside the store. Beside
+replaying any captures a busy hook kept beside the store. It prints its report
+even when the store will not open — a malformed file, a read-only one, a path
+with no store — and names which of those it found; no read creates a store, so a
+mistyped `--data-dir` says there is none instead of answering `[]` against one
+it just made. Beside
 `--check <code>`, `--repair` carries out only the repairs that check names, and
 it reports what it stored or dropped and why it could not make a vector. Run
 inside a repository, `doctor --citations` also lists the memories of that
@@ -498,9 +502,12 @@ leteo conflicts stats --project leteo
 
 **Deleting.** Without `--hard` a memory is marked deleted and stops coming back
 in answers; with it, the row is gone and its relations are cut. A project takes
-the same flag. A session takes none, and while it still holds memories deleting
-it is refused outright and says how many — a session goes when it is empty, not
-by taking its memories with it:
+the same flag — but its prompts go either way, because a prompt has no tombstone
+to be restored from, so a soft project delete removes them for good and the reply
+says so. A session takes none, and while it still holds memories deleting
+it is refused outright and says how many; an empty one takes its prompts with it
+and names them in the reply — a session goes when it is empty, not by taking its
+memories with it:
 
 ```powershell
 leteo delete observation 42 --hard

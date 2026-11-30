@@ -197,6 +197,32 @@ impl LeteoMcpServer {
                 "provide at least one field to update",
             ));
         }
+        // An update names a memory that already exists, so an unknown type can
+        // be refused where a save has to fold it: nothing is lost by keeping
+        // the type the memory already has, and folding it onto `discovery`
+        // removed the review date a decision relies on — silently, because the
+        // reply showed only the new type. A synonym the vocabulary documents
+        // still folds, exactly as a save's does.
+        if let Some(asked) = params.kind.as_deref()
+            && crate::memory::normalize::kind_or_unknown(asked).is_none()
+        {
+            return Err(structured_error(
+                error_code::INVALID_PARAMS,
+                format!(
+                    "type {asked:?} is not one of {} (a documented synonym such as `bug` also folds), so nothing was changed. Pass one of those, or leave type out to keep the memory's own.",
+                    crate::memory::rules::KINDS.join(", ")
+                ),
+            ));
+        }
+        // The same answer a save gives for the same input: an unknown scope is
+        // folded onto `project`, and whoever asked is told, because a read
+        // narrowed to the scope they asked for will never return the memory.
+        let asked_scope = params
+            .scope
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_lowercase);
         let mut store = self.lock_store()?;
         let project = match params.project {
             Some(requested) => Some(
@@ -246,14 +272,28 @@ impl LeteoMcpServer {
             observation: updated,
             replaced,
             edited_cut,
+            unchanged,
         } = outcome;
         let content_cut = content_cut.or(edited_cut);
         let stored_bytes = updated.content.len();
         let stored_title = updated.title.len();
-        let mut hint = replaced
+        let shrink = replaced
             .filter(|replaced| replaced.shrunk)
             .map(|replaced| crate::memory::model::shrink_hint(replaced.bytes));
-        crate::mcp::output::append_hint(&mut hint, caveats_note);
+        let refiled = asked_scope
+            .filter(|asked| !crate::memory::normalize::SCOPES.contains(&asked.as_str()))
+            .map(|asked| crate::mcp::output::refiled_scope_hint(&asked));
+        let mut hints = Vec::new();
+        if unchanged {
+            hints.push(crate::mcp::output::UNCHANGED_UPDATE_HINT.to_owned());
+        }
+        if let Some(refiled) = refiled {
+            hints.push(refiled);
+        }
+        if let Some(shrink) = shrink {
+            hints.push(shrink);
+        }
+        hints.extend(caveats_note);
         Ok(Json(UpdateOutput {
             observation: WrittenMemory::new(updated, caveats),
             storage_truncation: crate::mcp::output::storage_truncation(content_cut, stored_bytes),
@@ -262,7 +302,7 @@ impl LeteoMcpServer {
                 stored_title,
             ),
             replaced_bytes: replaced.map(|replaced| replaced.bytes),
-            hint,
+            hint: (!hints.is_empty()).then(|| hints.join(" ")),
         }))
     }
 
@@ -1405,7 +1445,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_compare",
-        description = "Persist a semantic verdict between two observation IDs. Semantic not_conflict is a successful no-op.",
+        description = "Persist a semantic verdict between two observation IDs. A replacement verdict means memory_id_a takes over from memory_id_b, which is then hidden from search and from context, and the reply names both integer ids. Both memories must be live and distinct. A no-conflict verdict is a successful no-op that stores nothing, so its reply carries no sync_id.",
         annotations(
             title = "Compare Memories",
             read_only_hint = false,
@@ -1441,12 +1481,26 @@ impl LeteoMcpServer {
             .judge_by_semantic(JudgeBySemanticParams {
                 source_id: observation_a.sync_id,
                 target_id: observation_b.sync_id,
-                relation: params.relation,
+                relation: params.relation.clone(),
                 confidence: params.confidence,
                 reasoning: params.reasoning.filter(|value| !value.trim().is_empty()),
                 model: nonempty(params.model),
             })
             .map_err(store_error)?;
-        Ok(Json(CompareOutput { sync_id }))
+        // Only `supersedes` has a direction, and this door is the one that
+        // fixed it: the store keeps the pair as (a, b) for this verb, so the
+        // ids the caller sent are the ids the reply names. Saying which one was
+        // hidden is the whole difference between a replacement and an accident.
+        let (superseding_id, superseded_id) =
+            if params.relation == crate::memory::rules::RELATION_SUPERSEDES && sync_id.is_some() {
+                (Some(observation_a.id), Some(observation_b.id))
+            } else {
+                (None, None)
+            };
+        Ok(Json(CompareOutput {
+            sync_id,
+            superseding_id,
+            superseded_id,
+        }))
     }
 }

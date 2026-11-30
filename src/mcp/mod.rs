@@ -1111,9 +1111,9 @@ wholesale, so a wrong one is a correction, not damage. A pair left \
 unjudged is not deferred, it is dropped: nothing raises it again until a \
 session opens.
 
-SUMMARIES: mem_session_summary takes the session's title from the first line \
-of the content that is not a heading, so open with what the session was for. A \
-summary beginning with a date is one nobody can find again.
+SUMMARIES: mem_session_summary titles from the first line of the content that \
+is not a heading, not a bare date, and at least four words. Open with what the \
+session was for; a date line is one nobody can find again.
 
 SESSION QUESTIONS: for what happened in a session, use mem_timeline and the \
 session tools, not only mem_search; a summary is found by type=session_summary.";
@@ -1297,6 +1297,7 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::EditNotFound => error_code::EDIT_NOT_FOUND,
         StoreError::EditAmbiguous { .. } => error_code::EDIT_AMBIGUOUS,
         StoreError::ConsolidationSources { .. } => error_code::CONSOLIDATION_SOURCES,
+        StoreError::MergeTopicKeys { .. } => error_code::MERGE_TOPIC_KEYS,
         StoreError::RelationNotFound(_) => "relation_not_found",
         StoreError::InvalidRelationVerb { .. } => "invalid_relation",
         StoreError::CrossProjectRelation { .. } => "cross_project_relation",
@@ -1304,9 +1305,11 @@ fn store_error(error: StoreError) -> CallToolResult {
         StoreError::ProjectMismatch { .. } => error_code::PROJECT_MISMATCH,
         StoreError::TopicKeyHeld { .. } => error_code::TOPIC_KEY_HELD,
         StoreError::SessionHasObservations(_, _) => "session_has_observations",
+        StoreError::SessionAlreadyEnded(_) => error_code::SESSION_ALREADY_ENDED,
         StoreError::EmptySearch => "invalid_search",
         StoreError::QueryTooLong { .. } => error_code::QUERY_TOO_LONG,
         StoreError::RelativeDatabasePath(_) => "invalid_database_path",
+        StoreError::NoStore { .. } => "store_not_found",
         StoreError::PromptNotFound(_) => "prompt_not_found",
         StoreError::SchemaTooNew { .. } => "schema_too_new",
         StoreError::SchemaFromPreRelease { .. } => "schema_from_pre_release",
@@ -1335,6 +1338,7 @@ mod error_code {
     pub const EDIT_AMBIGUOUS: &str = "edit_ambiguous";
     pub const CONSOLIDATION_SOURCES: &str = "consolidation_sources";
     pub const TOPIC_KEY_HELD: &str = "topic_key_held";
+    pub const MERGE_TOPIC_KEYS: &str = "merge_topic_keys";
 }
 
 fn structured_error(code: &str, message: impl Into<String>) -> CallToolResult {

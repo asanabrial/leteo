@@ -43,8 +43,9 @@ pub(super) struct SaveOutput {
     /// anybody could find it by; `mem_save` never sets it.
     ///
     /// A summary takes its title from the first line of its body that is not a
-    /// heading. When there is no such line — a heading and a date, which is
-    /// what the server instructions warn about in as many words — the memory
+    /// heading, is not a bare date, and is at least four words long. When there
+    /// is no such line — a heading and a date, which is what the server
+    /// instructions warn about in as many words — the memory
     /// falls back to `Session summary: <project>`, which is what several
     /// hundred of them were called before they had headlines, and what made
     /// them unfindable: 9.6% could be retrieved by their own words against
@@ -304,7 +305,18 @@ pub(super) struct JudgeOutput {
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(super) struct CompareOutput {
-    pub(super) sync_id: String,
+    /// The relation's id, absent on `not_conflict`, which stores nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) sync_id: Option<String>,
+    /// On `supersedes`, the integer id of the memory that replaces the other —
+    /// `memory_id_a` on this door, the same integer `mem_save` and `mem_search`
+    /// give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseding_id: Option<i64>,
+    /// On `supersedes`, the integer id of the memory it hides — `memory_id_b`
+    /// on this door.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) superseded_id: Option<i64>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -925,12 +937,24 @@ pub(super) const NOTHING_EXTRACTED_HINT: &str = "No learnings were extracted. Th
     Clave` - followed by a numbered or bulleted list, and keeps items of at least \
     four words. To save one fact you already have, call mem_save instead.";
 
+/// What to say when an update asked for what the memory already holds.
+///
+/// The write used to run anyway, so `revision_count` and `updated_at` moved and
+/// `include_history` showed nothing new — a revision nobody performed, counted
+/// by every reader that trusts the number. Nothing is written now, and the
+/// reply says so rather than looking like an ordinary update that happened to
+/// change nothing visible.
+pub(super) const UNCHANGED_UPDATE_HINT: &str = "Nothing you asked for differs from \
+    what the memory already holds, so it was left as it was: its revision count did \
+    not move and no version was written.";
+
 /// What to say when a summary could not be named after itself.
 pub(super) const UNNAMED_SUMMARY_HINT: &str = "This summary was saved without a \
     headline, so it is called after its project and nobody will find it by what it \
     was about. A summary takes its title from the first line of its body that is \
-    not a heading and is not a date. Call mem_update on it with a title, or save \
-    it again opening with a line that says what the session was for.";
+    not a heading, is not a bare date, and is at least four words long. Call \
+    mem_update on it with a title, or save it again opening with a line that says \
+    what the session was for.";
 
 /// What to say when the scope somebody sent is not one of the three.
 ///

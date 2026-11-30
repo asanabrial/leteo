@@ -27,7 +27,8 @@ pub enum Command {
         #[arg(long)]
         directory: PathBuf,
     },
-    /// Close a session and record its summary.
+    /// Close a session and record its summary. A session that already ended
+    /// keeps the summary it has; ending it again without `--summary` is a no-op.
     SessionEnd {
         id: String,
         #[arg(long)]
@@ -37,7 +38,7 @@ pub enum Command {
     Save {
         title: String,
         content: String,
-        #[arg(long, default_value = "manual")]
+        #[arg(long, default_value = "manual", value_parser = kind_argument)]
         r#type: String,
         #[arg(long)]
         session: Option<String>,
@@ -46,7 +47,7 @@ pub enum Command {
         /// opened it, so a script that swaps doors must create it first.
         #[arg(long)]
         project: Option<String>,
-        #[arg(long, default_value = "project")]
+        #[arg(long, default_value = "project", value_parser = scope_argument)]
         scope: String,
         #[arg(long)]
         topic_key: Option<String>,
@@ -60,13 +61,13 @@ pub enum Command {
         /// Observation ids to replace.
         #[arg(required = true, num_args = 1..)]
         source_ids: Vec<i64>,
-        #[arg(long, default_value = "manual")]
+        #[arg(long, default_value = "manual", value_parser = kind_argument)]
         r#type: String,
         #[arg(long)]
         title: String,
         #[arg(long)]
         content: String,
-        #[arg(long, default_value = "project")]
+        #[arg(long, default_value = "project", value_parser = scope_argument)]
         scope: String,
         #[arg(long)]
         topic_key: Option<String>,
@@ -79,9 +80,9 @@ pub enum Command {
         /// Search every project instead of the one this directory belongs to.
         #[arg(long, conflicts_with = "project")]
         all_projects: bool,
-        #[arg(long)]
+        #[arg(long, value_parser = kind_argument)]
         r#type: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = scope_argument)]
         scope: Option<String>,
         /// Maximum number of results. Twenty is the store's ceiling for one
         /// search; a larger value is reduced to it and the command says so.
@@ -150,7 +151,7 @@ pub enum Command {
         /// directory belongs to.
         #[arg(long, conflicts_with_all = ["project", "project_flag"])]
         all_projects: bool,
-        #[arg(long)]
+        #[arg(long, value_parser = scope_argument)]
         scope: Option<String>,
         /// Maximum number of recent memories. Zero leaves them out; the
         /// setting's own ceiling applies and a larger value is reduced to it.
@@ -182,7 +183,11 @@ pub enum Command {
         #[arg(long, conflicts_with = "check")]
         citations: bool,
     },
-    /// Find and judge conflicting memories.
+    /// List, scan and judge the conflicts between memories.
+    ///
+    /// Judging is the semantic scan's work: `conflicts scan --semantic CLI
+    /// --yes` pays for one model call per pair. `list`, `show`, `stats` and the
+    /// word-mode scan only read.
     Conflicts {
         #[command(subcommand)]
         command: ConflictsCommand,
@@ -385,11 +390,19 @@ pub enum DeleteCommand {
         #[arg(long)]
         hard: bool,
     },
-    /// Delete a session and the memories it recorded.
+    /// Delete a session that holds no memories, with the prompts it recorded.
+    ///
+    /// A session that still has memories — soft-deleted ones included — is
+    /// refused, and the refusal says how many. The reply names the prompts it
+    /// removed, because a prompt has no tombstone and does not come back.
     Session { id: String },
     /// Delete one prompt.
     Prompt { id: i64 },
     /// Delete every memory in a project.
+    ///
+    /// Without `--hard` the memories are tombstoned and can be brought back;
+    /// the project's prompts are removed for good either way, because a prompt
+    /// has no tombstone to be restored from. `--hard` erases the memories too.
     Project {
         name: String,
         #[arg(long)]
@@ -423,7 +436,7 @@ pub enum ConflictsCommand {
     List {
         #[arg(long)]
         project: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = relation_status_argument)]
         status: Option<String>,
         #[arg(long)]
         since: Option<String>,
@@ -455,11 +468,24 @@ pub enum ConflictsCommand {
         /// Every pair costs one model call.
         #[arg(long, env = "LETEO_AGENT_CLI")]
         semantic: Option<String>,
-        #[arg(long, default_value_t = 100)]
+        /// How many pairs the semantic scan may judge. Needs `--semantic`.
+        #[arg(long, default_value_t = 100, requires = "semantic")]
         max_semantic: usize,
-        #[arg(long, default_value_t = 5)]
+        /// How many model calls run at once. Needs `--semantic`.
+        #[arg(
+            long,
+            default_value_t = 5,
+            requires = "semantic",
+            value_parser = positive_usize
+        )]
         concurrency: usize,
-        #[arg(long, default_value_t = 60)]
+        /// How long one model call may take, in seconds. Needs `--semantic`.
+        #[arg(
+            long,
+            default_value_t = 60,
+            requires = "semantic",
+            value_parser = positive_u64
+        )]
         timeout_per_call: u64,
         /// Judge the pairs instead of only reporting how many there are.
         #[arg(long)]
@@ -467,7 +493,7 @@ pub enum ConflictsCommand {
     },
     /// List the sync mutations that could not be applied, or retry them.
     Deferred {
-        #[arg(long)]
+        #[arg(long, value_parser = deferred_status_argument)]
         status: Option<String>,
         #[arg(long, default_value_t = 50)]
         limit: usize,
@@ -663,6 +689,87 @@ impl Cli {
     }
 }
 
+/// A scope the store applies, refused rather than folded on the command line.
+///
+/// `mem_save` folds an unknown scope onto `project` and says so in its `hint`;
+/// a terminal has no hint, so the word arrived as a memory filed where the
+/// person did not ask for it and nothing said so (#516). The accepted words are
+/// `normalize::SCOPES`, which is the same list the store applies.
+fn scope_argument(value: &str) -> Result<String, String> {
+    let value = value.trim().to_lowercase();
+    if crate::memory::normalize::SCOPES.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "unknown scope {value:?}; one of {}",
+            crate::memory::normalize::SCOPES.join(", ")
+        ))
+    }
+}
+
+/// A memory type the vocabulary names, folded the way a save folds it.
+///
+/// A documented synonym (`bug`, `design`, `adr`, …) folds onto its one kind, so
+/// `--type bug` still stores `bugfix`. A word the vocabulary does not name is
+/// refused: the save door folds it onto `discovery`, which a CLI caller cannot
+/// see, and `mem_update` already refuses it for the same reason.
+fn kind_argument(value: &str) -> Result<String, String> {
+    match crate::memory::normalize::kind_or_unknown(value) {
+        Some(kind) => Ok(kind),
+        None => Err(format!(
+            "unknown type {value:?}; one of {} (a documented synonym such as `bug` also folds)",
+            crate::memory::rules::KINDS.join(", ")
+        )),
+    }
+}
+
+/// A count that must be at least one, for the semantic scan's knobs.
+///
+/// Zero threads and a zero-second timeout are not "no limit": they made the
+/// scan fail or hang after it had already been paid for, and the flags were
+/// accepted beside a scan that never reads them (#516).
+fn positive_usize(value: &str) -> Result<usize, String> {
+    match value.trim().parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(parsed) => Ok(parsed),
+        Err(_) => Err(format!("{value:?} is not a whole number")),
+    }
+}
+
+fn positive_u64(value: &str) -> Result<u64, String> {
+    match value.trim().parse::<u64>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(parsed) => Ok(parsed),
+        Err(_) => Err(format!("{value:?} is not a whole number")),
+    }
+}
+
+/// The status a `conflicts list` filter accepts, from the store's own list.
+fn relation_status_argument(value: &str) -> Result<String, String> {
+    let value = value.trim().to_lowercase();
+    if crate::store::JUDGMENT_STATUSES.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "unknown relation status {value:?}; one of {}",
+            crate::store::JUDGMENT_STATUSES.join(", ")
+        ))
+    }
+}
+
+/// The `apply_status` a `conflicts deferred` filter accepts.
+fn deferred_status_argument(value: &str) -> Result<String, String> {
+    let value = value.trim().to_lowercase();
+    if crate::store::DEFERRED_APPLY_STATUSES.contains(&value.as_str()) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "unknown deferred status {value:?}; one of {}",
+            crate::store::DEFERRED_APPLY_STATUSES.join(", ")
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,6 +893,122 @@ mod tests {
 mod runtime_choice {
     use super::*;
     use clap::Parser;
+
+    /// An option that cannot apply is refused, and it is refused where the
+    /// command line is parsed rather than folded into a different answer.
+    ///
+    /// `mem_save` folds an unknown scope and an unknown type onto `project` and
+    /// `discovery` and says so in its `hint`; a terminal has no hint, so the
+    /// words were accepted and the result was filed somewhere nobody asked for
+    /// (#516). `--max-insert 0` is covered by the store's scan test, and these
+    /// are the rest.
+    #[test]
+    fn an_unknown_scope_or_type_is_a_usage_error_on_every_command() {
+        for args in [
+            vec!["leteo", "save", "T", "B", "--scope", "bogus"],
+            vec![
+                "leteo",
+                "consolidate",
+                "1",
+                "--title",
+                "T",
+                "--content",
+                "B",
+                "--scope",
+                "bogus",
+            ],
+            vec!["leteo", "search", "q", "--scope", "bogus"],
+            vec!["leteo", "context", "--scope", "bogus"],
+        ] {
+            let error = Cli::try_parse_from(args.clone())
+                .expect_err(&format!("{args:?} accepted an unknown scope"));
+            assert!(
+                error.to_string().contains("unknown scope"),
+                "{args:?}: {error}"
+            );
+        }
+        for args in [
+            vec!["leteo", "save", "T", "B", "--type", "banana"],
+            vec![
+                "leteo",
+                "consolidate",
+                "1",
+                "--title",
+                "T",
+                "--content",
+                "B",
+                "--type",
+                "banana",
+            ],
+            vec!["leteo", "search", "q", "--type", "banana"],
+        ] {
+            let error = Cli::try_parse_from(args.clone())
+                .expect_err(&format!("{args:?} accepted an unknown type"));
+            assert!(
+                error.to_string().contains("unknown type"),
+                "{args:?}: {error}"
+            );
+        }
+
+        // A documented synonym still folds, exactly as the save door folds it.
+        let Cli {
+            command: Command::Save { r#type, .. },
+            ..
+        } = Cli::parse_from(["leteo", "save", "T", "B", "--type", "bug"])
+        else {
+            panic!("expected a save");
+        };
+        assert_eq!(r#type, "bugfix");
+    }
+
+    #[test]
+    fn an_unknown_status_is_a_usage_error_on_every_command_that_takes_one() {
+        let list = Cli::try_parse_from(["leteo", "conflicts", "list", "--status", "bogus"])
+            .expect_err("conflicts list accepted an unknown status");
+        assert!(
+            list.to_string().contains("unknown relation status"),
+            "{list}"
+        );
+
+        let deferred = Cli::try_parse_from(["leteo", "conflicts", "deferred", "--status", "bogus"])
+            .expect_err("deferred accepted an unknown status");
+        assert!(
+            deferred.to_string().contains("unknown deferred status"),
+            "{deferred}"
+        );
+    }
+
+    /// The `requires = "semantic"` half is held in `tests/cli_integration.rs`:
+    /// `--semantic` is read from `LETEO_AGENT_CLI` too, so a unit test here
+    /// would pass or fail on the developer's environment.
+    #[test]
+    fn the_semantic_scan_refuses_a_zero_thread_or_timeout() {
+        for args in [
+            vec![
+                "leteo",
+                "conflicts",
+                "scan",
+                "--semantic",
+                "claude",
+                "--concurrency",
+                "0",
+            ],
+            vec![
+                "leteo",
+                "conflicts",
+                "scan",
+                "--semantic",
+                "claude",
+                "--timeout-per-call",
+                "0",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(args.clone()).is_err(),
+                "{args:?} asked the scan to run nothing"
+            );
+        }
+    }
 
     /// Only what keeps running gets a thread per core.
     ///

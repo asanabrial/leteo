@@ -299,6 +299,33 @@ pub(super) fn prepare(
     }
 }
 
+/// [`prepare`] for a store that was already there before this open.
+///
+/// The one case `prepare` cannot tell apart from a fresh install is a file
+/// SQLite accepts which holds no Leteo schema: an emptied `leteo.db`, an empty
+/// file somebody made, a path that was never a store. `prepare` migrates that
+/// from stamp 0 — the baseline runs and a 344 KB database appears — which is
+/// how a diagnostic "cured" the store it was asked about and a read created
+/// one in a mistyped data directory (#513). A store at any real stamp is
+/// brought forward exactly as before.
+///
+/// Stamped 0 with the `observations` table present is not treated as absent:
+/// that is what a store looks like part-way through its first migration, and
+/// refusing it would take a half-built store away from the repair that can
+/// finish it.
+pub(super) fn prepare_existing(
+    connection: &Connection,
+    wait: Duration,
+    path: &Path,
+) -> Result<(), StoreError> {
+    if schema_version(connection)? == 0 && !table_exists(connection, "observations")? {
+        return Err(StoreError::NoStore {
+            path: path.to_path_buf(),
+        });
+    }
+    prepare(connection, wait, path)
+}
+
 fn prepare_once(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     // The pragmas stay outside: `journal_mode` cannot run inside a transaction,
     // and `foreign_keys` is ignored within one.
@@ -506,7 +533,9 @@ pub(super) fn backup_before_migrate(
     // opener that won the race has already left the real one.
     if copy_version(&temporary) != Some(from) {
         let _ = std::fs::remove_file(&temporary);
-        return Ok(());
+        // Whether that is the race or a copy that went wrong is not in this
+        // file: it is in the one another opener would have left.
+        return a_copy_is_left(target.as_path(), copy_version(&target), from);
     }
     if let Err(error) = std::fs::rename(&temporary, &target) {
         let _ = std::fs::remove_file(&temporary);
@@ -517,6 +546,34 @@ pub(super) fn backup_before_migrate(
     }
     prune_backups(path, &name);
     Ok(())
+}
+
+/// Whether discarding this opener's copy left the way back behind it.
+///
+/// Two states arrive together at the branch that discards a copy reading at
+/// another schema, and the file under the final name is the only thing that
+/// tells them apart. Another opener finished migrating while this one vacuumed,
+/// and its copy at the schema the name claims is the real way back — the open
+/// carries on silently, because two openers of a store that needs migrating is
+/// ordinary. Or the vacuum produced something SQLite cannot read at all,
+/// when nothing was left under the final name either: carrying on would run the
+/// migration in place with no copy to return to, which is worse than not
+/// opening, so it fails naming the file it could not keep (#558).
+///
+/// `kept` is the final name's version, handed in rather than read here so this
+/// decision is testable without a filesystem that fails mid-write.
+pub(super) fn a_copy_is_left(
+    target: &Path,
+    kept: Option<i32>,
+    from: i32,
+) -> Result<(), StoreError> {
+    if kept == Some(from) {
+        return Ok(());
+    }
+    Err(StoreError::Io(std::io::Error::other(format!(
+        "keep {}: the copy taken for schema {from} cannot be read back, and no copy another opener made is there either",
+        target.display()
+    ))))
 }
 
 /// The name a copy is written under until it is complete.

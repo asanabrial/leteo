@@ -487,6 +487,12 @@ impl Store {
             .marked_by_model
             .filter(|value| !value.trim().is_empty());
         let session_id = input.session_id.filter(|value| !value.trim().is_empty());
+        // A verdict is provenance as well as a decision, and a session id that
+        // names nothing is provenance nobody can follow. The rest of the store
+        // refuses an unknown session at its write doors; this one stored it.
+        if let Some(session_id) = session_id.as_deref() {
+            ensure_session_tx(&tx, session_id)?;
+        }
         tx.execute(
             "UPDATE memory_relations
              SET relation = ?1, reason = ?2, evidence = ?3, confidence = ?4,
@@ -518,7 +524,7 @@ impl Store {
     pub fn judge_by_semantic(
         &mut self,
         input: JudgeBySemanticParams,
-    ) -> Result<String, StoreError> {
+    ) -> Result<Option<String>, StoreError> {
         if input.source_id.trim().is_empty() {
             return Err(invalid_parameter("source_id is required"));
         }
@@ -527,8 +533,16 @@ impl Store {
         }
         validate_relation_verb(&input.relation)?;
         validate_optional_confidence(input.confidence)?;
+        // Both rules are checked before the `not_conflict` answer, because a
+        // no-op is still an answer about a pair: the same id twice and a
+        // memory somebody deleted are refused here just as they are when a
+        // relation is written. `mem_compare` is the only door that reaches
+        // this one, and it reads the two ids before asking the store.
+        refuse_self_pair(&input.source_id, &input.target_id)?;
+        refuse_deleted_ends(&self.connection, &input.source_id, &input.target_id)?;
         if input.relation == RELATION_NOT_CONFLICT {
-            return Ok(String::new());
+            // Nothing is stored, so there is nothing to name.
+            return Ok(None);
         }
 
         // The same door `judge_relation` goes through, and it went through it
@@ -558,7 +572,7 @@ impl Store {
         )?;
         let sync_id = relation.sync_id.clone();
         tx.commit()?;
-        Ok(sync_id)
+        Ok(Some(sync_id))
     }
 
     pub fn list_relations(
@@ -848,6 +862,39 @@ pub(super) fn refuse_self_pair(source_id: &str, target_id: &str) -> Result<(), S
     ))
 }
 
+/// Refuses a relation with an end this store has deleted.
+///
+/// `mem_compare` reads two ids and writes the verdict in the same call, so
+/// without this it could file one against a memory somebody had deleted — the
+/// same thing `mem_update`, `mem_pin`, `mem_review` and the rest answer
+/// `observation_deleted` for. The caveat would then outlive the text it was
+/// about, and `mem_context` would show it beside a memory that no longer
+/// exists.
+///
+/// Settlement is deliberately not held to it: `judge_relation` must still be
+/// able to answer a pair that was filed before one end was deleted, or that
+/// pair stays pending for ever at the head of an oldest-first queue.
+pub(super) fn refuse_deleted_ends(
+    connection: &Connection,
+    source_id: &str,
+    target_id: &str,
+) -> Result<(), StoreError> {
+    for sync_id in [source_id, target_id] {
+        let row = connection
+            .query_row(
+                "SELECT id, deleted_at FROM observations
+                 WHERE sync_id = ?1 ORDER BY id DESC LIMIT 1",
+                [sync_id],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+            )
+            .optional()?;
+        if let Some((id, Some(deleted_at))) = row {
+            return Err(StoreError::ObservationDeleted { id, deleted_at });
+        }
+    }
+    Ok(())
+}
+
 /// Refuses a `supersedes` verdict that would close a cycle.
 ///
 /// `not_superseded` hides every target of a judged `supersedes`, so A→B→C→A
@@ -988,6 +1035,7 @@ pub(super) fn judge_relation_tx(
     model: Option<String>,
 ) -> Result<Relation, StoreError> {
     refuse_self_pair(source_id, target_id)?;
+    refuse_deleted_ends(tx, source_id, target_id)?;
     let (source_project, target_project) = validate_cross_project_guard(tx, source_id, target_id)?;
     if relation == RELATION_SUPERSEDES {
         refuse_supersedes_cycle_tx(tx, source_id, target_id)?;

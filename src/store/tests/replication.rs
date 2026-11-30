@@ -1538,6 +1538,7 @@ fn a_memory_crossing_the_wire_arrives_whole_except_what_stays_home() {
         "the prompt did not cross whole"
     );
 
+    let judged = judged.expect("a verdict files a relation");
     let relation_here = source.get_relation(&judged).unwrap();
     let relation_there = destination.get_relation(&judged).unwrap();
     assert_eq!(
@@ -3079,7 +3080,9 @@ fn a_reversed_relation_under_another_sync_id_is_one_row_for_the_pair() {
         ))
         .unwrap();
     assert_eq!(rows(&store), 1, "an older word on the pair is dropped");
-    let kept = store.get_relation(&here).unwrap();
+    let kept = store
+        .get_relation(here.as_deref().expect("a verdict files a relation"))
+        .unwrap();
     assert_eq!(kept.source_id, second.sync_id, "{kept:?}");
 
     store
@@ -3091,7 +3094,9 @@ fn a_reversed_relation_under_another_sync_id_is_one_row_for_the_pair() {
         ))
         .unwrap();
     assert_eq!(rows(&store), 1, "a newer one updates the row, not a second");
-    let turned = store.get_relation(&here).unwrap();
+    let turned = store
+        .get_relation(here.as_deref().expect("a verdict files a relation"))
+        .unwrap();
     assert_eq!(
         (turned.source_id.as_str(), turned.target_id.as_str()),
         (first.sync_id.as_str(), second.sync_id.as_str()),

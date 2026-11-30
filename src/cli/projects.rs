@@ -53,8 +53,18 @@ pub(super) fn run_projects(store: &mut Store, command: ProjectsCommand) -> Resul
                     );
                 }
                 if apply {
-                    entry["result"] =
-                        serde_json::to_value(store.merge_projects(&sources, &group.canonical)?)?;
+                    // One group can be refused while the ones beside it are
+                    // fine: the refusal names the topic keys the merge would
+                    // leave shared, and aborting the run would leave the groups
+                    // after it unmerged with nothing said about the ones already
+                    // done. Recorded in this group's entry instead (#515).
+                    match store.merge_projects(&sources, &group.canonical) {
+                        Ok(result) => entry["result"] = serde_json::to_value(result)?,
+                        Err(error @ crate::store::StoreError::MergeTopicKeys { .. }) => {
+                            entry["refused"] = serde_json::Value::String(error.to_string());
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
                 }
                 merges.push(entry);
             }

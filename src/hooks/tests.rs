@@ -63,6 +63,13 @@ fn hook_input_tolerates_empty_and_partial_payloads() {
     assert_eq!(read_input("   \n".as_bytes()).unwrap().cwd, "");
     let parsed = read_input(r#"{"session_id":"abc","unknown_field":true}"#.as_bytes()).unwrap();
     assert_eq!(parsed.session_id, "abc");
+    // PowerShell writes UTF-8 with a byte-order mark on some configurations.
+    // `serde_json` refuses the mark, and the hook used to run as an empty
+    // payload: the prompt was never stored and a subagent's capture was lost.
+    let marked = read_input("\u{feff}{\"session_id\":\"abc\",\"prompt\":\"hola\"}".as_bytes())
+        .expect("a leading byte-order mark is not part of the JSON");
+    assert_eq!(marked.session_id, "abc");
+    assert_eq!(marked.prompt, "hola");
     assert!(read_input("{".as_bytes()).is_err());
 }
 
@@ -483,6 +490,46 @@ fn session_start_creates_the_session_and_injects_protocol_and_memory() {
         response["hookSpecificOutput"]["additionalContext"]
             .as_str()
             .is_some_and(|value| value.contains("Hook decision"))
+    );
+}
+
+#[test]
+fn a_cloud_file_the_servers_ignore_is_said_in_the_opening_block() {
+    let (temp, mut store) = store();
+    let cloud = temp.path().join(crate::cloud::client::CLIENT_CONFIG_FILE);
+    std::fs::write(&cloud, r#"{"poll_interval_seconds":"60"}"#).unwrap();
+
+    let outcome = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = outcome.additional_context.as_deref().unwrap();
+    assert!(
+        context.contains("cloud replication is off"),
+        "the session is where the person is looking: {context}"
+    );
+    assert!(context.contains("could not be parsed"), "{context}");
+
+    // The read-error branch, which only the opening block used to reach through
+    // a report nobody had written a test for. A directory at the path is the
+    // portable shape of a file that cannot be read.
+    std::fs::remove_file(&cloud).unwrap();
+    std::fs::create_dir(&cloud).unwrap();
+    let unreadable = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let context = unreadable.additional_context.as_deref().unwrap();
+    assert!(context.contains("could not be read"), "{context}");
+    assert!(context.contains("cloud replication is off"), "{context}");
+    std::fs::remove_dir(&cloud).unwrap();
+
+    // A file that reads adds no line: a session has no business hearing about
+    // a feature that is simply not configured.
+    std::fs::write(&cloud, r#"{"server":"https://memory.example.com"}"#).unwrap();
+    let quiet = run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    assert!(
+        !quiet
+            .additional_context
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cloud replication is off"),
+        "{:?}",
+        quiet.additional_context
     );
 }
 
@@ -3395,6 +3442,54 @@ fn the_hint_state_is_written_without_leaving_a_temporary_file() {
     assert_eq!(beside.len(), 1, "{beside:?}");
 }
 
+/// A stale nudge temporary is the sweep's business too.
+///
+/// Thirty SIGKILLs of the prompt hook left twelve `.K2.nudge.tmp.99158.0`
+/// files in the hooks directory, and the sweep skipped every one of them: it
+/// asked for a `nudge` extension, and a temporary's extension is the sequence
+/// number. A stale `dead.nudge` beside one was removed, which is what made the
+/// omission look like an accident of naming rather than a rule (#501).
+#[test]
+fn the_sweep_removes_a_stale_nudge_temporary_and_leaves_the_rest() {
+    let (_temp, store) = store();
+    let hooks = store.data_dir().join("hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    let aged = |name: &str| {
+        let path = hooks.join(name);
+        std::fs::write(&path, "{}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        path
+    };
+
+    let gone = aged("gone.nudge");
+    let debris = aged(".gone.nudge.tmp.123.0");
+    let fresh = hooks.join(".live.nudge.tmp.123.0");
+    std::fs::write(&fresh, "{}").unwrap();
+    let other = aged("notes.txt");
+
+    sweep_stale_nudges(&store);
+
+    assert!(!gone.exists(), "a state file past its age is still removed");
+    assert!(
+        !debris.exists(),
+        "the temporary a killed write left is debris too"
+    );
+    assert!(
+        fresh.exists(),
+        "a temporary whose writer may still be alive is left alone"
+    );
+    assert!(
+        other.exists(),
+        "the sweep removes what is Leteo's, not everything in the directory"
+    );
+}
+
 /// The block a session opens with is the third surface to answer with silence.
 ///
 /// `mem_search` and `mem_context` were taught to say whether the words or the
@@ -3866,6 +3961,112 @@ fn a_capture_that_meets_a_held_store_is_kept_once_it_is_free() {
     );
 }
 
+/// A busy store with nowhere to spool says the text is gone, not kept.
+///
+/// The capture is written beside the database before the store is asked to keep
+/// it, and the busy path reuses that entry rather than writing a second copy.
+/// When there is no entry — the spool could not be written at all — the fallback
+/// write fails the same way, and the report must not promise a replay that has
+/// nothing to replay (#665).
+#[test]
+fn a_capture_with_no_entry_to_keep_says_the_text_is_gone() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let database = store.database_path().to_path_buf();
+    let data_dir = store.data_dir().to_path_buf();
+    // The spool is `hooks/spool` under the data directory, and a file at
+    // `hooks` leaves no directory for either the first or the second write.
+    std::fs::write(data_dir.join("hooks"), b"not a directory").unwrap();
+    drop(store);
+
+    let holder = rusqlite::Connection::open(&database).unwrap();
+    holder
+        .busy_timeout(std::time::Duration::from_secs(30))
+        .unwrap();
+    holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut store = Store::open(StoreConfig {
+        busy_timeout: std::time::Duration::from_millis(50),
+        ..StoreConfig::new(&database)
+    })
+    .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning with nowhere to wait for the store"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("mem_capture_passive"),
+        "the only thing the agent can do is send the words it still has: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "nothing was kept, so nothing may be promised: {said:?}"
+    );
+    assert!(
+        !spool::directory(&data_dir).exists(),
+        "and there is no entry to replay"
+    );
+
+    holder.execute_batch("ROLLBACK").unwrap();
+}
+
+/// A refusal a retry cannot mend takes the entry back with it.
+///
+/// The capture is spooled before the store is asked so that a killed hook keeps
+/// the whole text. A cause a retry cannot mend is the one case where that entry
+/// would be replayed for ever against a store that will refuse it the same way,
+/// so the entry goes with the capture, and the report says the words are gone
+/// rather than kept (#665).
+#[test]
+fn a_capture_refused_for_a_reason_a_retry_cannot_mend_leaves_no_entry() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let spool_dir = spool::directory(store.data_dir());
+    // Read-only rather than busy: no retry mends it, and `is_busy` answers
+    // false, which is the arm under test.
+    store
+        .connection()
+        .execute_batch("PRAGMA query_only = ON")
+        .unwrap();
+    let learned = HookInput {
+        session_id: "agent-session".to_owned(),
+        cwd: directory.to_string_lossy().into_owned(),
+        project: Some("hook-project".to_owned()),
+        last_assistant_message: "## Key Learnings:
+1. A learning the store cannot take at all"
+            .to_owned(),
+        ..HookInput::default()
+    };
+
+    let refused = run_event(&mut store, HookEvent::SubagentStop, &learned).unwrap();
+    assert_eq!(refused.observations_captured, 0, "{refused:?}");
+    let said = refused.system_message.clone().unwrap_or_default();
+    assert!(
+        said.contains("run `leteo doctor`"),
+        "a cause a retry cannot mend points at the repair: {said:?}"
+    );
+    assert!(
+        !said.contains("kept for later"),
+        "and does not promise a replay: {said:?}"
+    );
+    assert_eq!(
+        spool::pending(&spool_dir).unwrap().entries,
+        0,
+        "the entry went back with the capture"
+    );
+}
+
 /// A spooled capture can name a session that does not exist yet, and replay
 /// creates it from the entry. An entry written by a build that recorded `.`
 /// must not bring the relative directory back.
@@ -4143,6 +4344,95 @@ fn a_spooled_capture_drained_twice_is_stored_once() {
             .len(),
         1
     );
+}
+
+/// A capture killed between two learnings is completed by the next drain.
+///
+/// The live path writes the whole capture to the spool before it asks the store
+/// to keep any of it, so a SIGKILL at a subagent's timeout leaves the text
+/// beside the database rather than the three of eighty learnings it managed to
+/// commit. The drain then stores the rest, and the hash check keeps the ones
+/// already committed from doubling — the same check the double-drain test above
+/// exercises with no time window under it.
+///
+/// The kill itself is not reproducible in-process; this drives the state it
+/// leaves, which is what the next drain reads.
+#[test]
+fn a_capture_killed_between_learnings_is_completed_by_the_next_drain() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    run(&mut store, HookEvent::SessionStart, &input(&directory)).unwrap();
+    let data_dir = store.data_dir().to_path_buf();
+    let full = PassiveCapture {
+        session_id: "agent-session".to_owned(),
+        project: "hook-project".to_owned(),
+        content: "## Key Learnings:
+1. The first learning a killed capture commits
+2. The second one a kill would have lost
+3. The third one waiting beside the database"
+            .to_owned(),
+        source: "subagent-stop".to_owned(),
+    };
+
+    // What the hook does before it opens the capture: the whole text is on
+    // disk. Then the kill, after one learning was committed and before the
+    // other two.
+    let pending = spool::spool(&data_dir, "SubagentStop", &full, "").unwrap();
+    let first_only = PassiveCapture {
+        content: "## Key Learnings:
+1. The first learning a killed capture commits"
+            .to_owned(),
+        ..full.clone()
+    };
+    let committed = store.passive_capture_from(first_only, None).unwrap();
+    assert_eq!(committed.saved, 1, "{committed:?}");
+    assert!(pending.exists(), "the entry outlives the killed process");
+
+    let drained = spool::drain(&mut store, Instant::now() + Duration::from_secs(5));
+    assert_eq!(drained.dropped, 0, "{drained:?}");
+    assert_eq!(
+        drained.stored, 2,
+        "the two the kill never reached are stored: {drained:?}"
+    );
+    let stored = store
+        .recent_observations(Some("hook-project"), Some(10), true)
+        .unwrap();
+    let titles: Vec<&str> = stored.iter().map(|memory| memory.title.as_str()).collect();
+    assert_eq!(
+        titles.len(),
+        3,
+        "the capture is whole, and the committed learning is not a copy: {titles:?}"
+    );
+    for expected in [
+        "The first learning a killed capture commits",
+        "The second one a kill would have lost",
+        "The third one waiting beside the database",
+    ] {
+        assert!(
+            titles.contains(&expected),
+            "{expected:?} missing from {titles:?}"
+        );
+    }
+}
+
+/// A capture that lands takes its spool entry back.
+#[test]
+fn a_capture_that_lands_leaves_nothing_for_the_next_drain() {
+    let (temp, mut store) = store();
+    let directory = temp.path().to_path_buf();
+    let mut payload = input(&directory);
+    payload.last_assistant_message = "## Key Learnings:
+1. A capture that the store accepts needs no replay"
+        .to_owned();
+    // `run_event`, not `run`: `run` drains the spool afterwards, which would
+    // take the entry whether or not the capture settled it.
+    let outcome = run_event(&mut store, HookEvent::SubagentStop, &payload).unwrap();
+    assert_eq!(outcome.observations_captured, 1, "{outcome:?}");
+    let spool_dir = store.data_dir().join("hooks").join("spool");
+    let left: Vec<_> = std::fs::read_dir(&spool_dir)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "the entry was settled: {left:?}");
 }
 
 /// Runs the two-drainer race over `entries` freshly spooled captures, in one

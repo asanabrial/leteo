@@ -332,7 +332,16 @@ engine's measured version, the run date, the Leteo commit and the per-kind
 numbers. Beside it, in the same call, it records the digest of each block it
 wrote in [`docs/comparison.generated.json`](../docs/comparison.generated.json);
 `cargo test` fails when a block stops matching, so a number typed into the page
-by hand is caught and only a regeneration, which writes both, passes. The
+by hand is caught and only a regeneration passes. The digest is over the bytes
+the block holds on disk, on every platform: both writes take the bytes they were
+given rather than letting the text writer turn `\n` into the platform separator.
+
+The page and that file are **two writes, not one**. An interrupted run leaves
+the page regenerated beside the previous digest, which the guard reports as a
+block that is not the bytes the generator wrote; running the command again is
+the fix. Every `<!-- BEGIN GENERATED: … -->` marker the page carries has to be
+named by an entry in that file, so a block cannot stop being watched by
+deleting its entry. The
 numbers live there rather than here, where they were dated prose and
 drifted; the individual scripts (`bench_engines.py` for the head-to-head,
 `load_engram.py`, `load_leteo.sh`, `bench_search.py`, `bench_any.py`,
@@ -475,3 +484,24 @@ SHA256SUMS, names no Windows archive, has not been published, or did not answer.
 
 The package description lives here, so a change to it reaches winget with the
 next release rather than by hand.
+
+## `release-gate` — the CI run a tag is allowed to name
+
+`ci-status.sh` is the whole of `release.yml`'s `ci-gate` job: it reads the CI
+runs for the tagged commit and refuses the release unless the newest one
+finished successfully. The job calls it with `sh`, so it writes only what `sh`
+on the runner — `dash` — provides.
+
+```bash
+sh tools/release-gate/tests/check.sh
+```
+
+`tests/check.sh` runs it behind a stand-in `gh` serving fixed API answers, with
+the real `jq`, and is part of CI: a completed success, a completed failure, a
+run still in progress, no runs, a CI run on the second page, a newer failure on
+the second page, and a failing `gh`. Only the first and the page-two success may
+exit 0.
+
+It lives here because it used to be a `run:` block, and the query it held —
+`gh api --paginate --slurp … --jq …` — is refused by `gh`, so the gate refused
+every tag while the suite stayed green.

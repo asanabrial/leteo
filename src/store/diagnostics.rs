@@ -18,6 +18,22 @@ pub(crate) const IMPORT_BATCH_ROWS: usize = 500;
 /// largest busy-handler step and the reason a shorter gap does not work.
 const IMPORT_YIELD: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// The counts and pragmas every diagnostic pass starts with.
+///
+/// Gathered in one place because they are the first statements that touch the
+/// tables: on a store whose pages are malformed the first of them fails, and
+/// the answer is a report rather than an error. `doctor_run` used `?` on each
+/// and lost the whole report to that first failure (#513).
+struct DoctorPreamble {
+    observations: i64,
+    prompts: i64,
+    observation_fts_count: Result<i64, rusqlite::Error>,
+    prompt_fts_count: Result<i64, rusqlite::Error>,
+    pending_mutations: i64,
+    journal_mode: String,
+    busy_timeout_ms: i64,
+}
+
 impl Store {
     pub fn export(&self) -> Result<ExportData, StoreError> {
         self.export_with_project(None)
@@ -104,6 +120,7 @@ impl Store {
                 )?;
                 import_prompts(tx, &data.prompts, 0, max_length, &mut result)?;
                 import_prompt_tombstones(tx, &data.prompt_tombstones, &mut result)?;
+                import_observation_tombstones(tx, &data.observation_tombstones, &mut result)?;
                 import_relations(tx, &data.relations, max_length, &mut result)
             })?;
             return Ok(result);
@@ -161,6 +178,17 @@ impl Store {
         // with the rest of the fields Leteo does not hold.
         for batch in data.prompt_tombstones.chunks(IMPORT_BATCH_ROWS) {
             self.import_batch(false, |tx| import_prompt_tombstones(tx, batch, &mut result))?;
+            yield_after_batch(batch.len());
+        }
+
+        // A memory a hard delete removed. Written before the relations and
+        // after the observations, in the same place as the prompt tombstones;
+        // what it changes is the next import, which reads the table the same
+        // way the prompt path does (#514).
+        for batch in data.observation_tombstones.chunks(IMPORT_BATCH_ROWS) {
+            self.import_batch(false, |tx| {
+                import_observation_tombstones(tx, batch, &mut result)
+            })?;
             yield_after_batch(batch.len());
         }
 
@@ -299,30 +327,30 @@ impl Store {
     ) -> Result<DoctorReport, StoreError> {
         let want = |code: &str| only.is_none_or(|only| only == code);
 
-        let observations = query_count(&self.connection, "SELECT COUNT(*) FROM observations")?;
-        let prompts = query_count(&self.connection, "SELECT COUNT(*) FROM prompts")?;
-        // Counted from the shadow table rather than from the index itself.
-        // These are external-content tables, so `SELECT COUNT(*) FROM
-        // observations_fts` reads through to `observations` and agrees with it
-        // even when the index holds nothing at all — which made the check
-        // report a healthy store while every search came back empty.
-        let observation_fts_count = indexed_row_count(&self.connection, "observations_fts");
-        let prompt_fts_count = indexed_row_count(&self.connection, "prompts_fts");
+        // A store SQLite hands over and will not read — a malformed page, a
+        // file holding somebody else's tables — used to stop here, and the `?`
+        // took the report with it: the one command that exists to say what is
+        // wrong exited with an empty stdout and a line of SQLite's text (#513).
+        // Everything below assumes a readable store, so this is the report when
+        // there is not one.
+        let preamble = match self.doctor_preamble() {
+            Ok(preamble) => preamble,
+            Err(error) => return Ok(self.unreadable_report(only, &error)),
+        };
+        let DoctorPreamble {
+            observations,
+            prompts,
+            observation_fts_count,
+            prompt_fts_count,
+            pending_mutations,
+            journal_mode,
+            busy_timeout_ms,
+        } = preamble;
         // The report's own fields are plain numbers, and keep the `-1` they
         // always held for an index that could not be counted. The checks below
         // read the `Result`s and never the sentinel.
         let observation_fts_rows = observation_fts_count.as_ref().copied().unwrap_or(-1);
         let prompt_fts_rows = prompt_fts_count.as_ref().copied().unwrap_or(-1);
-        let pending_mutations = query_count(
-            &self.connection,
-            "SELECT COUNT(*) FROM sync_mutations WHERE acked_at IS NULL",
-        )?;
-        let journal_mode: String = self
-            .connection
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        let busy_timeout_ms = self
-            .connection
-            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
 
         let mut checks = Vec::new();
         let mut issues = Vec::new();
@@ -335,6 +363,45 @@ impl Store {
             }
             checks.push(check);
         };
+
+        // The preamble above is the whole of this check: it passed, so the
+        // store's tables could be read. Recorded rather than assumed because a
+        // report is the list of questions that were answered, and this is the
+        // one whose failure is why the others are absent.
+        if want("store_readable") {
+            record(DoctorCheck::passed("store_readable"));
+        }
+
+        // Whether the file can be written at all, asked once and kept: this
+        // check reports it, and the four index checks that write run only when
+        // it says the file can be written.
+        //
+        // A read-only copy used to be answered as four broken full-text
+        // indexes — `could not be checked: attempt to write a readonly
+        // database`, with no file and no permission named — which sends
+        // somebody to rebuild an index over a file that is simply not
+        // writable, and rebuilds it into nothing (#513). Then the sentence
+        // below said every writing check was skipped while those four still
+        // ran, so the report contradicted itself (#657).
+        let read_only = self.connection.is_readonly("main");
+        let writable = matches!(read_only, Ok(false));
+        if want("store_writable") {
+            record(match &read_only {
+                Ok(false) => DoctorCheck::passed("store_writable"),
+                Ok(true) => DoctorCheck::failed(
+                    "store_writable",
+                    format!(
+                        "the database file {} is read-only, so nothing can be saved to it and \
+                         every check that writes was skipped; make the file writable and run \
+                         `leteo doctor` again",
+                        self.config.database_path.display()
+                    ),
+                ),
+                Err(error) => {
+                    could_not_run("store_writable", "whether the store can be written", error)
+                }
+            });
+        }
 
         // Whether an index check gave a verdict or could not be made at all.
         //
@@ -379,61 +446,82 @@ impl Store {
         let mut prompt_fts_ok: Option<bool> = None;
 
         if want("sqlite_integrity") {
-            let verdict = {
-                let mut statement = self.connection.prepare("PRAGMA integrity_check")?;
-                statement
-                    .query_map([], |row| row.get(0))?
-                    .collect::<Result<Vec<String>, _>>()?
-            };
-            record(if verdict.as_slice() == ["ok"] {
-                DoctorCheck::passed("sqlite_integrity")
-            } else {
-                DoctorCheck::failed(
+            match integrity_verdict(&self.connection) {
+                Ok(verdict) => {
+                    record(if verdict.as_slice() == ["ok"] {
+                        DoctorCheck::passed("sqlite_integrity")
+                    } else {
+                        DoctorCheck::failed(
+                            "sqlite_integrity",
+                            format!("SQLite integrity check: {verdict:?}"),
+                        )
+                    });
+                    integrity_check = Some(verdict);
+                }
+                // The pragma itself failing is the whole-file check answering:
+                // on a malformed file this is what SQLite says, and taking the
+                // report with `?` is what left `doctor` silent (#513).
+                Err(error) => record(DoctorCheck::failed(
                     "sqlite_integrity",
-                    format!("SQLite integrity check: {verdict:?}"),
-                )
-            });
-            integrity_check = Some(verdict);
+                    format!("SQLite integrity check did not pass: {error}"),
+                )),
+            }
         }
         if want("foreign_keys") {
-            let violations = {
-                let mut statement = self.connection.prepare("PRAGMA foreign_key_check")?;
-                statement
-                    .query_map([], |row| {
-                        Ok(ForeignKeyViolation {
-                            table: row.get(0)?,
-                            row_id: row.get(1)?,
-                            parent: row.get(2)?,
-                            foreign_key_index: row.get(3)?,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?
-            };
-            record(if violations.is_empty() {
-                DoctorCheck::passed("foreign_keys")
-            } else {
-                DoctorCheck::failed(
+            match foreign_key_violation_rows(&self.connection) {
+                Ok(violations) => {
+                    record(if violations.is_empty() {
+                        DoctorCheck::passed("foreign_keys")
+                    } else {
+                        DoctorCheck::failed(
+                            "foreign_keys",
+                            format!("{} foreign key violation(s)", violations.len()),
+                        )
+                    });
+                    foreign_key_violations = Some(violations);
+                }
+                Err(error) => record(could_not_run(
                     "foreign_keys",
-                    format!("{} foreign key violation(s)", violations.len()),
-                )
-            });
-            foreign_key_violations = Some(violations);
+                    "the foreign key violations",
+                    &error,
+                )),
+            }
         }
         if want("observation_fts_integrity") {
-            let detail = check_index("observations_fts", "observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_fts_integrity"),
-                Some(detail) => DoctorCheck::failed("observation_fts_integrity", detail.clone()),
-            });
-            observation_fts_ok = Some(detail.is_none());
+            if writable {
+                let detail = check_index("observations_fts", "observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_fts_integrity", detail.clone())
+                    }
+                });
+                observation_fts_ok = Some(detail.is_none());
+            } else {
+                record(index_skipped(
+                    "observation_fts_integrity",
+                    "the observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("prompt_fts_integrity") {
-            let detail = check_index("prompts_fts", "prompt");
-            record(match &detail {
-                None => DoctorCheck::passed("prompt_fts_integrity"),
-                Some(detail) => DoctorCheck::failed("prompt_fts_integrity", detail.clone()),
-            });
-            prompt_fts_ok = Some(detail.is_none());
+            if writable {
+                let detail = check_index("prompts_fts", "prompt");
+                record(match &detail {
+                    None => DoctorCheck::passed("prompt_fts_integrity"),
+                    Some(detail) => DoctorCheck::failed("prompt_fts_integrity", detail.clone()),
+                });
+                prompt_fts_ok = Some(detail.is_none());
+            } else {
+                record(index_skipped(
+                    "prompt_fts_integrity",
+                    "the prompt index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_fts_sync") {
             record(match &observation_fts_count {
@@ -452,13 +540,22 @@ impl Store {
             });
         }
         if want("observation_exact_fts_integrity") {
-            let detail = check_index("observations_exact", "unstemmed observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_exact_fts_integrity"),
-                Some(detail) => {
-                    DoctorCheck::failed("observation_exact_fts_integrity", detail.clone())
-                }
-            });
+            if writable {
+                let detail = check_index("observations_exact", "unstemmed observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_exact_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_exact_fts_integrity", detail.clone())
+                    }
+                });
+            } else {
+                record(index_skipped(
+                    "observation_exact_fts_integrity",
+                    "the unstemmed observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_exact_fts_sync") {
             let exact_fts_rows = indexed_row_count(&self.connection, "observations_exact");
@@ -480,13 +577,22 @@ impl Store {
             });
         }
         if want("observation_stems_fts_integrity") {
-            let detail = check_index("observations_stemmed", "Snowball observation");
-            record(match &detail {
-                None => DoctorCheck::passed("observation_stems_fts_integrity"),
-                Some(detail) => {
-                    DoctorCheck::failed("observation_stems_fts_integrity", detail.clone())
-                }
-            });
+            if writable {
+                let detail = check_index("observations_stemmed", "Snowball observation");
+                record(match &detail {
+                    None => DoctorCheck::passed("observation_stems_fts_integrity"),
+                    Some(detail) => {
+                        DoctorCheck::failed("observation_stems_fts_integrity", detail.clone())
+                    }
+                });
+            } else {
+                record(index_skipped(
+                    "observation_stems_fts_integrity",
+                    "the Snowball observation index integrity",
+                    &read_only,
+                    &self.config.database_path,
+                ));
+            }
         }
         if want("observation_stems_sync") {
             // Two counts for this one, because it is two things that can drift:
@@ -652,6 +758,25 @@ impl Store {
                 ),
             });
         }
+        if want("cloud_config") {
+            // The one optional file here that used to decide whether the memory
+            // tools existed at all. `leteo mcp` and `leteo serve` propagated a
+            // parse error, so a typo in a configuration for a feature somebody
+            // may not even be using took the product's core away, with the
+            // reason on a stream most hosts hide (#504). The servers now start
+            // without replication; this is where the reason is said.
+            //
+            // A warning, not an error: the store is healthy and every memory
+            // tool works. The check is about a feature being off, which is
+            // what `doctor` exists to tell apart from a store being broken.
+            let problem = crate::cloud::ClientConfig::problem(crate::cloud::ClientConfig::path_in(
+                self.data_dir(),
+            ));
+            record(match problem {
+                Some(detail) => DoctorCheck::warned("cloud_config", detail),
+                None => DoctorCheck::passed("cloud_config"),
+            });
+        }
         if want("memory_language") {
             // The rows already in the store keep the language they were written
             // under, and which language that is is a different question from the
@@ -725,28 +850,7 @@ impl Store {
             // model is a warning — the store works, one capability is gone —
             // and never an error, because an optional thing that is not there is
             // not a broken store.
-            record(
-                if !self
-                    .config
-                    .database_path
-                    .parent()
-                    .map(crate::settings::load)
-                    .unwrap_or_default()
-                    .semantic_search()
-                {
-                    DoctorCheck::noted(
-                        "semantic_model",
-                        "semantic search is turned off by the semantic_search setting, so the model is not looked for",
-                    )
-                } else {
-                    match crate::semantic::status(self.data_dir(), self.model_dir()) {
-                        status @ crate::semantic::Status::Verified(_) => {
-                            DoctorCheck::noted("semantic_model", status.explain())
-                        }
-                        status => DoctorCheck::warned("semantic_model", status.explain()),
-                    }
-                },
-            );
+            record(semantic_model_check(&self.config));
         }
         if want("semantic_vectors") {
             // How much of the store the semantic stage can see.
@@ -1009,6 +1113,124 @@ impl Store {
             busy_timeout_ms,
             issues,
         })
+    }
+
+    /// The counts and pragmas [`Store::doctor_run`] starts with, or the reason
+    /// it cannot.
+    fn doctor_preamble(&self) -> Result<DoctorPreamble, StoreError> {
+        Ok(DoctorPreamble {
+            observations: query_count(&self.connection, "SELECT COUNT(*) FROM observations")?,
+            prompts: query_count(&self.connection, "SELECT COUNT(*) FROM prompts")?,
+            // Counted from the shadow table rather than from the index itself.
+            // These are external-content tables, so `SELECT COUNT(*) FROM
+            // observations_fts` reads through to `observations` and agrees with
+            // it even when the index holds nothing at all — which made the
+            // check report a healthy store while every search came back empty.
+            observation_fts_count: indexed_row_count(&self.connection, "observations_fts"),
+            prompt_fts_count: indexed_row_count(&self.connection, "prompts_fts"),
+            pending_mutations: query_count(
+                &self.connection,
+                "SELECT COUNT(*) FROM sync_mutations WHERE acked_at IS NULL",
+            )?,
+            journal_mode: self
+                .connection
+                .query_row("PRAGMA journal_mode", [], |row| row.get(0))?,
+            busy_timeout_ms: self
+                .connection
+                .query_row("PRAGMA busy_timeout", [], |row| row.get(0))?,
+        })
+    }
+
+    /// The report for a store that cannot be read at all.
+    ///
+    /// Three outcomes are told apart, because they send somebody to three
+    /// different places: the file is not something SQLite can answer for, and
+    /// `PRAGMA integrity_check`'s verdict is the report's; the file is SQLite's
+    /// and holds no Leteo schema, which is an empty or foreign database rather
+    /// than damage; and something else stopped the read. The first becomes the
+    /// `sqlite_integrity` check and all three become `store_readable`. The
+    /// checks that could not run are absent rather than passed, which is what a
+    /// report of zeroes would have claimed.
+    ///
+    /// `store_readable` is recorded whatever `only` names. It is not a check
+    /// that ran and found something: it is the reason there is no other, and a
+    /// report narrowed to `busy_timeout` that said only "could not be checked"
+    /// would leave out what stopped it.
+    fn unreadable_report(&self, only: Option<&str>, error: &StoreError) -> DoctorReport {
+        let want = |code: &str| only.is_none_or(|only| only == code);
+        let mut checks = Vec::new();
+        let mut issues = Vec::new();
+
+        let mut integrity_check = None;
+        if want("sqlite_integrity") {
+            let check = match integrity_verdict(&self.connection) {
+                Ok(verdict) => {
+                    let check = if verdict.as_slice() == ["ok"] {
+                        DoctorCheck::passed("sqlite_integrity")
+                    } else {
+                        DoctorCheck::failed(
+                            "sqlite_integrity",
+                            format!("SQLite integrity check: {verdict:?}"),
+                        )
+                    };
+                    integrity_check = Some(verdict);
+                    check
+                }
+                Err(error) => DoctorCheck::failed(
+                    "sqlite_integrity",
+                    format!("SQLite integrity check did not pass: {error}"),
+                ),
+            };
+            if !check.ok && check.severity == DoctorSeverity::Error {
+                issues.extend(check.detail.iter().cloned());
+            }
+            checks.push(check);
+        }
+
+        let path = self.config.database_path.display().to_string();
+        let holds_our_tables = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+                 WHERE type = 'table' AND name = 'observations')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .ok();
+        let detail = match holds_our_tables {
+            Some(false) => format!(
+                "the file at {path} holds no Leteo schema — an empty or foreign database, not \
+                 a store with memories — so nothing was read and nothing was created"
+            ),
+            _ => format!(
+                "{path} could not be read: {error}; the checks that need to read it did not run"
+            ),
+        };
+        checks.push(DoctorCheck::failed("store_readable", detail.clone()));
+        issues.push(detail);
+
+        if let Some(code) =
+            only.filter(|code| !matches!(*code, "sqlite_integrity" | "store_readable"))
+        {
+            let check = could_not_run(code, "the store", error);
+            if !check.ok {
+                issues.extend(check.detail.iter().cloned());
+            }
+            checks.push(check);
+        }
+
+        unreadable_store(
+            self.connection
+                .query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0))
+                .unwrap_or_default(),
+            self.connection
+                .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+                .unwrap_or_default(),
+            schema_version(&self.connection).unwrap_or_default(),
+            checks,
+            issues,
+            integrity_check,
+        )
     }
 
     pub fn stats(&self) -> Result<Stats, StoreError> {
@@ -1497,6 +1719,41 @@ pub(super) fn shared_topic_keys(
     )
 }
 
+/// The groups holding more than one live memory in one project, and how many
+/// each holds.
+///
+/// `shared_topic_keys` answers how many such groups there are; a merge has to
+/// tell a group it made from one an older build left behind, and a count alone
+/// cannot. Asked before the sources move and again after, the difference is
+/// what this merge did, and only that is refused (#661).
+///
+/// Keyed by `(topic_key, scope)` because that and the project are the triple
+/// the revision lookup finds a memory by: two scopes are two groups.
+pub(super) fn shared_topic_key_counts(
+    connection: &Connection,
+    project: &str,
+) -> Result<BTreeMap<(String, String), i64>, rusqlite::Error> {
+    let not_superseded = super::relations::not_superseded();
+    let mut statement = connection.prepare(&format!(
+        "SELECT o.topic_key, o.scope, COUNT(*) FROM observations o
+          WHERE o.topic_key IS NOT NULL AND trim(o.topic_key) <> ''
+            AND o.deleted_at IS NULL
+            AND ifnull(o.project, '') = ?1
+            AND {not_superseded}
+          GROUP BY o.topic_key, o.project, o.scope
+         HAVING COUNT(*) > 1"
+    ))?;
+    let groups = statement
+        .query_map([project], |row| {
+            Ok((
+                (row.get::<_, String>(0)?, row.get::<_, String>(1)?),
+                row.get::<_, i64>(2)?,
+            ))
+        })?
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
+    Ok(groups)
+}
+
 /// The relations that join a memory to itself, and the memories a chain of
 /// judged `supersedes` makes supersede themselves.
 ///
@@ -1616,6 +1873,179 @@ fn stale_hash_count(connection: &Connection) -> Result<i64, rusqlite::Error> {
 /// the same as having found a fault.
 fn could_not_run(code: &str, what: &str, error: &dyn std::fmt::Display) -> DoctorCheck {
     DoctorCheck::failed(code, format!("{what} could not be checked: {error}"))
+}
+
+/// The line for an index check that did not run because the file cannot be
+/// written.
+///
+/// SQLite's FTS5 integrity check is a write, so a file opened read-only is a
+/// check that cannot be made — and each check says so for itself. It used to be
+/// enough that `store_writable` said it for all of them at once, and that is
+/// still the sentence an unrestricted report carries; but a scoped request that
+/// asked for one index check and not for `store_writable` came back with an
+/// empty list, and an empty list reads as a pass (#687).
+fn index_skipped(
+    code: &str,
+    what: &str,
+    read_only: &Result<bool, rusqlite::Error>,
+    path: &Path,
+) -> DoctorCheck {
+    match read_only {
+        Ok(_) => could_not_run(
+            code,
+            what,
+            &format!(
+                "the database file {} is read-only, and the integrity check writes a row, so \
+                 nothing can be told until it is writable",
+                path.display()
+            ),
+        ),
+        Err(error) => could_not_run(code, what, error),
+    }
+}
+
+/// `PRAGMA integrity_check`'s rows, or the error SQLite answered instead.
+///
+/// Split out because it is the one check that has to run on a store the rest of
+/// the report cannot read: on a malformed file the pragma is often the only
+/// statement that answers, and its answer — a list of the damage, or the
+/// "database disk image is malformed" error — is what the report needs.
+fn integrity_verdict(connection: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = connection.prepare("PRAGMA integrity_check")?;
+    statement.query_map([], |row| row.get(0))?.collect()
+}
+
+/// `PRAGMA foreign_key_check`'s rows, typed.
+fn foreign_key_violation_rows(
+    connection: &Connection,
+) -> Result<Vec<ForeignKeyViolation>, rusqlite::Error> {
+    let mut statement = connection.prepare("PRAGMA foreign_key_check")?;
+    statement
+        .query_map([], |row| {
+            Ok(ForeignKeyViolation {
+                table: row.get(0)?,
+                row_id: row.get(1)?,
+                parent: row.get(2)?,
+                foreign_key_index: row.get(3)?,
+            })
+        })?
+        .collect()
+}
+
+/// A report for a store nothing could read, from whatever was still readable.
+///
+/// The counts are `-1` rather than `0` for the reason the index counts already
+/// use that sentinel: a store whose rows nobody could count is not a store with
+/// none, and a report saying zero would be read as an empty one.
+fn unreadable_store(
+    journal_mode: String,
+    busy_timeout_ms: i64,
+    schema_version: i32,
+    checks: Vec<DoctorCheck>,
+    issues: Vec<String>,
+    integrity_check: Option<Vec<String>>,
+) -> DoctorReport {
+    DoctorReport {
+        healthy: !checks
+            .iter()
+            .any(|check| !check.ok && check.severity == DoctorSeverity::Error),
+        version: crate::build_info::version().to_owned(),
+        schema_version,
+        schema_supported: SCHEMA_VERSION,
+        checks,
+        integrity_check,
+        foreign_key_violations: None,
+        observation_fts_ok: None,
+        prompt_fts_ok: None,
+        observations: -1,
+        observation_fts_rows: -1,
+        prompts: -1,
+        prompt_fts_rows: -1,
+        pending_mutations: -1,
+        journal_mode,
+        busy_timeout_ms,
+        issues,
+    }
+}
+
+/// What `doctor` says about the model, from the settings and the directories it
+/// looks in.
+///
+/// Split out of the pass because it is the one check an installation can answer
+/// before anybody has saved a memory: whether the model this build pins is
+/// installed and verified is a fact about the installation, not about a store.
+/// The install scripts ask `doctor` exactly that on a fresh prefix — a cold
+/// install has no database yet — and it is also what a report without a store
+/// carries.
+fn semantic_model_check(config: &StoreConfig) -> DoctorCheck {
+    let data_dir = config
+        .database_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    if !crate::settings::load(&data_dir).semantic_search() {
+        return DoctorCheck::noted(
+            "semantic_model",
+            "semantic search is turned off by the semantic_search setting, so the model is not looked for",
+        );
+    }
+    match crate::semantic::status(&data_dir, config.model_dir.as_deref()) {
+        status @ crate::semantic::Status::Verified(_) => {
+            DoctorCheck::noted("semantic_model", status.explain())
+        }
+        status => DoctorCheck::warned("semantic_model", status.explain()),
+    }
+}
+
+/// The report `doctor` prints when there is no store to open at all.
+///
+/// A missing path is an answer, not a failed command, and it is not damage
+/// either: an installation nobody has saved a memory in yet is what a fresh
+/// install looks like, and the question the install scripts ask it — is this
+/// binary's model the one it pins? — is answerable without a store. So the
+/// store's absence is a note and `healthy` stays true, while a file that exists
+/// and will not open, or holds no Leteo schema, is an error and reaches
+/// `unreadable_report` instead, because those open.
+///
+/// Nothing is created, and the counts are `-1` rather than `0`: a store that is
+/// not there is not a store holding nothing. Before this, `doctor` made the
+/// store it was asked about and called the result healthy (#513).
+pub fn report_without_store(
+    config: &StoreConfig,
+    only: Option<&str>,
+    error: &StoreError,
+) -> DoctorReport {
+    let path = &config.database_path;
+    let want = |code: &str| only.is_none_or(|only| only == code);
+    let missing = matches!(error, StoreError::NoStore { .. });
+    let detail = if missing {
+        format!(
+            "there is no Leteo store at {}: nothing was read and nothing was created; the \
+             first save makes one, and --data-dir names where an existing one is",
+            path.display()
+        )
+    } else {
+        format!(
+            "{} could not be opened: {error}; nothing was read and nothing was created",
+            path.display()
+        )
+    };
+    let mut checks = vec![if missing {
+        DoctorCheck::noted("store_readable", detail.clone())
+    } else {
+        DoctorCheck::failed("store_readable", detail.clone())
+    }];
+    let mut issues = Vec::new();
+    if !checks[0].ok && checks[0].severity == DoctorSeverity::Error {
+        issues.push(detail);
+    }
+    if want("semantic_model") {
+        checks.push(semantic_model_check(config));
+    }
+    if let Some(code) = only.filter(|code| !matches!(*code, "store_readable" | "semantic_model")) {
+        checks.push(could_not_run(code, "the store", error));
+    }
+    unreadable_store(String::new(), 0, 0, checks, issues, None)
 }
 
 /// Bytes as the unit somebody compares against a file size.
@@ -1777,7 +2207,8 @@ fn import_observations(
               prompt_sync_id, directory, pinned, created_at, updated_at, deleted_at)
              SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
                     ?19, ?20, ?15, ?16, ?17, ?18
-             WHERE NOT EXISTS (SELECT 1 FROM observations WHERE sync_id = ?1)",
+             WHERE NOT EXISTS (SELECT 1 FROM observations WHERE sync_id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM observation_deletions WHERE sync_id = ?1)",
             params![
                 sync_id,
                 observation.session_id,
@@ -1814,6 +2245,20 @@ fn import_observation_versions(
 ) -> Result<(), StoreError> {
     for version in versions {
         if version.observation_sync_id.trim().is_empty() || version.revision <= 0 {
+            continue;
+        }
+        // The history of a memory a hard delete removed. The row itself is
+        // refused by the insert below, but its earlier titles and bodies are
+        // what a secret-filled revision lives in, and they would land here with
+        // nothing to reach them — and become reachable the moment the memory
+        // was saved again under the same id. The replication path asks the same
+        // question of the same table; an import is a door like any other (#514).
+        let deleted: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM observation_deletions WHERE sync_id = ?1)",
+            [version.observation_sync_id.trim()],
+            |row| row.get(0),
+        )?;
+        if deleted {
             continue;
         }
         let title = normalize::title(&version.title);
@@ -1895,6 +2340,32 @@ fn import_prompt_tombstones(
                 project,
                 nonempty_or_now(&tombstone.deleted_at)
             ],
+        )? as i64;
+    }
+    Ok(())
+}
+
+/// The export's memory tombstones, written in one batch.
+///
+/// The row a hard delete removed is not in the file, so the tombstone is the
+/// only thing that can say the memory was deleted on purpose. Importing it is
+/// what makes a restore of an older file refuse the row instead of bringing it
+/// back; `import_observations` and `import_observation_versions` are the two
+/// readers of the table.
+fn import_observation_tombstones(
+    tx: &Transaction<'_>,
+    tombstones: &[crate::memory::model::ObservationTombstone],
+    result: &mut ImportResult,
+) -> Result<(), StoreError> {
+    for tombstone in tombstones {
+        let sync_id = tombstone.sync_id.trim();
+        if sync_id.is_empty() {
+            continue;
+        }
+        result.observation_tombstones_imported += tx.execute(
+            "INSERT OR IGNORE INTO observation_deletions (sync_id, deleted_at)
+             VALUES (?1, ?2)",
+            params![sync_id, nonempty_or_now(&tombstone.deleted_at)],
         )? as i64;
     }
     Ok(())

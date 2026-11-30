@@ -382,19 +382,30 @@ def write_generated(begin, end, text):
     The blocks are written from a run of every engine, and no CI machine can
     repeat that run: half of those engines need a local model. What a test can
     hold is the bytes, and it needs them recorded somewhere a hand edit to the
-    page does not reach. This file is written by the same call that writes the
-    block, so the page and its digest move together or not at all — a digit
-    typed into the page matches neither, and only a regeneration, which writes
-    both, passes. It says the page is the one the generator wrote; it cannot
-    say the run was faithful, and nothing in this repository could.
+    page does not reach. A digit typed into the page matches neither, and only a
+    regeneration, which writes both, passes. It says the page is the one the
+    generator wrote; it cannot say the run was faithful, and nothing in this
+    repository could.
+
+    The page and the digest are **two writes, not one**. An interrupted run
+    leaves the new page beside the previous digest, which the guard reports as a
+    block that is not the bytes the generator wrote; running the generator again
+    is the fix, never editing the page back by hand.
+
+    Both writes are over the bytes they were given. `write_text` translates
+    every `\\n` to the platform's separator on Windows, so the digest — taken
+    over LF text — named bytes the page on disk did not hold there, and a
+    faithful regeneration failed its own guard. The page is decoded without
+    newline translation for the same reason: a CRLF working copy keeps the CRLFs
+    around the block, and only the block itself carries the LF the digest covers.
     """
-    page = PAGE.read_text()
+    page = PAGE.read_bytes().decode()
     if begin not in page or end not in page:
         sys.exit(f"{PAGE} does not carry the generated-block markers {begin}")
     before, rest = page.split(begin, 1)
     _, after = rest.split(end, 1)
     written = "\n" + text + "\n"
-    PAGE.write_text(before + begin + written + end + after)
+    PAGE.write_bytes((before + begin + written + end + after).encode())
 
     recorded = json.loads(DIGESTS.read_text()) if DIGESTS.exists() else []
     recorded = [block for block in recorded if block["begin"] != begin]
@@ -407,7 +418,7 @@ def write_generated(begin, end, text):
         }
     )
     recorded.sort(key=lambda block: (block["file"], block["begin"]))
-    DIGESTS.write_text(json.dumps(recorded, indent=2) + "\n")
+    DIGESTS.write_bytes((json.dumps(recorded, indent=2) + "\n").encode())
 
 
 def llm_block(engines, harness_date, head):

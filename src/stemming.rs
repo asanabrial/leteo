@@ -338,6 +338,18 @@ fn recognised_words() -> &'static HashMap<&'static str, usize> {
 /// Identifiers, paths and code fall through uncounted, which is what lets a
 /// Spanish sentence around `cargo test` and a function name still be Spanish.
 pub fn detect(title: &str, content: &str) -> Interface {
+    detect_evidence(title, content).unwrap_or(Interface::English)
+}
+
+/// The language the words name, or nothing when they name none.
+///
+/// The same count and the same lead as [`detect`], without its English
+/// fallback: a text with fewer than [`MINIMUM_HITS`] recognised function words —
+/// a one-word prompt, an identifier, a title — says nothing about its language,
+/// and a caller that must not guess has to see that rather than a language
+/// nobody wrote. A recorded row still needs an answer, which is why `detect`
+/// keeps one.
+pub fn detect_evidence(title: &str, content: &str) -> Option<Interface> {
     let recognised = recognised_words();
     let mut hits = [0_usize; STOP_WORDS.len()];
     for text in [title, content] {
@@ -365,9 +377,9 @@ pub fn detect(title: &str, content: &str) -> Interface {
         .max()
         .unwrap_or(0);
     if count >= MINIMUM_HITS && count * LEAD_DENOMINATOR >= runner_up * LEAD_NUMERATOR {
-        STOP_WORDS[leader].0
+        Some(STOP_WORDS[leader].0)
     } else {
-        Interface::English
+        None
     }
 }
 

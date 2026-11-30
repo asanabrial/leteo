@@ -1013,6 +1013,49 @@ fn only_the_publishing_jobs_hold_a_write_token_in_the_release() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// The release gate's step runs the program its check exercises.
+///
+/// `tools/release-gate/tests/check.sh` can only prove what `ci-status.sh` does.
+/// The step that runs it used to hold the program inline, which is where the
+/// refused `--slurp … --jq` query lived while the suite stayed green; a step
+/// that goes back to an inline block leaves the check passing against a program
+/// the release no longer runs. Read from the workflow, so a renamed job fails
+/// here rather than watching nothing.
+#[test]
+fn the_release_gate_step_runs_the_script_its_check_exercises() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workflow =
+        std::fs::read_to_string(root.join(".github").join("workflows").join("release.yml"))
+            .expect("read release.yml");
+    let lines: Vec<&str> = workflow.lines().collect();
+
+    let start = lines
+        .iter()
+        .position(|line| indentation(line) == 2 && line.trim() == "ci-gate:")
+        .expect("release.yml has a ci-gate job");
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .find(|(_, line)| {
+            indentation(line) == 2
+                && !line.trim_start().starts_with('-')
+                && line.trim_end().ends_with(':')
+        })
+        .map(|(at, _)| at)
+        .unwrap_or(lines.len());
+
+    assert!(
+        lines[start..end]
+            .iter()
+            .any(|line| line.trim() == "run: sh tools/release-gate/ci-status.sh"),
+        "the ci-gate job no longer runs tools/release-gate/ci-status.sh, so \
+         `sh tools/release-gate/tests/check.sh` exercises a program the release \
+         does not run. The step must stay `run: sh \
+         tools/release-gate/ci-status.sh`."
+    );
+}
+
 fn indentation(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }

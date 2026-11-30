@@ -627,3 +627,7 @@ jobs:
       # version assertion, none of which a release dispatch reaches before the
       # day it matters. `tar` is real, so the archive has to extract.
       - run: sh tools/registry/tests/check.sh
+      # `tools/release-gate/ci-status.sh` behind a stand-in `gh`, with the real
+      # `jq`: every answer the release gate has to tell apart, and the failing
+      # `gh` a pipeline without `pipefail` has to catch. No network is touched.
+      - run: sh tools/release-gate/tests/check.sh

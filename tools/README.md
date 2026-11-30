@@ -484,3 +484,24 @@ SHA256SUMS, names no Windows archive, has not been published, or did not answer.
 
 The package description lives here, so a change to it reaches winget with the
 next release rather than by hand.
+
+## `release-gate` — the CI run a tag is allowed to name
+
+`ci-status.sh` is the whole of `release.yml`'s `ci-gate` job: it reads the CI
+runs for the tagged commit and refuses the release unless the newest one
+finished successfully. The job calls it with `sh`, so it writes only what `sh`
+on the runner — `dash` — provides.
+
+```bash
+sh tools/release-gate/tests/check.sh
+```
+
+`tests/check.sh` runs it behind a stand-in `gh` serving fixed API answers, with
+the real `jq`, and is part of CI: a completed success, a completed failure, a
+run still in progress, no runs, a CI run on the second page, a newer failure on
+the second page, and a failing `gh`. Only the first and the page-two success may
+exit 0.
+
+It lives here because it used to be a `run:` block, and the query it held —
+`gh api --paginate --slurp … --jq …` — is refused by `gh`, so the gate refused
+every tag while the suite stayed green.

@@ -1912,10 +1912,40 @@
     "new": "OR new.topic_key IS NOT old.topic_key BEGIN\n    INSERT INTO observation_stems(observation_id, language, title, content, tool_name, type, project, topic_key)\n    SELECT new.id, leteo_stem_language(),"
   },
   {
+    "name": "full text: a pin reindexes a memory whose words did not change",
+    "file": "migrations/0029_full_text_follows_the_words.sql",
+    "old": "CREATE TRIGGER obs_fts_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n  OR new.topic_key IS NOT old.topic_key\nBEGIN",
+    "new": "CREATE TRIGGER obs_fts_update AFTER UPDATE ON observations\nBEGIN"
+  },
+  {
+    "name": "full text: the unstemmed index reindexes on a pin",
+    "file": "migrations/0029_full_text_follows_the_words.sql",
+    "old": "CREATE TRIGGER obs_exact_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n  OR new.topic_key IS NOT old.topic_key\nBEGIN",
+    "new": "CREATE TRIGGER obs_exact_update AFTER UPDATE ON observations\nBEGIN"
+  },
+  {
+    "name": "full text: a restored trigger is the baseline's bare UPDATE ON observations",
+    "file": "src/store/schema.rs",
+    "old": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n    FULL_TEXT_FOLLOWS_THE_WORDS,\n",
+    "new": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n"
+  },
+  {
+    "name": "full text: an indexed column cleared to null reads as unchanged",
+    "file": "migrations/0029_full_text_follows_the_words.sql",
+    "old": "CREATE TRIGGER obs_fts_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n  OR new.topic_key IS NOT old.topic_key\n",
+    "new": "CREATE TRIGGER obs_fts_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n  OR new.topic_key <> old.topic_key\n"
+  },
+  {
+    "name": "full text: the WHEN list drops a column UPDATE OF still names",
+    "file": "migrations/0029_full_text_follows_the_words.sql",
+    "old": "CREATE TRIGGER obs_fts_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n  OR new.topic_key IS NOT old.topic_key\n",
+    "new": "CREATE TRIGGER obs_fts_update AFTER UPDATE OF title, content, tool_name, type, project, topic_key ON observations\nWHEN new.title IS NOT old.title\n  OR new.content IS NOT old.content\n  OR new.tool_name IS NOT old.tool_name\n  OR new.type IS NOT old.type\n  OR new.project IS NOT old.project\n"
+  },
+  {
     "name": "memory language: a restored trigger reads the definition migration 23 replaced",
     "file": "src/store/schema.rs",
-    "old": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n    STEMS_IN_THE_LANGUAGE_OF_THE_MEMORY,\n",
-    "new": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n"
+    "old": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n    FULL_TEXT_FOLLOWS_THE_WORDS,\n    STEMS_IN_THE_LANGUAGE_OF_THE_MEMORY,\n",
+    "new": "const FULL_TEXT_TRIGGER_SOURCES: &[&str] = &[\n    FULL_TEXT_FOLLOWS_THE_WORDS,\n"
   },
   {
     "name": "memory language: a row with no stems is given the connection's language, not its words'",

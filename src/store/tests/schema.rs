@@ -2204,3 +2204,377 @@ fn a_store_written_before_the_remote_column_keeps_its_projects_and_claims_nothin
     assert_eq!(session.project, "api", "an existing project keeps its name");
     assert_eq!(session.remote, "", "and nobody's remote is invented for it");
 }
+
+/// What one full-text index's shadow data holds, byte for byte.
+///
+/// FTS5 keeps the index in `_data` tables beside the external-content one, and
+/// any write to it — a delete, an insert, or a rebuild — changes one of those
+/// blocks. Reading the blocks rather than counting them is what makes this a
+/// measure of the index and not of how many rows it indexes: a delete followed
+/// by an insert of the same text leaves the count alone and the blocks
+/// different.
+fn index_blocks(store: &Store, index: &str) -> Vec<(i64, Vec<u8>)> {
+    let mut statement = store
+        .connection
+        .prepare(&format!("SELECT id, block FROM {index}_data ORDER BY id"))
+        .unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn a_pin_does_not_rewrite_the_indexes_of_words_that_did_not_change() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let memory = store
+        .add_observation(observation(
+            "s1",
+            "Queue backend",
+            "the queue backend is Redis, in config/queue.toml",
+        ))
+        .unwrap()
+        .observation;
+
+    let before: Vec<_> = ["observations_fts", "observations_exact"]
+        .iter()
+        .map(|index| index_blocks(&store, index))
+        .collect();
+    store.pin_observation(memory.id, None).unwrap();
+    store.unpin_observation(memory.id, None).unwrap();
+    store.mark_reviewed(memory.id, None).unwrap();
+    let after: Vec<_> = ["observations_fts", "observations_exact"]
+        .iter()
+        .map(|index| index_blocks(&store, index))
+        .collect();
+    assert_eq!(
+        after, before,
+        "a pin, an unpin and a review write no column either index carries"
+    );
+}
+
+#[test]
+fn a_revised_title_is_found_in_both_indexes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let memory = store
+        .add_observation(observation(
+            "s1",
+            "Memoization policy",
+            "the queue backend is Postgres, in config/queue.toml",
+        ))
+        .unwrap()
+        .observation;
+
+    store
+        .update_observation(
+            memory.id,
+            None,
+            crate::memory::model::UpdateObservation {
+                title: Some("Redis queue backend".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for index in ["observations_fts", "observations_exact"] {
+        let found: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'redis'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1, "{index} follows a title that changed");
+        let stale: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'memoization'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stale, 0, "{index} still holds the title that was replaced");
+    }
+    assert_eq!(store.search("redis", Default::default()).unwrap().len(), 1);
+}
+
+#[test]
+fn the_indexes_hold_after_a_hundred_mixed_writes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for i in 0..100 {
+        let saved = store
+            .add_observation(observation(
+                "s1",
+                &format!("Note {i}"),
+                &format!("body {i} about the queue backend"),
+            ))
+            .unwrap()
+            .observation;
+        match i % 10 {
+            0 => store.pin_observation(saved.id, None),
+            1 => store.mark_reviewed(saved.id, None),
+            2 => store
+                .update_observation(
+                    saved.id,
+                    None,
+                    crate::memory::model::UpdateObservation {
+                        content: Some(format!("rewritten body {i} about the worker pool")),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ()),
+            3 => store.delete_observation(saved.id, None, false),
+            4 => store
+                .update_observation(
+                    saved.id,
+                    None,
+                    crate::memory::model::UpdateObservation {
+                        title: Some(format!("Retitled note {i} about the scheduler")),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ()),
+            5 => store
+                .update_observation(
+                    saved.id,
+                    None,
+                    crate::memory::model::UpdateObservation {
+                        project: Some("Elsewhere".to_owned()),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ()),
+            6 => store
+                .update_observation(
+                    saved.id,
+                    None,
+                    crate::memory::model::UpdateObservation {
+                        topic_key: Some(format!("key-{i}")),
+                        ..Default::default()
+                    },
+                )
+                .map(|_| ()),
+            7 => store
+                .add_observation(observation(
+                    "s1",
+                    &format!("Note {i}"),
+                    &format!("body {i} about the queue backend"),
+                ))
+                .map(|_| ()),
+            8 => store.delete_observation(saved.id, None, true),
+            _ => store.unpin_observation(saved.id, None),
+        }
+        .unwrap();
+    }
+    for index in ["observations_fts", "observations_exact"] {
+        store
+            .connection
+            .execute(
+                &format!("INSERT INTO {index}({index}) VALUES('integrity-check')"),
+                [],
+            )
+            .unwrap_or_else(|error| panic!("{index} failed its integrity check: {error}"));
+    }
+}
+
+/// A trigger follows the columns its index carries, and nothing else.
+///
+/// The defect was a trigger with no column list, and the shape it is replaced
+/// with is easy to get half right. The trigger names its columns twice — once in
+/// `UPDATE OF`, which decides whether it fires, and once in the `WHEN` clause,
+/// which decides whether the write counts as a change — and a column missing
+/// from either one makes the index silently stale for that column alone. So all
+/// three lists are held together here: the two in the trigger, and the index's
+/// own `PRAGMA table_info`, read out of the definition `doctor --repair` would
+/// restore rather than out of the migration alone.
+#[test]
+fn each_update_trigger_lists_the_columns_its_index_carries() {
+    let (_temp, store) = store();
+    for (trigger, index) in [
+        ("obs_fts_update", "observations_fts"),
+        ("obs_exact_update", "observations_exact"),
+    ] {
+        let sql = crate::store::schema::full_text_trigger_sql(trigger)
+            .unwrap_or_else(|| panic!("{trigger} has no definition to restore"));
+        let header = sql
+            .split(" ON observations")
+            .next()
+            .unwrap_or_else(|| panic!("{trigger} has no ON clause: {sql}"));
+        let mut listed: Vec<String> = header
+            .split("AFTER UPDATE OF ")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{trigger} has no column list: {header}"))
+            .split(',')
+            .map(|column| column.trim().to_owned())
+            .collect();
+        let when = sql
+            .split("WHEN ")
+            .nth(1)
+            .and_then(|rest| rest.split("BEGIN").next())
+            .unwrap_or_else(|| panic!("{trigger} has no WHEN clause: {sql}"));
+        let mut compared: Vec<String> = when
+            .split(" OR ")
+            .map(|clause| {
+                let clause = clause.trim();
+                clause
+                    .strip_prefix("new.")
+                    .and_then(|rest| rest.split(" IS NOT ").next())
+                    .unwrap_or_else(|| {
+                        panic!("{trigger} compares with something other than `IS NOT`: {clause}")
+                    })
+                    .to_owned()
+            })
+            .collect();
+        let mut indexed: Vec<String> = store
+            .connection
+            .prepare(&format!("PRAGMA table_info({index})"))
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for columns in [&mut listed, &mut compared, &mut indexed] {
+            columns.sort_unstable();
+        }
+        assert_eq!(listed, indexed, "{trigger} fires on {index}'s columns");
+        assert_eq!(
+            compared, indexed,
+            "{trigger} counts a change to {index}'s columns"
+        );
+    }
+}
+
+/// A column that goes from a value to null still counts as a change.
+///
+/// The `WHEN` clause compares with `IS NOT` for this: `<>` is null where either
+/// side is null, so clearing an indexed column would read as "unchanged" and
+/// leave the words it held searchable for a memory that no longer says them.
+#[test]
+fn an_indexed_column_cleared_to_null_leaves_both_indexes() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut add = observation("s1", "Rotation window", "the cache expires after an hour");
+    add.topic_key = Some("queue-backend".to_owned());
+    let memory = store.add_observation(add).unwrap().observation;
+
+    for index in ["observations_fts", "observations_exact"] {
+        let held: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'backend'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 1, "{index} starts out holding the key");
+    }
+
+    store
+        .update_observation(
+            memory.id,
+            None,
+            crate::memory::model::UpdateObservation {
+                topic_key: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    for index in ["observations_fts", "observations_exact"] {
+        let held: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'backend'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0, "{index} let go of a key that was cleared");
+        let kept: i64 = store
+            .connection
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {index} WHERE {index} MATCH 'rotation'"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1, "{index} still holds the memory itself");
+    }
+}
+
+/// The triggers an existing store ends up with, by upgrade and by repair.
+///
+/// The column-list guard above reads the restore *source*; this one reads the
+/// database. They fail apart: a migration that installs the new shape but is
+/// not first in the source list leaves `doctor --repair` putting the baseline's
+/// back, and a source list that is right proves nothing about the store this
+/// machine actually opened.
+#[test]
+fn an_upgrade_and_a_repair_install_the_trigger_that_names_its_columns() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("leteo.db");
+    {
+        let store = Store::open(StoreConfig::new(path.clone())).unwrap();
+        store
+            .connection
+            .execute_batch(
+                "DROP TRIGGER obs_fts_update;
+                 CREATE TRIGGER obs_fts_update AFTER UPDATE ON observations BEGIN
+                     INSERT INTO observations_fts(observations_fts, rowid, title, content, tool_name, type, project, topic_key)
+                     VALUES ('delete', old.id, old.title, old.content, old.tool_name, old.type, old.project, old.topic_key);
+                     INSERT INTO observations_fts(rowid, title, content, tool_name, type, project, topic_key)
+                     VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+                 END;
+                 DROP TRIGGER obs_exact_update;
+                 CREATE TRIGGER obs_exact_update AFTER UPDATE ON observations BEGIN
+                     INSERT INTO observations_exact(observations_exact, rowid, title, content, tool_name, type, project, topic_key)
+                     VALUES ('delete', old.id, old.title, old.content, old.tool_name, old.type, old.project, old.topic_key);
+                     INSERT INTO observations_exact(rowid, title, content, tool_name, type, project, topic_key)
+                     VALUES (new.id, new.title, new.content, new.tool_name, new.type, new.project, new.topic_key);
+                 END;
+                 PRAGMA user_version = 28;",
+            )
+            .unwrap();
+    }
+
+    let store = Store::open(StoreConfig::new(path)).unwrap();
+    for trigger in ["obs_fts_update", "obs_exact_update"] {
+        let installed: String = store
+            .connection
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+                [trigger],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            installed
+                .contains("AFTER UPDATE OF title, content, tool_name, type, project, topic_key"),
+            "the upgrade left {trigger} as {installed}"
+        );
+    }
+
+    store
+        .connection
+        .execute_batch("DROP TRIGGER obs_exact_update;")
+        .unwrap();
+    let restored = crate::store::schema::restore_full_text_triggers(store.connection()).unwrap();
+    assert_eq!(restored, vec!["obs_exact_update"]);
+    let installed: String = store
+        .connection
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'obs_exact_update'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        installed.contains("AFTER UPDATE OF title, content, tool_name, type, project, topic_key"),
+        "the repair restored the baseline's shape: {installed}"
+    );
+}

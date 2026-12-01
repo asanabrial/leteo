@@ -5,10 +5,10 @@ lives in the database header and costs nothing to read.
 
 ## Adding a change
 
-1. Write a new file, numbered above the last one:
-   `migrations/0021_add_something.sql`. Above the *last*, which is 20 and not 1
-   — everything from 2 to 17 is spent history and is refused rather than
-   migrated, so the next free number is 21.
+1. Write a new file, numbered above the highest one in this directory —
+   `migrations/NNNN_add_something.sql`. Above the *last*, not above 1:
+   everything from 2 to 17 is spent history and is refused rather than
+   migrated.
 2. Register it in `MIGRATIONS` in `src/store/schema.rs`.
 3. Bump `SCHEMA_VERSION` to the same number.
 

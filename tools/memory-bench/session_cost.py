@@ -54,6 +54,8 @@ import time
 import urllib.request
 import uuid
 
+import search_config
+
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = HERE / "session_cost_data"
 
@@ -107,13 +109,33 @@ def visible_hook_text(stdout):
     return (obj.get("hookSpecificOutput") or {}).get("additionalContext") or ""
 
 
-def call_text(resp):
-    """The text blocks of a tools/call result: what the model reads."""
+class ReplyFailed(RuntimeError):
+    """A tool call answered with an error, so there is no measurement to take.
+
+    Counted as a reply, a refused `mem_save` reads as a save that cost almost
+    nothing, and an error body reads as the size of an answer. Both flatter the
+    engine that produced them.
+    """
+
+
+def call_parts(resp, tool):
+    """What a tools/call result carries: (text, structured content).
+
+    Two forms, counted apart: a client hands the model the text blocks, and a
+    server that also sends `structuredContent` has that read too — as JSON. A
+    change that moved a duplicate out of the text and into the structure used to
+    read as no change at all, or, when only the text was counted, as a saving of
+    everything it moved.
+    """
     res = resp.get("result") or {}
+    if res.get("isError"):
+        said = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+        raise ReplyFailed(f"{tool} answered with an error: {said.strip()[:200] or 'no message'}")
     parts = [c.get("text", "") for c in res.get("content", []) if c.get("type") == "text"]
     if not parts and "error" in resp:
-        parts = [json.dumps(resp["error"])]
-    return "\n".join(parts)
+        raise ReplyFailed(f"{tool} answered with a JSON-RPC error: {json.dumps(resp['error'])[:200]}")
+    structured = res.get("structuredContent")
+    return "\n".join(parts), ("" if structured is None else json.dumps(structured, ensure_ascii=False))
 
 
 def model_visible_tool(tool):
@@ -377,27 +399,45 @@ def mcp_measure(eng, queries, saves, count, raw):
            "schema": sum(per_tool.values()), "output_schema_not_visible": output_schema,
            "per_tool": per_tool}
 
-    txt = call_text(m.request("tools/call", {"name": "mem_context", "arguments": {}}))
+    def parts(tool, arguments):
+        try:
+            text, structured = call_parts(m.request("tools/call", {"name": tool, "arguments": arguments}), tool)
+        except ReplyFailed as failure:
+            # Recorded where every call passes, and refused below the loop, so a
+            # failed reply cannot be printed as a cheap one.
+            eng.failures.append(f"{eng.name}: {failure}")
+            return "", ""
+        return text, structured
+
+    txt, structured = parts("mem_context", {})
     raw["mem_context"] = txt
     res["mem_context"] = count(txt)
+    res["mem_context_structured"] = count(structured)
 
-    search = []
+    search, search_structured = [], []
     raw["mem_search"] = []
     for q in queries:
-        txt = call_text(m.request("tools/call", {"name": "mem_search", "arguments": {"query": q}}))
+        txt, structured = parts("mem_search", {"query": q})
         search.append(count(txt))
-        raw["mem_search"].append({"query": q, "tokens": count(txt), "text": txt})
+        search_structured.append(count(structured))
+        raw["mem_search"].append({"query": q, "tokens": count(txt), "structured_tokens": count(structured),
+                                  "text": txt})
     res["mem_search"] = search
+    res["mem_search_structured"] = search_structured
 
-    out = []
+    out, out_structured = [], []
     raw["mem_save"] = []
     for s in saves:
         args = dict(s, project=eng.project)
-        txt = call_text(m.request("tools/call", {"name": "mem_save", "arguments": args}))
+        txt, structured = parts("mem_save", args)
         out.append(count(txt))
-        raw["mem_save"].append({"title": s["title"], "tokens": count(txt), "text": txt})
+        out_structured.append(count(structured))
+        raw["mem_save"].append({"title": s["title"], "tokens": count(txt), "structured_tokens": count(structured),
+                                "text": txt})
     res["mem_save"] = out
+    res["mem_save_structured"] = out_structured
     m.close()
+    eng.refuse_failed_measurement()
     return res
 
 
@@ -408,8 +448,17 @@ def session_row(r, engram):
     ups = sum(prompts) + (ENGRAM_NUDGES * h.get("nudge", 0) if engram else 0)
     search_mean = statistics.mean(m["mem_search"])
     save_med = statistics.median(m["mem_save"])
+    # The structured form is what the model reads beside the text, so it is in
+    # the totals; it is also reported on its own, because a change that moves
+    # bytes from one form to the other is not a saving and a single number
+    # cannot say so.
+    search_structured = statistics.mean(m.get("mem_search_structured") or [0])
+    save_structured = statistics.median(m.get("mem_save_structured") or [0])
+    context_structured = m.get("mem_context_structured", 0)
     fixed = m["schema"] + m["instructions"]
-    mix = MIX["mem_context"] * m["mem_context"] + MIX["mem_search"] * search_mean + MIX["mem_save"] * save_med
+    mix = MIX["mem_context"] * (m["mem_context"] + context_structured) \
+        + MIX["mem_search"] * (search_mean + search_structured) \
+        + MIX["mem_save"] * (save_med + save_structured)
     deferred = h["session_start"] + ups + h["post_compaction"] + mix
     return {
         "session_start": h["session_start"],
@@ -422,6 +471,9 @@ def session_row(r, engram):
         "mem_save_median": save_med,
         "mem_search_mean": round(search_mean, 1),
         "mem_search_p90": p90(m["mem_search"]),
+        "mem_context_structured": context_structured,
+        "mem_save_structured_median": save_structured,
+        "mem_search_structured_mean": round(search_structured, 1),
         "tools": m["tool_count"],
         "schema": m["schema"],
         "output_schema_not_visible": m["output_schema_not_visible"],
@@ -440,6 +492,9 @@ ROWS = (
     ("mem_context", "mem_context"),
     ("mem_save (median)", "mem_save_median"),
     ("mem_search (mean)", "mem_search_mean"),
+    ("mem_context, structured", "mem_context_structured"),
+    ("mem_save structured (median)", "mem_save_structured_median"),
+    ("mem_search structured (mean)", "mem_search_structured_mean"),
     ("tools/list (input schemas)", "schema"),
     ("server instructions", "instructions"),
     ("session total, upfront", "total_upfront"),
@@ -447,14 +502,19 @@ ROWS = (
 )
 
 
-def print_session_table(rows, unit):
+def print_session_table(rows, unit, search=None):
     names = list(rows)
     print(f"\nUnit: {unit}. Mix per session: {MIX['mem_context']} mem_context, "
           f"{MIX['mem_search']} mem_search, {MIX['mem_save']} mem_save.\n")
+    if search is not None:
+        print(f"Search measured: {search_config.describe(search)}\n")
+    print("A tool reply is counted twice when it carries both forms: the text blocks the model reads, and the "
+          "structured content beside them, which a client hands over as JSON. The totals include both and the "
+          "three rows below the text ones are that half on its own.\n")
     print(f"{'':34}" + "".join(f"{n:>12}" for n in names) + (f"{'delta':>9}" if len(names) == 2 else ""))
     for label, key in ROWS:
         vals = [rows[n][key] for n in names]
-        line = f"{label:34}" + "".join(f"{v:>12,.0f}" if key != "mem_search_mean" else f"{v:>12,.1f}" for v in vals)
+        line = f"{label:34}" + "".join(f"{v:>12,.1f}" if key.endswith("_mean") else f"{v:>12,.0f}" for v in vals)
         if len(names) == 2 and vals[1]:
             line += f"{100 * (vals[0] / vals[1] - 1):>+8.1f}%"
         print(line)
@@ -498,11 +558,24 @@ def run_session(args, count, unit, work):
         rows[eng.name]["prompt_tokens"] = r["hooks"]["prompts"]
         rows[eng.name]["prompt_ms_median"] = r["hooks"]["prompt_ms_median"]
         rows[eng.name]["per_tool"] = r["mcp"]["per_tool"]
-    print_session_table(rows, unit)
+    # Read after measuring, so a run that failed to measure says that rather
+    # than something about its configuration, and before printing, so a search
+    # that is not the shipped one is refused instead of published.
+    search = None
+    for eng in engines:
+        if eng.name != "leteo":
+            continue
+        try:
+            search = search_config.read(eng.bin, eng.db, env=eng.env)
+        except search_config.CannotRead as error:
+            sys.exit(f"session_cost: {error}")
+        search_config.require_shipped(search, args.allow_non_default, "session_cost.py")
+    print_session_table(rows, unit, search)
     print("versions: " + "; ".join(f"{k}: {v}" for k, v in versions.items()))
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps(
-            {"unit": unit, "versions": versions, "mix": MIX, "rows": rows}, indent=2, ensure_ascii=False))
+            {"unit": unit, "search": search, "versions": versions, "mix": MIX, "rows": rows},
+            indent=2, ensure_ascii=False))
     if args.raw_dir:
         d = pathlib.Path(args.raw_dir)
         d.mkdir(parents=True, exist_ok=True)
@@ -714,7 +787,12 @@ def parser():
     p.add_argument("--prompts", default=str(DATA / "prompts.txt"), help="one prompt per line")
     p.add_argument("--queries", default=str(DATA / "queries.txt"), help="one mem_search query per line")
     p.add_argument("--saves", default=str(DATA / "saves.json"), help="JSON list of mem_save arguments")
-    p.add_argument("--model-dir", help="LETEO_MODEL_DIR for the run; by default there is none and recall is lexical")
+    p.add_argument("--model-dir", help="LETEO_MODEL_DIR for the run; without one the search is by words only, "
+                                        "which is not the shipped search, so the run refuses it unless "
+                                        "--allow-non-default says the difference was meant")
+    p.add_argument("--allow-non-default", action="store_true",
+                   help="measure a search that is not the shipped one: the semantic stage off, a memory language "
+                        "set, a missing model, or vectors missing. The printed block and the JSON name it either way")
     p.add_argument("--leteo-settings", help="contents of the isolated settings.json, as a JSON string")
     p.add_argument("--labels", help="a labels TSV: replay the prompt hook over it instead of the session model")
     p.add_argument("--only", choices=("real", "synthetic"),

@@ -16,7 +16,10 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import types
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import comparison_corpus
 import hint_corpus
@@ -60,6 +63,26 @@ class Counting(unittest.TestCase):
         self.assertTrue(unit.startswith("tokens") or "bytes/4" in unit)
 
 
+class Replies(unittest.TestCase):
+    def test_the_two_reply_forms_are_counted_apart(self):
+        text, structured = sc.call_parts(
+            {"result": {"content": [{"type": "text", "text": "hello"}], "structuredContent": {"a": 1}}}, "mem_search")
+        self.assertEqual(text, "hello")
+        self.assertEqual(structured, '{"a": 1}')
+
+    def test_a_reply_with_only_one_form_counts_the_other_as_nothing(self):
+        text, structured = sc.call_parts(
+            {"result": {"content": [], "structuredContent": {"x": 1}}}, "mem_context")
+        self.assertEqual(text, "")
+        self.assertTrue(structured)
+
+    def test_an_error_reply_has_no_measurement_to_take(self):
+        with self.assertRaises(sc.ReplyFailed):
+            sc.call_parts(
+                {"result": {"isError": True, "content": [{"type": "text", "text": "refused: no such project"}]}},
+                "mem_save")
+
+
 class Totals(unittest.TestCase):
     def raw(self, nudge=0):
         return {
@@ -74,6 +97,16 @@ class Totals(unittest.TestCase):
         self.assertEqual(r["total_deferred"], 521)
         self.assertEqual(r["total_upfront"], 521 + 1000 + 40)
         self.assertEqual(r["prompt_hook_injected"], 2)
+
+    def test_the_structured_half_is_in_the_total_and_reported_beside_it(self):
+        raw = self.raw()
+        raw["mcp"].update(mem_context_structured=10, mem_search_structured=[5, 5, 5], mem_save_structured=[1, 1, 1])
+        r = sc.session_row(raw, engram=False)
+        self.assertEqual(r["mem_context_structured"], 10)
+        self.assertEqual(r["mem_search_structured_mean"], 5)
+        self.assertEqual(r["mem_save_structured_median"], 1)
+        # 521 from the text forms, plus 10 + 6 * 5 + 3 * 1 from the structured ones.
+        self.assertEqual(r["total_deferred"], 564)
 
     def test_engram_pays_one_save_nudge_a_session_and_leteo_none(self):
         self.assertEqual(sc.session_row(self.raw(nudge=34), engram=True)["total_deferred"], 521 + 34)
@@ -291,6 +324,54 @@ class HookFailure(unittest.TestCase):
         msg, out = self.run_failing(d, stub, ["--labels", str(d / "l.tsv")])
         self.assertIn("prompt 'ok thanks' exited 3: boom: labels", msg)
         self.assertEqual(out, "")
+
+
+class FailedReply(unittest.TestCase):
+    """An error reply fails the run instead of being printed as a cheap one.
+
+    `call_parts` raises, `parts()` inside `mcp_measure` records it, and
+    `refuse_failed_measurement` is what makes the process non-zero — three steps
+    on either side of a process boundary. The unit test above proves the first
+    and this one drives the other two together, which is the acceptance
+    criterion: a refused `mem_save` must not come out as a save that cost almost
+    nothing.
+    """
+
+    class StubMcp:
+        """A server whose `mem_save` is refused and whose other calls answer."""
+
+        def __init__(self, cmd, cwd, env):
+            self.calls = []
+
+        def request(self, method, params):
+            if method == "initialize":
+                return {"result": {"instructions": ""}}
+            if method == "tools/list":
+                return {"result": {"tools": []}}
+            if method == "tools/call":
+                self.calls.append(params["name"])
+                if params["name"] == "mem_save":
+                    return {"result": {"isError": True,
+                                       "content": [{"type": "text", "text": "no session open"}]}}
+                return {"result": {"content": [{"type": "text", "text": "ok"}]}}
+            raise AssertionError(f"unexpected request {method}")
+
+        def notify(self, method):
+            pass
+
+        def close(self):
+            pass
+
+    def test_a_refused_save_stops_the_run_and_prints_no_table(self):
+        engine = SimpleNamespace(name="leteo", cwd=None, env={}, project="p", failures=[],
+                                 mcp_cmd=lambda: [])
+        engine.refuse_failed_measurement = types.MethodType(sc.Engine.refuse_failed_measurement, engine)
+        with mock.patch.object(sc, "Mcp", self.StubMcp):
+            with self.assertRaises(SystemExit) as caught:
+                sc.mcp_measure(engine, ["q"], [{"title": "t", "content": "c"}], len, {})
+        self.assertNotEqual(caught.exception.code, 0, "a failed reply must not exit 0")
+        self.assertIn("mem_save answered with an error", str(caught.exception.code))
+        self.assertIn("measurement failed, no result printed", str(caught.exception.code))
 
 
 if __name__ == "__main__":

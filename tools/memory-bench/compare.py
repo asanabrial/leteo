@@ -53,9 +53,11 @@ LLM_END = "<!-- END GENERATED: compare.py --tier llm -->"
 
 sys.path.insert(0, str(HERE))
 from comparison_corpus import corpus, queries  # noqa: E402  (path must be set first)
+from mcpclient import leteo_store  # noqa: E402
 import quality  # noqa: E402
 from scoring import summarise  # noqa: E402
 import llm_report  # noqa: E402
+import search_config  # noqa: E402
 
 PROJECTS = ("alpha-api", "beta-web")
 
@@ -267,7 +269,9 @@ def no_answer_table(results):
     carries a sentence saying the match is weak both tell the agent not to rely
     on it, and only a reply that does neither is a confident wrong answer. The
     no-answer precision is the share of these questions the engine handled
-    correctly, which is every reply that was empty or carried a caveat.
+    correctly, which is every reply that was empty or carried a caveat. An
+    engine whose replies carry no caveat field at all answers `—` there: the
+    count was not taken, which is not the same answer as zero.
     """
     lines = [
         "| engine | answered | with no caveat | no-answer precision | mean reply bytes |",
@@ -282,9 +286,15 @@ def no_answer_table(results):
             lines.append(f"| {engine} | — | — | — | — |")
             continue
         answered = [r for r in rows if r["n"]]
-        confident = sum(1 for r in answered if not r["caveat"])
-        precision = (len(rows) - confident) / len(rows)
         bytes_cell = f"{statistics.mean(r['bytes'] for r in answered):.0f}" if answered else "—"
+        if any(r["caveat"] is None for r in answered):
+            # A caveat is Leteo's own field; an engine that does not carry one
+            # has said nothing either way, and counting its silence as a
+            # confident answer is what made this column flatter it.
+            lines.append(f"| {engine} | {len(answered)} of {len(rows)} | — | — | {bytes_cell} |")
+            continue
+        confident = sum(1 for r in answered if r["caveat"] is False)
+        precision = (len(rows) - confident) / len(rows)
         lines.append(
             f"| {engine} | {len(answered)} of {len(rows)} "
             f"| {confident} "
@@ -421,6 +431,15 @@ def write_generated(begin, end, text):
     DIGESTS.write_bytes((json.dumps(recorded, indent=2) + "\n").encode())
 
 
+def search_rows(search):
+    """The four rows the deterministic block carries, in the page's own words.
+
+    Only this block: the LLM tier loads no Leteo store, so `llm_block` carries a
+    sentence saying why instead.
+    """
+    return [f"| {key} | {value} |" for key, value in search_config.rows(search).items()]
+
+
 def llm_block(engines, harness_date, head):
     measured = [e for e in engines if e["status"] == "measured"]
     members = corpus()
@@ -432,6 +451,15 @@ def llm_block(engines, harness_date, head):
            f"| harness | `tools/memory-bench` at Leteo commit `{head}` |",
            f"| Ollama | {ollama} |",
            f"| search limit | {search_limit()} |",
+           # No search rows here, and the row says why rather than leaving a
+           # reader to read their absence as an omission. This tier measures
+           # engines that each search with their own code: no Leteo store is
+           # written by it, so asking `leteo doctor` what this run searched
+           # under answers with the machine's settings, not the run's. The
+           # four rows belong to the deterministic block, where Leteo is one
+           # of the engines measured.
+           "| search | each engine is searched by its own code; no Leteo store is loaded by this tier, "
+           "so there is no Leteo search to record here |",
            f"| corpus | {len(members)} memories, the same as the table above |",
            f"| queries | {len(qs)}, the same as the table above |",
            f"| passes requested | {', '.join(sorted({str(e['planned']) for e in measured})) or '—'} per engine, each from an empty store |",
@@ -443,6 +471,24 @@ def llm_block(engines, harness_date, head):
                 "and the same limit.", "", llm_report.results_table(measured), "", llm_report.kind_table(measured), "",
                 llm_report.notes(measured), ""]
     return "\n".join(out)
+
+
+def read_search(state, allow, binary=None):
+    """What this run measured, read from the store it measured, and refused if
+    it is not the shipped search unless `--allow-non-default` said so.
+
+    `binary` is the one this run already resolved; without it the store's own
+    environment is asked, which is how the deterministic path names the build
+    under test.
+    """
+    database, env = leteo_store(os.path.join(state, "lhome"))
+    env = dict(env, BENCH_STATE=state)
+    try:
+        search = search_config.read(binary or env.get("LETEO_BIN") or "leteo", database, env=env)
+    except search_config.CannotRead as error:
+        sys.exit(f"compare.py: {error}")
+    search_config.require_shipped(search, allow, "compare.py")
+    return search
 
 
 def llm_main(args):
@@ -475,6 +521,9 @@ def main(argv):
                     help="deterministic is the default; llm is the opt-in tier of engines that need a local LLM")
     ap.add_argument("--passes", type=int, help="llm tier only: independent loads per engine (three by default)")
     ap.add_argument("--only", help="llm tier only: comma-separated engine names, for resuming a long run")
+    ap.add_argument("--allow-non-default", action="store_true",
+                    help="measure a search that is not the shipped one (the semantic stage off, a memory language "
+                         "set, a missing model, missing vectors) and say so in the block")
     args = ap.parse_args(argv)
     if args.tier == "llm":
         return llm_main(args)
@@ -499,6 +548,8 @@ def main(argv):
 
         with open(os.path.join(state, "results_engines.json")) as f:
             engines = json.load(f)["engines"]
+        search = read_search(state, args.allow_non_default, leteo_bin)
+        print(f"search: {search_config.describe(search)}", file=sys.stderr)
         measured = [e for e in engines if e["status"] == "measured"]
         by_name = {e["name"]: e for e in measured}
         both = "engram" in by_name and "leteo" in by_name
@@ -509,7 +560,9 @@ def main(argv):
         search_ok, search_reason, results = False, "", {}
         any_ok, any_out, any_reason = False, "", ""
         if both:
-            search_ok, search_out, search_reason = run_optional([sys.executable, "bench_search.py"], env)
+            search_flag = ["--allow-non-default"] if args.allow_non_default else []
+            search_ok, search_out, search_reason = run_optional(
+                [sys.executable, "bench_search.py", *search_flag], env)
             print(search_out, file=sys.stderr)
             if search_ok:
                 with open(os.path.join(state, "results_search.json")) as f:
@@ -551,6 +604,7 @@ def main(argv):
         out.append(f"| Leteo commit | `{head}`{' — source tree dirty' if source_dirty else ''} |")
         out.append("| harness | `tools/memory-bench`, run by `compare.py` at this commit |")
         out.append(f"| search limit | {search_limit()} |")
+        out.extend(search_rows(search))
         out.append(f"| corpus | {len(members)} memories ({', '.join(f'{p} {per_project[p]}' for p in PROJECTS)}) |")
         out.append(
             f"| queries | {len(qs)} across {len(per_kind)} kinds ("

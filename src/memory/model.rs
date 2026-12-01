@@ -1188,6 +1188,43 @@ impl DoctorSeverity {
     }
 }
 
+/// The configuration a search ran under, as facts rather than prose.
+///
+/// The fields are what someone else needs to know before comparing two runs:
+/// whether the meaning stage could run at all, the language a new memory is
+/// recorded under (and whether that is a setting or each memory's own words),
+/// where the verified model was found, and how much of the store the stage can
+/// see. `doctor` reports it and so does `mem_doctor`; the benchmark harness
+/// reads it instead of re-deriving the same answers from the settings file and
+/// the model's lookup order, which is how a page came to quote a number without
+/// saying what it measured.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SearchConfig {
+    /// Whether the semantic stage may run at all — the `semantic_search`
+    /// setting, which is on unless somebody turned it off.
+    pub semantic_search: bool,
+    /// The language a new memory is recorded under, as an ISO 639-1 code.
+    pub language: String,
+    /// Whether that language follows each memory's words rather than a setting.
+    pub language_detected: bool,
+    /// Where a verified model was found, absent when none was: search is then
+    /// by words only, whatever `semantic_search` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How many memories the stage can reach have a current vector, absent when
+    /// the count could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vectors: Option<VectorCoverage>,
+}
+
+/// The two numbers a coverage is: what has a current vector, out of what the
+/// stage can reach.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VectorCoverage {
+    pub covered: i64,
+    pub total: i64,
+}
+
 /// One named diagnostic.
 ///
 /// The code is stable and is what `leteo doctor --check` and the `check`
@@ -1318,6 +1355,15 @@ impl DoctorCheck {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DoctorReport {
     pub healthy: bool,
+    /// The search a measurement made here was made against.
+    ///
+    /// `tools/memory-bench` publishes tables of what a search returned, and a
+    /// table measured by words alone next to one measured with the semantic
+    /// stage on is two measurements wearing one heading: the page quoted a
+    /// figure that could have come from either, and nothing on it said which.
+    /// The harness reads these facts rather than deriving them again, so the
+    /// configuration a page records is the one this binary reported.
+    pub search: SearchConfig,
     /// What this build is: its version, the commit it was built from, and the
     /// schema it supports, as `leteo --version` prints it.
     ///

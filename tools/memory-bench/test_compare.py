@@ -228,5 +228,27 @@ class RunRepeated(unittest.TestCase):
         self.assertIn("**failed:**", compare.engines_table([entry]))
 
 
+class LlmBlock(unittest.TestCase):
+    """The LLM tier's block records no Leteo search, and says so.
+
+    This tier measures engines that search with their own code. It writes no
+    Leteo store, so `leteo doctor` asked about one answers with the machine's
+    settings rather than with anything this run measured; four rows taken from
+    there would describe a search that never ran. The block carries the sentence
+    instead, so its absence reads as a fact about the tier and not as a row
+    somebody forgot.
+    """
+
+    def test_the_llm_block_carries_no_leteo_search_rows(self):
+        block = compare.llm_block([], "2026-01-01", "0" * 40)
+        for row_name in ("search mode", "memory language", "semantic model", "vectors"):
+            self.assertNotIn(f"| {row_name} |", block,
+                             f"the LLM block must not claim a Leteo {row_name}")
+
+    def test_the_llm_block_says_why_there_are_none(self):
+        block = compare.llm_block([], "2026-01-01", "0" * 40)
+        self.assertIn("no Leteo store is loaded by this tier", block)
+
+
 if __name__ == "__main__":
     unittest.main()

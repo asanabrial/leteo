@@ -3622,5 +3622,11 @@
     "file": "src/store/diagnostics.rs",
     "old": "          GROUP BY o.topic_key, o.project, o.scope\n         HAVING COUNT(*) > 1\"",
     "new": "          GROUP BY o.topic_key, o.project\n         HAVING COUNT(*) > 1\""
+  },
+  {
+    "name": "search config: the language always answers English",
+    "file": "src/store/mod.rs",
+    "old": "fn language_of(named: Option<crate::settings::Interface>) -> (crate::settings::Interface, bool) {\n    match named {\n        Some(named) => (named, false),\n        None => (crate::settings::Interface::default(), true),\n    }\n}",
+    "new": "fn language_of(named: Option<crate::settings::Interface>) -> (crate::settings::Interface, bool) {\n    let _ = named;\n    (crate::settings::Interface::English, true)\n}"
   }
 ]

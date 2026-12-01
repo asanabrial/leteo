@@ -19,22 +19,35 @@ os.makedirs(BENCH, exist_ok=True)
 # carrying its own copy of the variable name and value.
 ENGRAM_QUIET_ENV = {"ENGRAM_NO_UPDATE_CHECK": "1"}
 
+def leteo_store(home=None):
+    """The database and environment every Leteo server in the bench runs with.
+
+    One place, because the store's home decides which settings and which model
+    the run searched with, and a configuration read against another one reports
+    a search nothing was measured under. `home` is for the scripts that measure
+    a store of their own.
+    """
+    home = str(home or os.path.join(BENCH, "lhome"))
+    os.makedirs(home, exist_ok=True)
+    env = dict(os.environ, HOME=home, LETEO_DATA_DIR=home)
+    # The server runs from a directory under BENCH_STATE, so a relative model
+    # directory would be looked for under the bench state and not where the
+    # person who typed it meant. The stage then stays off without a word, which
+    # is how a documented `LETEO_MODEL_DIR=assets/model` made a run measure the
+    # lexical search alone.
+    if env.get("LETEO_MODEL_DIR"):
+        env["LETEO_MODEL_DIR"] = os.path.abspath(env["LETEO_MODEL_DIR"])
+    return os.path.join(home, "leteo.db"), env
+
+
 def engine_cmd(engine, project, home=None):
     cwd = os.path.join(BENCH, "work", project)
     os.makedirs(cwd, exist_ok=True)
     if engine == "engram":
         home = os.path.join(BENCH, "ehome")
         return [ENGRAM, "mcp"], cwd, dict(os.environ, HOME=home, ENGRAM_DATA_DIR=os.path.join(home, "data"), **ENGRAM_QUIET_ENV)
-    home = home or os.path.join(BENCH, "lhome")
-    os.makedirs(home, exist_ok=True)
-    env = dict(os.environ, HOME=home, LETEO_DATA_DIR=home)
-    # The server runs from `cwd` above, so a relative model directory would be
-    # looked for under the bench state and not where the person who typed it
-    # meant. The stage then stays off without a word, which is how a documented
-    # `LETEO_MODEL_DIR=assets/model` made a run measure the lexical search alone.
-    if env.get("LETEO_MODEL_DIR"):
-        env["LETEO_MODEL_DIR"] = os.path.abspath(env["LETEO_MODEL_DIR"])
-    return [LETEO, "mcp", "--database", os.path.join(home, "leteo.db")], cwd, env
+    database, env = leteo_store(home)
+    return [LETEO, "mcp", "--database", database], cwd, env
 
 class MCP:
     def __init__(self, engine, project, home=None, launch=None):

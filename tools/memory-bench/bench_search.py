@@ -1,8 +1,9 @@
-import json, os, statistics as st
+import json, os, sys, statistics as st
 from collections import defaultdict
 from comparison_corpus import no_answer, queries
-from mcpclient import MCP, BENCH, call_json
+from mcpclient import MCP, BENCH, LETEO, call_json, leteo_store
 from quality import PUBLISHED_LIMIT
+import search_config
 keymap = json.load(open(os.path.join(BENCH, "keymap_engram.json")))  # Leteo adoption keeps ids (checked: same id+sync_id)
 
 
@@ -35,8 +36,13 @@ def measure():
             m.call("mem_search", {"query": "warmup"})
             for q in [q for q in no_answer() if q["project"] == project]:
                 reply, text, dt = call_json(m, "mem_search", {"query": q["q"], "limit": PUBLISHED_LIMIT})
+                # Whether the reply says its rows are not to be relied on. Any
+                # hint counted as one, and `MORE_MATCHED_HINT` and the clamped
+                # one say there is more of an answer rather than less of a
+                # caution; an engine with no `hint` field at all answers `None`
+                # here, which is "not measured" and not "confident".
                 na.append(dict(q, n=len(reply.get("results") or []), bytes=len(text.encode()),
-                               caveat=bool(reply.get("hint")), ms=dt * 1000))
+                               caveat=search_config.caveat(reply, engine), ms=dt * 1000))
             m.close()
         out["no_answer_" + engine] = na
     return out
@@ -61,13 +67,23 @@ def report(out):
               f"replies with 20 results: {len(full)} mean bytes {st.mean(full) if full else 0:.0f}")
         na = out["no_answer_" + e]
         answered = [r for r in na if r["n"]]
-        print(f"{e}: no-answer {len(answered)}/{len(na)} answered, "
-              f"{sum(not r['caveat'] for r in answered)} with no caveat, "
-              f"mean bytes {st.mean(r['bytes'] for r in answered) if answered else 0:.0f}")
+        if any(r["caveat"] is None for r in answered):
+            # No field to say it with: the count is not zero, it was not taken.
+            print(f"{e}: no-answer {len(answered)}/{len(na)} answered, confidence not measured "
+                  f"(its replies carry no `hint` field), "
+                  f"mean bytes {st.mean(r['bytes'] for r in answered) if answered else 0:.0f}")
+        else:
+            print(f"{e}: no-answer {len(answered)}/{len(na)} answered, "
+                  f"{sum(r['caveat'] is False for r in answered)} with no caveat, "
+                  f"mean bytes {st.mean(r['bytes'] for r in answered) if answered else 0:.0f}")
 
 
 def main():
+    search = search_config.read(LETEO, *leteo_store())
+    search_config.require_shipped(search, "--allow-non-default" in sys.argv, "bench_search.py")
+    print(f"search measured: {search_config.describe(search)}", file=sys.stderr)
     out = measure()
+    out["search"] = search
     json.dump(out, open(os.path.join(BENCH, "results_search.json"), "w"), ensure_ascii=False, indent=1)
     report(out)
     return 0

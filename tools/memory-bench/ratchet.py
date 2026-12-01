@@ -8,7 +8,7 @@ STATE = tempfile.mkdtemp(prefix="leteo-ratchet-")
 os.environ["BENCH_STATE"] = STATE
 
 from corpus import corpus, no_answer, absent_words, queries
-from mcpclient import MCP, LETEO, PROJECTS, call_json, leteo_store, rank, save_corpus
+from mcpclient import MCP, PROJECTS, call_json, leteo_store, rank, save_corpus
 from quality import PUBLISHED_LIMIT
 import inflection
 import search_config
@@ -245,17 +245,22 @@ def main():
     if not binary:
         raise CannotRun("LETEO_BIN is not set; name the binary under test")
     print(f"binary under test: {binary}", file=sys.stderr)
-    search = search_config.read(LETEO, *leteo_store())
+    # Read after the corpus is loaded, never before: `leteo_store()` names the
+    # store this run writes into and `doctor` is asked about it, so a read
+    # taken first describes an empty store — the run would print the
+    # configuration of nothing and gate on it.
+    proposing = "--propose" in sys.argv
+    got = propose(measure()) if proposing else measure()
+    search = search_config.read(binary, *leteo_store())
     # The corpus is stemmed as Spanish on purpose, which is not the shipped
     # search: measured as if it were, every floor here would be a floor for a
     # language nothing is configured with.
     search_config.require_shipped(search, "--allow-non-default" in sys.argv, "ratchet.py")
     print(f"search measured: {search_config.describe(search)}", file=sys.stderr)
-    if "--propose" in sys.argv:
-        print(json.dumps(propose(measure()), indent=2))
+    if proposing:
+        print(json.dumps(got, indent=2))
         return 0
     floors = json.load(open(FLOORS))
-    got = measure()
     n = got["counts"]["ALL"]
     print(f"{n} queries evaluated, median warm search {got['median_ms']:.1f} ms (printed, not gated)")
     for k in sorted(got["mrr"]):

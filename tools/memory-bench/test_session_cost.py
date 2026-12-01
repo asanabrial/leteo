@@ -16,7 +16,10 @@ import sqlite3
 import stat
 import sys
 import tempfile
+import types
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 
 import comparison_corpus
 import hint_corpus
@@ -321,6 +324,54 @@ class HookFailure(unittest.TestCase):
         msg, out = self.run_failing(d, stub, ["--labels", str(d / "l.tsv")])
         self.assertIn("prompt 'ok thanks' exited 3: boom: labels", msg)
         self.assertEqual(out, "")
+
+
+class FailedReply(unittest.TestCase):
+    """An error reply fails the run instead of being printed as a cheap one.
+
+    `call_parts` raises, `parts()` inside `mcp_measure` records it, and
+    `refuse_failed_measurement` is what makes the process non-zero — three steps
+    on either side of a process boundary. The unit test above proves the first
+    and this one drives the other two together, which is the acceptance
+    criterion: a refused `mem_save` must not come out as a save that cost almost
+    nothing.
+    """
+
+    class StubMcp:
+        """A server whose `mem_save` is refused and whose other calls answer."""
+
+        def __init__(self, cmd, cwd, env):
+            self.calls = []
+
+        def request(self, method, params):
+            if method == "initialize":
+                return {"result": {"instructions": ""}}
+            if method == "tools/list":
+                return {"result": {"tools": []}}
+            if method == "tools/call":
+                self.calls.append(params["name"])
+                if params["name"] == "mem_save":
+                    return {"result": {"isError": True,
+                                       "content": [{"type": "text", "text": "no session open"}]}}
+                return {"result": {"content": [{"type": "text", "text": "ok"}]}}
+            raise AssertionError(f"unexpected request {method}")
+
+        def notify(self, method):
+            pass
+
+        def close(self):
+            pass
+
+    def test_a_refused_save_stops_the_run_and_prints_no_table(self):
+        engine = SimpleNamespace(name="leteo", cwd=None, env={}, project="p", failures=[],
+                                 mcp_cmd=lambda: [])
+        engine.refuse_failed_measurement = types.MethodType(sc.Engine.refuse_failed_measurement, engine)
+        with mock.patch.object(sc, "Mcp", self.StubMcp):
+            with self.assertRaises(SystemExit) as caught:
+                sc.mcp_measure(engine, ["q"], [{"title": "t", "content": "c"}], len, {})
+        self.assertNotEqual(caught.exception.code, 0, "a failed reply must not exit 0")
+        self.assertIn("mem_save answered with an error", str(caught.exception.code))
+        self.assertIn("measurement failed, no result printed", str(caught.exception.code))
 
 
 if __name__ == "__main__":

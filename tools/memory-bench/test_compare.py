@@ -228,10 +228,6 @@ class RunRepeated(unittest.TestCase):
         self.assertIn("**failed:**", compare.engines_table([entry]))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LlmBlock(unittest.TestCase):
     """The LLM tier's block records no Leteo search, and says so.
 
@@ -252,3 +248,7 @@ class LlmBlock(unittest.TestCase):
     def test_the_llm_block_says_why_there_are_none(self):
         block = compare.llm_block([], "2026-01-01", "0" * 40)
         self.assertIn("no Leteo store is loaded by this tier", block)
+
+
+if __name__ == "__main__":
+    unittest.main()

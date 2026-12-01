@@ -187,7 +187,12 @@ def vectors(search):
 
 
 def rows(search):
-    """The four rows both generated blocks and the token tables carry."""
+    """The four rows the deterministic block and the token tables carry.
+
+    The LLM block carries none of them: that tier measures engines searched by
+    their own code and loads no Leteo store, so there is no Leteo search to
+    describe, and `compare.llm_block` says so in the block.
+    """
     return {
         "search mode": mode(search),
         "memory language": language(search),
@@ -205,11 +210,12 @@ def deviations(search):
         out.append(f"the memory language is set to {search.get('language')} instead of following each memory's words")
     if search.get("semantic_search") and not search.get("model"):
         out.append("the semantic stage is on but no verified model was found, so search is by words only")
-    coverage = search.get("vectors")
-    if coverage and coverage["covered"] != coverage["total"]:
-        out.append(
-            f"{coverage['total'] - coverage['covered']} of the {coverage['total']} memories the stage can reach have no current vector"
-        )
+    # The vector coverage is recorded and never refused on. It is not a
+    # setting: the backfill embeds a store in the background after it is
+    # written, so the same run reads a different number depending on how far
+    # that has got, and a gate on it accepts one run and refuses the next for
+    # the same input. The block carries the count instead, which is what a
+    # reader needs to judge the search for themselves.
     return out
 
 

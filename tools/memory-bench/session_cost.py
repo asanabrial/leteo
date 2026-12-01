@@ -787,7 +787,9 @@ def parser():
     p.add_argument("--prompts", default=str(DATA / "prompts.txt"), help="one prompt per line")
     p.add_argument("--queries", default=str(DATA / "queries.txt"), help="one mem_search query per line")
     p.add_argument("--saves", default=str(DATA / "saves.json"), help="JSON list of mem_save arguments")
-    p.add_argument("--model-dir", help="LETEO_MODEL_DIR for the run; by default there is none and recall is lexical")
+    p.add_argument("--model-dir", help="LETEO_MODEL_DIR for the run; without one the search is by words only, "
+                                        "which is not the shipped search, so the run refuses it unless "
+                                        "--allow-non-default says the difference was meant")
     p.add_argument("--allow-non-default", action="store_true",
                    help="measure a search that is not the shipped one: the semantic stage off, a memory language "
                         "set, a missing model, or vectors missing. The printed block and the JSON name it either way")

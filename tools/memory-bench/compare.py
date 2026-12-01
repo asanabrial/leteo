@@ -432,7 +432,11 @@ def write_generated(begin, end, text):
 
 
 def search_rows(search):
-    """The four rows both generated blocks carry, in the page's own words."""
+    """The four rows the deterministic block carries, in the page's own words.
+
+    Only this block: the LLM tier loads no Leteo store, so `llm_block` carries a
+    sentence saying why instead.
+    """
     return [f"| {key} | {value} |" for key, value in search_config.rows(search).items()]
 
 
@@ -469,13 +473,18 @@ def llm_block(engines, harness_date, head):
     return "\n".join(out)
 
 
-def read_search(state, allow):
+def read_search(state, allow, binary=None):
     """What this run measured, read from the store it measured, and refused if
-    it is not the shipped search unless `--allow-non-default` said so."""
+    it is not the shipped search unless `--allow-non-default` said so.
+
+    `binary` is the one this run already resolved; without it the store's own
+    environment is asked, which is how the deterministic path names the build
+    under test.
+    """
     database, env = leteo_store(os.path.join(state, "lhome"))
     env = dict(env, BENCH_STATE=state)
     try:
-        search = search_config.read(env.get("LETEO_BIN") or "leteo", database, env=env)
+        search = search_config.read(binary or env.get("LETEO_BIN") or "leteo", database, env=env)
     except search_config.CannotRead as error:
         sys.exit(f"compare.py: {error}")
     search_config.require_shipped(search, allow, "compare.py")
@@ -539,7 +548,7 @@ def main(argv):
 
         with open(os.path.join(state, "results_engines.json")) as f:
             engines = json.load(f)["engines"]
-        search = read_search(state, args.allow_non_default)
+        search = read_search(state, args.allow_non_default, leteo_bin)
         print(f"search: {search_config.describe(search)}", file=sys.stderr)
         measured = [e for e in engines if e["status"] == "measured"]
         by_name = {e["name"]: e for e in measured}

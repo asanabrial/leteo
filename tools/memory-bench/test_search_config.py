@@ -8,7 +8,9 @@ reach of the reader. Each caveat constant is fed to the classifier as the
 sentence the binary would write, and each completeness constant the same way.
 """
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import search_config as sc
 
@@ -85,9 +87,13 @@ class Rows(unittest.TestCase):
         self.assertEqual(sc.rows(search)["memory language"], "es (set)")
         self.assertTrue(any("es" in line for line in sc.deviations(search)))
 
-    def test_missing_vectors_are_a_deviation_with_the_numbers(self):
+    def test_missing_vectors_are_recorded_and_never_refused(self):
+        # The backfill fills them in the background after the store is written,
+        # so refusing on a number that changes while it runs would accept one
+        # run and refuse the next for the same input.
         search = dict(self.shipped(), vectors={"covered": 40, "total": 91})
-        self.assertTrue(any("51 of the 91" in line for line in sc.deviations(search)))
+        self.assertEqual(sc.rows(search)["vectors"], "40 of 91 memories the stage can reach")
+        self.assertEqual(sc.deviations(search), [])
 
     def test_an_unreadable_coverage_is_not_a_zero(self):
         search = dict(self.shipped(), vectors=None)
@@ -103,6 +109,33 @@ class Refusal(unittest.TestCase):
                   "model": None, "vectors": None}
         self.assertTrue(sc.deviations(search))
         self.assertIsNone(sc.require_shipped(search, True, "a test"))
+
+    def test_an_undeclared_difference_stops_the_run(self):
+        search = {"semantic_search": False, "language": "es", "language_detected": False,
+                  "model": None, "vectors": None}
+        with self.assertRaises(SystemExit) as caught:
+            sc.require_shipped(search, False, "a test")
+        self.assertNotEqual(caught.exception.code, 0)
+        self.assertIn("a test", str(caught.exception.code))
+        self.assertIn("semantic_search", str(caught.exception.code))
+
+    def test_a_store_that_cannot_be_read_is_an_error_and_not_an_empty_search(self):
+        with self.assertRaises(sc.CannotRead) as caught:
+            sc.read("/nonexistent/leteo", "/nonexistent/leteo.db")
+        self.assertIn("could not start", str(caught.exception))
+
+    def test_a_report_without_the_search_object_is_an_error(self):
+        # A binary older than this change answers the exit code and the JSON
+        # and still says nothing about the search; reading it as a shipped
+        # configuration is how a table gets published under a search nobody
+        # measured.
+        with tempfile.TemporaryDirectory() as where:
+            stub = Path(where) / "old-leteo"
+            stub.write_text("#!/bin/sh\nprintf '{\"healthy\": true}\\n'\n")
+            stub.chmod(0o755)
+            with self.assertRaises(sc.CannotRead) as caught:
+                sc.read(stub, "/nonexistent/leteo.db")
+        self.assertIn("no `search` object", str(caught.exception))
 
 
 if __name__ == "__main__":

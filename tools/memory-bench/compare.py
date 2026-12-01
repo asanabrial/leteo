@@ -436,7 +436,7 @@ def search_rows(search):
     return [f"| {key} | {value} |" for key, value in search_config.rows(search).items()]
 
 
-def llm_block(engines, harness_date, head, search):
+def llm_block(engines, harness_date, head):
     measured = [e for e in engines if e["status"] == "measured"]
     members = corpus()
     qs = queries()
@@ -447,7 +447,15 @@ def llm_block(engines, harness_date, head, search):
            f"| harness | `tools/memory-bench` at Leteo commit `{head}` |",
            f"| Ollama | {ollama} |",
            f"| search limit | {search_limit()} |",
-           *search_rows(search),
+           # No search rows here, and the row says why rather than leaving a
+           # reader to read their absence as an omission. This tier measures
+           # engines that each search with their own code: no Leteo store is
+           # written by it, so asking `leteo doctor` what this run searched
+           # under answers with the machine's settings, not the run's. The
+           # four rows belong to the deterministic block, where Leteo is one
+           # of the engines measured.
+           "| search | each engine is searched by its own code; no Leteo store is loaded by this tier, "
+           "so there is no Leteo search to record here |",
            f"| corpus | {len(members)} memories, the same as the table above |",
            f"| queries | {len(qs)}, the same as the table above |",
            f"| passes requested | {', '.join(sorted({str(e['planned']) for e in measured})) or '—'} per engine, each from an empty store |",
@@ -491,9 +499,7 @@ def llm_main(args):
             sys.exit(f"bench_engines.py failed ({r.returncode}); the page was not rewritten")
         with open(os.path.join(state, "results_llm.json")) as f:
             engines = json.load(f)["engines"]
-        search = read_search(state, args.allow_non_default)
-        print(f"search: {search_config.describe(search)}", file=sys.stderr)
-        write_generated(LLM_BEGIN, LLM_END, llm_block(engines, harness_date, head, search))
+        write_generated(LLM_BEGIN, LLM_END, llm_block(engines, harness_date, head))
         print(f"\nwrote the LLM section of {PAGE.relative_to(ROOT)}", file=sys.stderr)
     finally:
         if not os.environ.get("BENCH_STATE"):

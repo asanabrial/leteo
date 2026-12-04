@@ -153,7 +153,16 @@ pub(super) fn prompt_recall(
             observation.kind,
             crate::recall::one_line_title(&observation.title)
         ));
-        for caveat in caveats.get(&observation.sync_id).into_iter().flatten() {
+        // Only what this conversation has not been handed. A memory that comes
+        // back because one caveat is new used to bring every older caveat with
+        // it, which broke the once-per-caveat rule above on the one path the
+        // rule exists for.
+        for caveat in caveats
+            .get(&observation.sync_id)
+            .into_iter()
+            .flatten()
+            .filter(|caveat| !state.caveats.contains(&caveat.key(observation.id)))
+        {
             recall.push_str(&format!(
                 "  ({} #{}: {})\n",
                 caveat.verb.phrase(),

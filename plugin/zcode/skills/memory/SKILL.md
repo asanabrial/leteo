@@ -11,12 +11,12 @@ activate on demand.
 
 ## AVAILABLE TOOLS
 
-The plugin registers Leteo with the `agent` tool profile, so these are present
-from the first message:
+The plugin registers Leteo with the `agent` tool profile, less the tools its
+hooks already call for you, so these are present from the first message:
 
 - `mem_save`, `mem_search`, `mem_context`, `mem_session_summary`
 - `mem_get_observation`, `mem_timeline`, `mem_suggest_topic_key`, `mem_update`
-- `mem_session_start`, `mem_session_end`, `mem_save_prompt`
+- `mem_session_start`, `mem_session_end`
 - `mem_current_project`, `mem_pin`, `mem_unpin`, `mem_review`
 - `mem_judge`, `mem_consolidate`, `mem_compare`, `mem_capture_passive`, `mem_doctor`
 

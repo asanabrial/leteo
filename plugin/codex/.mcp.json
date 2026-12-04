@@ -2,7 +2,7 @@
   "mcpServers": {
     "leteo": {
       "command": "leteo",
-      "args": ["mcp", "--tools=agent"]
+      "args": ["mcp", "--tools=agent,-mem_capture_passive,-mem_save_prompt,-mem_session_end"]
     }
   }
 }

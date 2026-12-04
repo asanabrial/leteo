@@ -832,6 +832,32 @@ fn tool_profiles_select_the_registered_tools() {
     }
     assert_eq!(resolve_tools("  ,  ,  ").unwrap(), None);
 
+    // A removal takes one tool out of what the rest of the list names, in any
+    // order, and never widens it back to every tool.
+    let hooked = resolve_tools("agent,-mem_save_prompt,-mem_session_end").unwrap();
+    let mut expected: BTreeSet<String> = PROFILE_AGENT.iter().map(|t| (*t).to_owned()).collect();
+    expected.remove("mem_save_prompt");
+    expected.remove("mem_session_end");
+    assert_eq!(hooked, Some(expected.clone()));
+    assert_eq!(
+        resolve_tools("-mem_session_end,agent,-mem_save_prompt").unwrap(),
+        Some(expected)
+    );
+    let all_but_one = resolve_tools("all,-mem_stats").unwrap().unwrap();
+    assert_eq!(
+        all_but_one.len(),
+        PROFILE_AGENT.len() + PROFILE_ADMIN.len() - 1
+    );
+    assert!(!all_but_one.contains("mem_stats"));
+    assert_eq!(
+        resolve_tools("mem_save,-mem_save").unwrap(),
+        Some(BTreeSet::new()),
+        "removing the last tool leaves none, not every tool"
+    );
+    for wrong in ["-mem_save", "agent,-mem_serch"] {
+        assert!(resolve_tools(wrong).is_err(), "{wrong} is refused");
+    }
+
     let (_temp, agent) = test_server(McpOptions {
         tools: Some("agent".to_owned()),
         ..McpOptions::default()

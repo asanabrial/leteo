@@ -3,7 +3,7 @@
     "leteo": {
       "type": "stdio",
       "command": "leteo",
-      "args": ["mcp", "--tools=agent"]
+      "args": ["mcp", "--tools=agent,-mem_save_prompt"]
     }
   }
 }

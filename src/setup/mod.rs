@@ -961,6 +961,13 @@ pub struct HookRegistration {
     pub slug: &'static str,
     pub matcher: Option<&'static str>,
     pub timeout_seconds: u64,
+    /// The MCP tool this hook calls on the agent's behalf, if any.
+    ///
+    /// An agent whose bundle carries the hook has no use for the tool, and its
+    /// schema is paid on every session by a client that loads schemas up front.
+    /// Read by `hooked_tool_profile`, so the hook and the tool it replaces are
+    /// paired here and nowhere else.
+    pub covers: Option<&'static str>,
 }
 
 /// The lifecycle events Leteo registers, with the matcher and timeout each one
@@ -977,24 +984,28 @@ pub const SESSION_START: HookRegistration = HookRegistration {
     slug: "session-start",
     matcher: Some("startup|clear"),
     timeout_seconds: 10,
+    covers: None,
 };
 pub const POST_COMPACTION: HookRegistration = HookRegistration {
     event: "SessionStart",
     slug: "post-compaction",
     matcher: Some("compact"),
     timeout_seconds: 10,
+    covers: None,
 };
 pub const USER_PROMPT_SUBMIT: HookRegistration = HookRegistration {
     event: "UserPromptSubmit",
     slug: "user-prompt-submit",
     matcher: None,
     timeout_seconds: 5,
+    covers: Some("mem_save_prompt"),
 };
 pub const SUBAGENT_STOP: HookRegistration = HookRegistration {
     event: "SubagentStop",
     slug: "subagent-stop",
     matcher: None,
     timeout_seconds: 10,
+    covers: Some("mem_capture_passive"),
 };
 // Three, not five, because Codex caps this one: asking for more earns
 // "clamping SessionEnd hook timeout to 3s" on every single session. It is
@@ -1006,6 +1017,7 @@ pub const SESSION_END: HookRegistration = HookRegistration {
     slug: "session-stop",
     matcher: None,
     timeout_seconds: 3,
+    covers: Some("mem_session_end"),
 };
 
 const HOOK_EVENTS: &[HookRegistration] = &[
@@ -1015,6 +1027,33 @@ const HOOK_EVENTS: &[HookRegistration] = &[
     SUBAGENT_STOP,
     SESSION_END,
 ];
+
+/// The registration a `leteo hook <slug>` command runs, by its slug.
+pub fn hook_registration(slug: &str) -> Option<HookRegistration> {
+    HOOK_EVENTS
+        .iter()
+        .find(|registration| registration.slug == slug)
+        .copied()
+}
+
+/// The tool profile for an install that carries these hooks: the agent
+/// profile, less every tool one of them already calls.
+///
+/// For the plugin bundles, which ship their hooks and their server together and
+/// so cannot have one without the other. `setup --hooks` keeps the full agent
+/// profile: it registers the same events in clients whose firing of each one is
+/// not established, and a client that never fires `SessionEnd` would be left
+/// with no way at all to close a session.
+pub fn hooked_tool_profile(registrations: &[HookRegistration]) -> String {
+    let covered: std::collections::BTreeSet<&str> = registrations
+        .iter()
+        .filter_map(|registration| registration.covers)
+        .collect();
+    std::iter::once(DEFAULT_TOOLS.to_owned())
+        .chain(covered.into_iter().map(|tool| format!("-{tool}")))
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 /// What ZCode can actually fire: three of the five.
 ///

@@ -120,10 +120,31 @@ fn every_plugin_registers_the_same_mcp_server_the_setup_command_does() {
             Some("leteo"),
             "{bundle} must launch the leteo binary"
         );
+        // The agent profile, less exactly the tools this bundle's own hooks
+        // call: a tool removed for a hook another bundle carries would leave
+        // this agent with no way to do the thing at all.
+        let hooks = read_json(
+            &repository_root()
+                .join("plugin")
+                .join(bundle)
+                .join("hooks")
+                .join("hooks.json"),
+        );
+        let registrations: Vec<_> = hook_commands(&hooks)
+            .iter()
+            .map(|command| {
+                let slug = command
+                    .strip_prefix("leteo hook ")
+                    .unwrap_or_else(|| panic!("{bundle} runs {command:?}, not a leteo hook"));
+                leteo::setup::hook_registration(slug)
+                    .unwrap_or_else(|| panic!("{bundle} runs an unknown hook {slug:?}"))
+            })
+            .collect();
+        let profile = leteo::setup::hooked_tool_profile(&registrations);
         assert_eq!(
             server["args"],
-            serde_json::json!(["mcp", "--tools=agent"]),
-            "{bundle} must request the agent tool profile"
+            serde_json::json!(["mcp", format!("--tools={profile}")]),
+            "{bundle} must request the agent profile less what its hooks cover"
         );
     }
 }

@@ -69,10 +69,22 @@ pub fn resolve_tools(specification: &str) -> Result<Option<BTreeSet<String>>, St
         return Ok(None);
     }
     let mut tools = BTreeSet::new();
+    // A removal applies after every addition, wherever it was written, so
+    // `-mem_save_prompt,agent` means what `agent,-mem_save_prompt` means rather
+    // than adding the tool straight back.
+    let mut removed = Vec::new();
+    let mut all = false;
     for token in specification.split(',').map(str::trim) {
+        if let Some(tool) = token.strip_prefix('-') {
+            if !(PROFILE_AGENT.contains(&tool) || PROFILE_ADMIN.contains(&tool)) {
+                return Err(format!("cannot remove {tool:?}: it is not a tool"));
+            }
+            removed.push(tool);
+            continue;
+        }
         match token {
             "" => continue,
-            "all" => return Ok(None),
+            "all" => all = true,
             "agent" => tools.extend(PROFILE_AGENT.iter().map(|tool| (*tool).to_owned())),
             "admin" => tools.extend(PROFILE_ADMIN.iter().map(|tool| (*tool).to_owned())),
             tool if PROFILE_AGENT.contains(&tool) || PROFILE_ADMIN.contains(&tool) => {
@@ -92,7 +104,33 @@ pub fn resolve_tools(specification: &str) -> Result<Option<BTreeSet<String>>, St
             }
         }
     }
-    Ok(if tools.is_empty() { None } else { Some(tools) })
+    if removed.is_empty() {
+        return Ok(if all || tools.is_empty() {
+            None
+        } else {
+            Some(tools)
+        });
+    }
+    if !all && tools.is_empty() {
+        return Err(format!(
+            "{specification:?} only removes tools; name what they are removed from, as in agent,-{}",
+            removed[0]
+        ));
+    }
+    // `None` means every tool, so a removal has to answer with a set: one that
+    // took the last tool away is an empty set, not the whole surface again.
+    if all {
+        tools.extend(
+            PROFILE_AGENT
+                .iter()
+                .chain(PROFILE_ADMIN.iter())
+                .map(|tool| (*tool).to_owned()),
+        );
+    }
+    for tool in removed {
+        tools.remove(tool);
+    }
+    Ok(Some(tools))
 }
 
 #[derive(Clone)]

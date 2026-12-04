@@ -739,9 +739,12 @@ def build_fixture(args, work):
         call = {"title": mem["title"], "content": mem["content"], "type": mem["type"], "project": project}
         if mem.get("topic"):
             call["topic_key"] = mem["topic"]
-        reply = call_text(servers[project].request("tools/call", {"name": "mem_save", "arguments": call}))
-        if "error" in reply[:200].lower():
-            sys.exit(f"mem_save refused {mem['key']}: {reply[:200]}")
+        # `call_parts` raises on an error reply, which is the check the old
+        # sniff for "error" in the first 200 characters was approximating.
+        try:
+            call_parts(servers[project].request("tools/call", {"name": "mem_save", "arguments": call}), "mem_save")
+        except ReplyFailed as error:
+            sys.exit(f"mem_save refused {mem['key']}: {error}")
     for m in servers.values():
         m.close()
     c = sqlite3.connect(eng.db)

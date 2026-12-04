@@ -197,6 +197,44 @@ class Labels(unittest.TestCase):
             self.assertTrue({"title", "content", "type"} <= set(s))
 
 
+class Names(unittest.TestCase):
+    def test_every_global_a_function_loads_exists(self):
+        """A renamed helper must fail here, not on the first run that reaches it.
+
+        `call_text` became `call_parts` and `build_fixture` kept calling the
+        old name: Python resolves a global when the line runs, so every test
+        passed and `--build-fixture` died with a NameError for anyone who used
+        it. This reads every function's bytecode, nested ones included, for the
+        globals it loads and requires each to be defined in the module or a
+        builtin.
+        """
+        import builtins
+        import dis
+
+        missing = set()
+
+        def walk(code, where):
+            for ins in dis.get_instructions(code):
+                if ins.opname == "LOAD_GLOBAL":
+                    name = ins.argval
+                    if not hasattr(sc, name) and not hasattr(builtins, name):
+                        missing.add(f"{where}: {name}")
+            for const in code.co_consts:
+                if isinstance(const, types.CodeType):
+                    walk(const, f"{where}.{const.co_name}")
+
+        for name, value in vars(sc).items():
+            code = getattr(getattr(value, "__func__", value), "__code__", None)
+            if code is not None and getattr(value, "__module__", None) == sc.__name__:
+                walk(code, name)
+            elif isinstance(value, type) and value.__module__ == sc.__name__:
+                for attr, member in vars(value).items():
+                    member_code = getattr(member, "__code__", None)
+                    if member_code is not None:
+                        walk(member_code, f"{name}.{attr}")
+        self.assertEqual(sorted(missing), [])
+
+
 class Isolation(unittest.TestCase):
     def test_copy_store_leaves_the_original_byte_for_byte(self):
         d = pathlib.Path(tempfile.mkdtemp())

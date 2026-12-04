@@ -74,8 +74,9 @@ project; not as the first step of looking something up.
 Before ending substantial work, call `mem_session_summary` with the goal, discoveries,
 accomplishments, next steps, and relevant files. Open with what the session was for: the first line
 that is not a heading becomes the memory's title, and a summary that starts with a date is one
-nobody can find again. After context compaction, persist the compacted summary first and then
-restore context with `mem_context`.
+nobody can find again. After context compaction, persist the compacted summary first. The
+post-compaction block brings back what earlier sessions knew; if it did not arrive, restore context
+with `mem_context`.
 
 ### Report memory work as Sardi
 

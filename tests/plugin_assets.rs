@@ -884,8 +884,11 @@ fn protocol_section(protocol: &str, heading: &str) -> String {
 #[test]
 fn the_plugin_protocols_give_the_recall_rule_the_rust_protocol_gives() {
     let rust = leteo::setup::MEMORY_PROTOCOL;
-    let compaction = "After context compaction, persist the compacted summary first and then \
-                      restore context with `mem_context`.";
+    // Conditional, because a hooked agent has just been handed the block the
+    // unconditional sentence sent it to fetch again, and a hookless one has not.
+    let compaction = "After context compaction, persist the compacted summary first. The \
+                      post-compaction block brings back what earlier sessions knew; if it did \
+                      not arrive, restore context with `mem_context`.";
     for plugin in ["plugin/opencode/leteo.ts", "plugin/pi/leteo.ts"] {
         let embedded = embedded_protocol(plugin);
         assert_eq!(

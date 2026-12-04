@@ -93,7 +93,8 @@ which project it belongs to, then retry with their choice plus
 
 Before saying the work is done, call \`mem_session_summary\` with the goal,
 discoveries, accomplishments, next steps, and relevant files. After context compaction,
-persist the compacted summary first and then restore context with \`mem_context\`.`
+persist the compacted summary first. The post-compaction block brings back what earlier
+sessions knew; if it did not arrive, restore context with \`mem_context\`.`
 
 /** One hook event's payload, matching what the Rust side deserializes. */
 interface HookInput {

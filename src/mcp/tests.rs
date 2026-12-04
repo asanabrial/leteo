@@ -215,6 +215,38 @@ fn check_against_schema(
     }
 }
 
+/// The model is sent each tool's input schema, and the dialect URI is bytes it
+/// pays for on every tool and never uses. The raw router still carries it,
+/// which is what makes this a check of the server's own pass and not of
+/// schemars.
+#[test]
+fn no_input_schema_carries_the_dialect_uri() {
+    let server = LeteoMcpServer::with_options(
+        Arc::new(Mutex::new(
+            Store::open(crate::store::StoreConfig::new(
+                tempfile::tempdir().unwrap().path().join("mcp.db"),
+            ))
+            .unwrap(),
+        )),
+        McpOptions::default(),
+    );
+    assert!(
+        LeteoMcpServer::router()
+            .list_all()
+            .iter()
+            .any(|tool| tool.input_schema.contains_key("$schema")),
+        "schemars no longer stamps the dialect, so this test checks nothing"
+    );
+    let carrying: Vec<_> = server
+        .router
+        .list_all()
+        .into_iter()
+        .filter(|tool| tool.input_schema.contains_key("$schema"))
+        .map(|tool| tool.name)
+        .collect();
+    assert!(carrying.is_empty(), "{carrying:?}");
+}
+
 #[test]
 fn tool_schemas_carry_no_format_json_schema_has_never_defined() {
     let server = LeteoMcpServer::with_options(

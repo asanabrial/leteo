@@ -195,7 +195,13 @@ impl LeteoMcpServer {
             let mut schema = serde_json::Value::Object((*route.attr.input_schema).clone());
             strip_numeric_formats(&mut schema);
             summarise_descriptions(&mut schema);
-            if let serde_json::Value::Object(schema) = schema {
+            if let serde_json::Value::Object(mut schema) = schema {
+                // The dialect URI schemars stamps on every input schema is sent
+                // to the model with each tool, twenty times on the agent
+                // profile, and no client reads it: MCP fixes the dialect of a
+                // tool's input schema. Measured with `session_cost.py`, it is
+                // most of the difference this removal makes to `tools/list`.
+                schema.remove("$schema");
                 route.attr.input_schema = Arc::new(schema);
             }
             if let Some(existing) = route.attr.output_schema.as_ref() {

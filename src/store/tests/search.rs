@@ -1036,6 +1036,64 @@ fn a_prompt_is_read_past_its_opening_words() {
     );
 }
 
+/// A word found only where the ranking gives it no weight names nothing.
+///
+/// Forty memories, every one of type `discovery` in project `leteo`, and not
+/// one says either word in its title or body. Before the hint was asked only of
+/// the weighted columns, both prompts matched all forty at exactly zero, the
+/// median of the sample was zero, and the first three cleared a floor of zero.
+#[test]
+fn a_prompt_matching_only_zero_weight_columns_names_nothing() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    for index in 0..40 {
+        store
+            .add_observation(observation(
+                "s1",
+                &format!("Staged rollout step {index}"),
+                &format!("the rollout of wave {index} waits for the previous wave's error budget"),
+            ))
+            .unwrap();
+    }
+
+    for prompt in ["discovery", "leteo", "discovery leteo"] {
+        let named: Vec<String> = store
+            .prompt_matches(prompt, "leteo", 3)
+            .unwrap()
+            .into_iter()
+            .map(|memory| memory.title)
+            .collect();
+        assert!(
+            named.is_empty(),
+            "`{prompt}` is only a type and a project name here: {named:?}"
+        );
+    }
+}
+
+/// `OBSERVATION_INDEX_COLUMNS` is the live index's column order.
+///
+/// `weighted_index_columns` pairs it with `BM25_WEIGHTS` by position, so a list
+/// out of step with the table would put a weight on the wrong column and the
+/// hint would search one the ranking ignores.
+#[test]
+fn the_index_columns_are_the_ones_the_table_declares() {
+    let (_temp, store) = store();
+    let declared: Vec<String> = store
+        .connection
+        .prepare("SELECT name FROM pragma_table_info('observations_fts') ORDER BY cid")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(declared, crate::store::OBSERVATION_INDEX_COLUMNS);
+    assert_eq!(
+        crate::store::BM25_WEIGHTS.split(',').count(),
+        declared.len(),
+        "one weight a column"
+    );
+}
+
 /// A function word alone is not evidence that a memory is about the prompt.
 ///
 /// `for` is rare enough in a store of four memories to score better than the

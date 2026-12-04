@@ -3089,6 +3089,12 @@ fn the_hint_does_not_hand_the_same_conversation_the_same_memory_twice() {
         renewed.contains(&format!("(conflicts with #{}", latest.id)),
         "{renewed}"
     );
+    // And only the new one: the memory is back because of `latest`, and the
+    // caveat about `newer` was handed over two prompts ago.
+    assert!(
+        !renewed.contains(&format!("(conflicts with #{}", newer.id)),
+        "a caveat already handed over is not printed again beside a new one: {renewed}"
+    );
 
     // Compaction takes the agent's context away, so the list starts over — and
     // the block it rebuilds lists the memory, which is what now keeps the hint

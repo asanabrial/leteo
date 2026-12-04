@@ -1764,8 +1764,7 @@ impl Store {
         // and took the query from 5.3ms to 9.4ms, on the one path that runs
         // before every single thing the user types.
         let words = normalize::prompt_terms(prompt);
-        let terms = normalize::fts_any_of(&words);
-        if terms.is_empty() {
+        if normalize::fts_any_of(&words).is_empty() {
             return Ok(Vec::new());
         }
         // The words that could say what the prompt is about, as against the
@@ -1783,10 +1782,7 @@ impl Store {
         if content.is_empty() {
             return Ok(Vec::new());
         }
-        // Narrowed to the project inside the index rather than only after the
-        // join: see `normalize::fts_within_project`. Every prompt used to be
-        // scored against every memory of every project.
-        let terms = normalize::fts_within_project(&terms, &project).unwrap_or(terms);
+        let terms = prompt_match_query(&words, &project);
         // Enough rows to know what an ordinary match looks like for this query,
         // and deliberately not a function of how many the caller wants named:
         // see `RECALL_SAMPLE`, where the measurement is. The median of three is
@@ -1911,8 +1907,7 @@ impl Store {
         project: &str,
         named: &[MemoryRef],
     ) -> Result<std::collections::HashSet<i64>, StoreError> {
-        let terms = normalize::fts_any_of(words);
-        let terms = normalize::fts_within_project(&terms, project).unwrap_or(terms);
+        let terms = prompt_match_query(words, project);
         // `?1` is the terms and `?2` the project, in `prompt_match_clause`;
         // the ids it will be asked about start at `?3`.
         let placeholders = (0..named.len())
@@ -1972,6 +1967,26 @@ fn content_words(words: &[String]) -> Vec<String> {
         .filter(|word| !crate::stemming::is_function_word(word))
         .cloned()
         .collect()
+}
+
+/// The `MATCH` expression every read of the prompt hint binds to `?1`.
+///
+/// Asked only of the weighted columns: see `weighted_index_columns` for what a
+/// zero-weight match did to the relative floor. The ranking statement and
+/// `named_by_content` both build it here, because a candidate admitted by one
+/// query and judged by a differently narrowed other is the disagreement
+/// `prompt_match_clause` exists to prevent.
+///
+/// Narrowed to the project inside the index rather than only after the join:
+/// see `normalize::fts_within_project`. Every prompt used to be scored against
+/// every memory of every project.
+fn prompt_match_query(words: &[String], project: &str) -> String {
+    let terms = format!(
+        "{} : ({})",
+        super::weighted_index_columns(),
+        normalize::fts_any_of(words)
+    );
+    normalize::fts_within_project(&terms, project).unwrap_or(terms)
 }
 
 /// The `FROM` and `WHERE` every read of the prompt hint shares.

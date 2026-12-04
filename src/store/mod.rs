@@ -293,6 +293,45 @@ impl<'a> Narrowing<'a> {
 /// 0.0. Six from a title, 98.6% against 98.2%. So nothing is traded away.
 pub const BM25_WEIGHTS: &str = "5.0, 0.5, 0.0, 0.0, 0.0, 3.0";
 
+/// The columns of `observations_fts`, in the order the index declares them and
+/// `BM25_WEIGHTS` weighs them. A test reads the live table and holds this to it.
+pub(crate) const OBSERVATION_INDEX_COLUMNS: [&str; 6] = [
+    "title",
+    "content",
+    "tool_name",
+    "type",
+    "project",
+    "topic_key",
+];
+
+/// An FTS5 column filter naming the columns `BM25_WEIGHTS` gives any weight.
+///
+/// A row matched only in a zero-weight column scores exactly `-0.0` under
+/// `bm25()`, so it can be found but never ranked. Where a relative floor is
+/// computed from the rows found, those rows drag the median to zero and every
+/// one of them clears it: on a store of 40 `discovery` memories in project
+/// `alpha`, none saying either word, the prompts `discovery` and `alpha` each
+/// named three of them, and the sample's minimum, median and maximum were all
+/// `-0.0`. Asked only of the weighted columns, the same prompts matched no row,
+/// and a word from the bodies matched the same 24 rows at the same ranks.
+///
+/// Derived from the weights rather than listed, so a column that gains or loses
+/// its weight gains or loses its place here in the same edit.
+pub(crate) fn weighted_index_columns() -> String {
+    let weighted: Vec<&str> = OBSERVATION_INDEX_COLUMNS
+        .iter()
+        .zip(BM25_WEIGHTS.split(','))
+        .filter(|(_, weight)| {
+            weight
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|weight| weight > 0.0)
+        })
+        .map(|(column, _)| *column)
+        .collect();
+    format!("{{{}}}", weighted.join(" "))
+}
+
 /// Every column a [`Prompt`] is built from.
 const PROMPT_COLUMNS: &str = "id, ifnull(sync_id, '') AS sync_id, session_id, content, ifnull(project, '') AS project, created_at";
 

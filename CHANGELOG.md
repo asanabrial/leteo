@@ -4,8 +4,61 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-05
+
+Search, the per-prompt hint and conflict checks answer from the words that
+carry a subject, and the MCP replies and tool list are smaller. Replication
+pushes each project on its own and no longer loses or duplicates a batch.
+
+### Upgrading from 0.5.0
+
+The first open upgrades the SQLite store from schema 27 to 30 and keeps the
+store it started from as `leteo.db.pre-schema-27` beside it. Leteo 0.5.0
+refuses the migrated store and can open that copy. Some MCP replies changed
+shape: `mem_context` lists search rows rather than whole records, and
+`mem_save`, `mem_session_summary` and `mem_judge` answer in fewer fields.
+
 ### Added
 
+- **A store records which memories a session used, as local ids and nothing
+  else.** Nothing logged what `mem_search`, `mem_get_observation` or the prompt
+  hint handed an agent, so whether the opening block covers what a session
+  needs could not be measured. Migration 30 adds `memory_uses` (session,
+  memory id, `search`/`fetch`/`hint`, time): search records the ids on its
+  page, a fetch the id it returned, and the prompt hook the ids it named. No
+  text is kept, the table is never journalled for replication, rows older than
+  90 days are pruned at session start, every hard delete removes the rows of
+  what it deletes, and a failed write never fails a tool or a hook. Measured on
+  the prompt hook, the p90 grew by about 8 ms where the hint named something
+  (#723).
+- **`doctor` says which search the store would run.** Its report carries a
+  `search` object — whether the semantic stage may run, the memory language
+  and whether it follows each memory, where a verified model was found, and the
+  vector coverage — from one gather that `leteo doctor` and `mem_doctor` share.
+  The benchmarks read it and record the search they measured: the published
+  comparison had not said, and with the stage actually running Leteo's MRR on
+  the held-out corpus is 0.982 against the 0.964 the page carried, a difference
+  in the search rather than in the binary (#461).
+- **`doctor` names the prompts a harness wrote, and `--repair` removes them.**
+  Builds before 0.5.0 stored harness messages as prompts; they stopped and the
+  listing hides them, but the rows stayed in `prompts`, its full-text index and
+  every replication queue. A `stored_harness_prompts` warning reports how many
+  and how many bytes, and the repair deletes them through the prompt delete
+  path, with a tombstone and a journalled delete per row so a peer applies the
+  removal. The set is the one `is_harness_message` decides, so a typed question
+  that quotes the tag stays. On a copy of a real 200 MB store it named 7,351
+  prompts holding 38.1 MB, and the file was 145.6 MB after `VACUUM` (#456).
+- **A leaked cloud token can be revoked from the command line, and the server
+  stops sending a project's whole history at once.** `leteo cloud admin revoke
+  --token <id|prefix|token>` revokes a managed token and keeps its row as the
+  record of what was issued; `disable`/`enable --principal` refuses or restores
+  every token a principal holds. A prefix two tokens share is refused rather
+  than guessed at, and a token value is never echoed in an error. `cloud admin
+  bootstrap` is one transaction, so a rerun under a taken name or a blank
+  `--project` no longer leaves half an administrator behind. `GET /sync/pull`
+  answers at most 200 manifest entries a page with `has_more` and a `next`
+  cursor, refuses a cursor naming no chunk of the project, and the client
+  follows the pages (#460).
 - **A hook says where its time went.** `leteo hook <event> --verbose` prints the
   milliseconds each phase took — opening the store, detecting the project,
   building the opening block, the event itself and the spool replay — on
@@ -28,6 +81,139 @@ All notable changes to Leteo are documented in this file.
 
 ### Changed
 
+- **A one-word prompt gets no hint, on every host.** The prompt hook searched
+  on any prompt with one word of three letters or more, so `dale` or `hecho`
+  ran a search, while the OpenCode and Pi plugins skipped prompts of ten
+  characters or fewer on their own and Claude Code and Codex had no floor. The
+  hook now requires two searchable words, and the plugins' rule is gone, so
+  they store short prompts as Claude Code always has. On 120 labelled real
+  prompts the hint spoke on 22 of the 109 with no subject instead of 30, and
+  silenced none of the 11 that had one; a minimum of three would have silenced
+  five (#371).
+- **Listings and saves no longer send fields no tool takes back.**
+  `mem_context`'s detailed entries were whole records carrying the `sync_id`,
+  the session, the project, the default scope and the `prompt_sync_id`; they
+  are now the rows search returns. Search hits drop `prompt_sync_id`
+  (`mem_get_observation` keeps it), and `mem_save` and `mem_session_summary`
+  drop `judgment_required`, `judgment_status` and `judgment_id`, which restated
+  `candidates`. Measured with `session_cost.py`, `mem_context` went from 1,451
+  to 1,313 tokens and a deferred session from 7,522 to 7,197, with search
+  quality identical row by row (#718).
+- **Tool input schemas no longer carry a `$schema` URI.** schemars stamped the
+  JSON Schema dialect on every input schema and the server forwarded it,
+  twenty copies sent with the tool list, although MCP fixes that dialect. The
+  server's schema pass now drops it; output schemas keep it. The agent
+  profile's `tools/list` went from 6,303 to 6,008 tokens (#418).
+- **The memory protocol asks for `mem_context` after a compaction only when the
+  block did not arrive.** The block `setup --instructions` writes into
+  `CLAUDE.md` and `AGENTS.md`, and the OpenCode plugin's copy, told every agent
+  to restore context with `mem_context` after a compaction, buying a hooked
+  agent a second copy of what the post-compaction hook had just given it. Both
+  now make the call conditional, as the skills and server instructions already
+  did (#436).
+- **Each plugin bundle leaves out the tools its own hooks already call.** The
+  Claude Code, Codex and ZCode bundles served the whole agent profile while
+  their hooks store prompts, capture subagent output and end the session.
+  `--tools` accepts `-tool` removals, and the Claude Code and Codex bundles run
+  `agent,-mem_capture_passive,-mem_save_prompt,-mem_session_end`; ZCode, which
+  fires neither `SubagentStop` nor `SessionEnd`, drops only `mem_save_prompt`.
+  `setup --hooks` keeps the full profile. For Claude Code and Codex the input
+  schemas went from 6,303 to 5,535 tokens (#441).
+- **A write answers with the memory's name, not the text it was sent.**
+  `mem_update`, `mem_session_end`, `mem_save_prompt`, `mem_review` with
+  `mark_reviewed` and `mem_consolidate` returned previews of the caller's own
+  text — and `mem_consolidate` whole relation records — while `mem_save` had
+  stopped. All five answer in `mem_save`'s shape now, and `mem_consolidate`
+  reports a body or title the storage bound cut, which it never did. On one
+  664-byte body `mem_update` went from 663 bytes to 103 and `mem_consolidate`
+  from 1,222 to 78 (#463).
+- **`mem_judge` answers with the verdict in the ids the agent holds.** It
+  returned the whole relation record — the reason and evidence just sent, and
+  the two memories by sync id. The reply is now `relation`, `status` and, on
+  `supersedes`, `superseding_id` and `superseded_id` as integer ids read from
+  the stored row, so a verdict recorded the wrong way round shows it. The text
+  an agent receives went from 350 bytes to 80 (#462).
+- **The opening block sends only what its reader can act on.** Each verdict
+  pair lost its `waiting since` date and the backlog count no tool can list is
+  gone; the sentence about pairs `mem_judge` can never settle goes to the
+  person in the hook's `system_message` instead of to the agent; and the block
+  rebuilt after a compaction leaves out the current session's own prompts. On
+  the fixture the session-start block went from 5,092 bytes to 4,860 and the
+  post-compaction block from 2,744 to 2,481 (#467).
+- **An import commits in batches, and a prompt that meets a busy store is kept.**
+  `leteo import` was one transaction: on an 86 MB export that held the write
+  lock long enough for the hooks to wait out their budgets and drop a prompt.
+  It now commits 500 rows at a time and leaves the lock free between batches; a
+  row with no `sync_id` gets a stable one, so an import resumed after a kill
+  writes nothing twice; and a prompt the store refuses is spooled and replayed
+  by the next hook or server start. Measured on a 20,000-memory export, the
+  longest lock went from 5.1 s to 0.9 s and 23 of 23 prompts were stored, while
+  the import itself went from 5.8 s to 17.9 s (#499).
+- **The command line and the tools answer one input alike.** `leteo search`
+  printed every whole body — 50,450 bytes for one 50,000-byte memory — and now
+  prints the preview `mem_search` sends (616 bytes), with `--full` for the
+  bodies. `leteo context --limit 0` lists nothing, `leteo save --scope` reports
+  a refiled scope as `mem_save` does, and `leteo save --project` documents that
+  it creates the project. A store maximum applied to `mem_search`,
+  `mem_context`, `mem_review` or `mem_timeline` is reported in `clamped`, a
+  parameter type error carries `invalid_params`, and the opening block names
+  `all_projects` instead of a command-line flag (#497).
+- **The per-prompt hint names a memory only for a word the prompt is about.**
+  The hint matched on any word, so `write a haiku about the sea` was handed a
+  cache memory and `suggest a name for a cat` a pagination decision, on the
+  strength of `the` and `for`. A candidate must now match at least one prompt
+  word that is not a function word in any language the store knows, and a
+  prompt whose only candidate rode a function word gets no hint rather than the
+  next one. On a labelled set of 40 prompts the hint stayed silent on 14 of the
+  15 unrelated ones where it had on 12, precision rose from 0.655 to 0.704 with
+  the same 19 of 25 related prompts named, and the bytes over the set fell from
+  4,141 to 3,807 (#510).
+- **A search answers from the words that carry its subject, not `de` or
+  `the`.** With `match_mode: any`, `fuga de memoria` returned ten rows and put
+  the memory titled with it ninth, behind eight that shared only `de`; `the`
+  and `de la` returned ten and nine rows, and `how many requests per minute`
+  found nothing. The `any` disjunction and the prefix, widened and nearest
+  stages now use the query's content words — the twelve languages' stop words
+  and the interrogatives and auxiliaries a question carries are dropped — and a
+  query with no content word returns nothing, while a topic-key lookup still
+  answers. The default conjunction still asks every word, because dropping them
+  there cost paraphrase recall. On the held-out comparison corpus without the
+  model, hit@1 went from 0.96 to 0.98, unanswerable questions that got an
+  answer from 5 of 16 to 3, and the mean reply from 694 to 530 bytes (#494).
+- **A save asks for a conflict judgment only when the titles share a
+  subject.** `find_candidates` ORed every word of the title, stop words and
+  numbers included: on a labelled set of 42 saves every one asked for judgment,
+  all 28 unrelated saves among them, and 13% of the 107 proposals were right.
+  The title is now reduced to the words that name its subject, and a candidate
+  must repeat at least two of them in its title (half of them beyond two) or
+  hold every one in its title or body. On the same set 14 saves ask, every
+  proposal is right, all 14 contradictions are still proposed and no unrelated
+  save asks; one save over 600 memories went from 2.6 ms to 3.0 ms median
+  (#489).
+- **A search page previews its first three rows and lists the rest by
+  title.** Every row of a ten-row `mem_search` page carried a 400-byte
+  preview, which was most of what a search cost an agent. The first three rows
+  keep their preview; the rest carry title, type and id and no `content`
+  field, which is what `mem_get_observation` needs. Ranking, order and count are
+  unchanged. Over `session_cost.py`'s 91-memory fixture the mean `mem_search`
+  reply fell from 367.8 to 296.8 tokens (#416).
+- **The memory skills send a lookup to `mem_search` first, as the server
+  instructions do.** The skill installed for Claude Code, Codex and ZCode told
+  the agent to call `mem_context` first and again after a compaction, on
+  clients whose opening and post-compaction blocks had already delivered that
+  context; one call is measured at 2,888 tokens. The recall step now leads with
+  `mem_search` and `mem_get_observation`, `mem_context` is for a session that
+  opened with no block, a lost context or another project, and "ALWAYS ACTIVE"
+  is gone from the description. Each skill grew by 115 bytes for it (#417,
+  #544).
+- **The published benchmarks describe 0.5.0.** Every measurement in the
+  README, `docs/comparison.md` and `docs/does-memory-save-tokens.md` described
+  0.3.0 or earlier. Both harnesses were run again against 0.5.0 and the newest
+  release of each other engine: first-result accuracy on the synthetic corpus
+  is 0.96 for Leteo against 0.64 for Engram, and on the question only the store
+  can answer Leteo used 29% fewer tokens than no memory — fourth of six
+  engines, which the README says. A session's fixed cost is about 20,200 tokens
+  against Engram's 15,200 (#406).
 - **A write that changes no indexed column no longer reindexes a memory.** The
   two full-text update triggers were bare `AFTER UPDATE ON observations`, so a
   pin, a review stamp, a soft delete and a deduplicated save each deleted and
@@ -41,6 +227,212 @@ All notable changes to Leteo are documented in this file.
 
 ### Fixed
 
+- **The hint prints only the caveats a conversation has not been handed.** A
+  memory the hint had named is named again when it gains a new caveat, and the
+  line then reprinted every caveat it had, the ones delivered on earlier
+  prompts included. Those are now skipped; the opening block and the block
+  after a compaction still print them all (#442).
+- **A prompt made of a type or a project name no longer names three unrelated
+  memories.** The hint matched every column of the full-text index, three of
+  which weigh nothing in the ranking, so a prompt matching only those scored
+  zero, the median was zero and every row cleared the bar: `discovery`, `alpha`
+  and `discovery alpha` each named three unrelated memories. The hint now asks
+  only the columns the ranking weighs, derived from the weights rather than
+  written out (#444).
+- **A correctly spelt word the store does not hold is no longer read as another
+  word.** The correction stage rewrote `paella` into eight rows about `falla`
+  and `insurance` into eight about `instance`, unflagged. A candidate must now
+  keep the first and last letters, a second edit must lengthen the word, and
+  one held only in another language than the question's is refused when the
+  question names one; corrected rows are marked `partial`. On ten labelled
+  absent words the stage corrected 0 where it had corrected 1, with every other
+  ratchet column unchanged (#509).
+- **A read refuses what it cannot answer instead of answering "nothing".**
+  `mem_search` for `*` returned an unrelated memory as a correction of `a`; a
+  word with no letter or digit is now dropped before the query is built. A NUL
+  is stored and searched as a space, and a query of only NULs is refused as
+  `invalid_search`. `mem_search`, `mem_context` and `mem_review` naming a
+  project the store does not hold answer `unknown_project`, as writes do, and a
+  `mem_context` with every limit at zero no longer reports an empty project
+  (#495).
+- **A store that could not be read is no longer reported as an empty project.**
+  After a compaction the hook said "No previous memory found for this project."
+  for a failed read as well as for an empty one, and session start left the
+  section out; both now say the store could not be read. "Recent Sessions" also
+  dropped unsummarised sessions after its limit, so three of them could take
+  three of five rows and print nothing; the store now filters before the limit
+  (#466).
+- **A blank `project` reads the project the reply names.** `mem_search`,
+  `mem_context` and the `mem_review` list reported the detected project while
+  narrowing by an empty name, so they matched nothing and blamed the query. An
+  empty or whitespace project now means an absent one, and the project the
+  store narrows by is taken from the envelope that reports it (#464).
+- **`projects consolidate` keeps the work under the name that holds it.** It
+  chose the name the directory resolves to as the canonical, so running the
+  remedy the drift warning names reversed the merge that caused the drift, and
+  the scoped and `--all` previews named opposite directions for one store. Both
+  now read one grouping in which the project holding the memories survives; a
+  source that holds memories and a folder of its own is refused and listed
+  under `skipped` with the reason, and a relative directory no longer links two
+  projects (#512).
+- **`leteo import --dry-run` writes nothing.** The JSON import read `dry_run`
+  only in the `--from-engram` arm, so a preview of an untrusted export imported
+  every row and exited 0. The dry run now walks the transaction a real import
+  uses and rolls it back after counting. `--from-engram` beside a file or
+  `--input`, which adopted `~/.engram/engram.db` and ignored the file, and
+  `--source` without `--from-engram`, which nothing read, are refused by the
+  parser (#498).
+- **A topic key keeps the script its title is written in.**
+  `mem_suggest_topic_key` and the store's normaliser reduced a key to
+  `[a-z0-9]`, so a title in Chinese, Arabic, Russian or any other non-Latin
+  script became `decision/general`, and a second unrelated title saved under
+  that key revised the first memory, which then held the second's title and
+  body. Keys now keep every Unicode letter and digit
+  (`decision/миграция-базы-данных`), and a title with nothing to slug, such as
+  emoji alone, gets twelve hex characters of its hash instead of `general`. An
+  unknown type is folded the way a save folds it, so `banana` suggests
+  `discovery/…` rather than a family no typed search can ask for. No stored key
+  changes (#492).
+- **A session-start hook cannot move a directory's history, and a renamed
+  remote joins the name it had.** A payload naming `"project":"other"` — or
+  `../../etc/passwd` — folded the directory's sessions and memories under that
+  name. After `git remote set-url`, sessions opened under the new name while
+  the memories stayed under the old one, the two refused each other's writes as
+  `ambiguous_project`, and the only warning went to standard error. A
+  payload-named project is now that session's alone; a directory whose history
+  is under another chosen name opens the session under it and puts the
+  question, with `projects consolidate`, into the agent's context; and a
+  relative `cwd` is recorded as an absolute directory (#491).
+- **`leteo save` asks which project, as `mem_save` does, in a directory
+  recorded under another name.** After a remote was added, renamed or pointed
+  at a fork, `mem_save` refused a silent pick and named the candidates, while
+  `leteo save` filed under the new name and split the project in two. Both
+  doors now ask one store question: `leteo save` and `leteo prompt` refuse with
+  the recorded projects named and `--project` as the way through, and `leteo
+  consolidate`, which files where its sources are, does not (#415).
+- **The npm wrapper says musl is unsupported before it downloads anything.**
+  Both Linux builds link glibc, and on Alpine the wrapper downloaded and
+  verified the archive, then failed with `ENOENT` for a loader the system does
+  not have. It now reads the libc from Node's own report and refuses a musl
+  system with `cargo install leteo` as the way forward; when the report cannot
+  be read it keeps assuming glibc (#459).
+- **Both documented Docker routes build, and the MCP image's volume can be
+  written.** `docker compose up` failed at the first `COPY` because the compose
+  file built from `docker/` rather than the repository root, and a fresh named
+  volume mounted at `~/.leteo`, as the MCP image says to, was root-owned while
+  the process runs as uid 10001, so the first save failed with `unable to open
+  database file`. Compose builds from the root, the image creates the data
+  directory for its user, and CI builds the compose route and saves and
+  searches across two containers over one volume (#458).
+- **Each memory skill describes the hooks and tools its own bundle
+  installs.** The three skills were held byte-identical, so ZCode's — which
+  fires neither `SessionEnd` nor `SubagentStop` — said a stop hook records the
+  session and a hook reads a subagent's final message, and all three called
+  `mem_stats`, `mem_delete` and `mem_merge_projects` deferred and reachable
+  through `ToolSearch` when the `agent` profile does not install them. On ZCode
+  the skill now says `mem_session_summary` is the only thing that records the
+  session and asks the agent to save a subagent's `## Key Learnings:` itself;
+  every skill names the admin tools as not installed and gives
+  `leteo setup <agent> --tools=agent,admin` (#431).
+- **A consolidation leaves one holder of a topic key, and `mem_update` refuses
+  a key another memory holds.** `doctor`'s topic-key check counted superseded
+  memories, so consolidating duplicates — what the memory protocol recommends —
+  left a store `doctor` called unhealthy. `mem_update` wrote a new `topic_key`
+  or `project` without looking for a holder, putting two live memories under
+  one key and leaving one unreachable by it. A superseded memory is no longer a
+  holder, the merges report the count `doctor` reports, and an update onto a
+  held key is refused with `topic_key_held` and the holder's id (#433).
+- **`doctor --repair` reports what its repairs did, and repairs only the check
+  named.** The spool drain's count of captures it deleted was discarded, so
+  `hook_spool: ok` printed over a capture just removed, and the vector pass
+  reported `embedded: 0` on a machine with no model whatever the store needed.
+  The JSON now carries `spool` (`dropped`, `dropped_reasons`, `remaining`) and
+  `vectors` (`embedded`, `without_vector`, `reason`). `--check <code> --repair`
+  runs only that check's repairs, where it used to run all seven and rebuild
+  three full-text indexes for a question about the spool (#432).
+- **An empty search's "elsewhere" count is what widening the project would
+  find.** To say how many matches other projects held, `mem_search` and `leteo
+  search` ran the whole search again without the project — prefix, substring,
+  nearest and semantic stages — and kept only the count, so the question paid
+  for every stage twice and the number counted guesses `--all-projects` would
+  not return. The count now comes from the strict lexical pass alone, under the
+  caller's own limit (#420).
+- **An imported or adopted memory goes through the rules every other write
+  door applies.** `import` stored a session summary with its `<private>` span,
+  a title whose newline became a second bullet in a listing, a relation
+  confidence of `7.5`, and a relative directory the drift check then resolved
+  against wherever the reader stood. Adopting an Engram store copied rows
+  verbatim, bodies over the published bound included. Both now pass titles,
+  bodies, summaries, prompts, relation texts and directories through the
+  normalisers the local and replicated doors use, a confidence outside zero and
+  one is stored as none, and an adopted memory's hash describes the body that is
+  kept (#412, #505).
+- **A capture left claimed by a killed hook is replayed and counted.** A hook
+  killed between claiming a spool entry and removing its marker left the only
+  copy of a subagent's learnings under a name the next drain never read,
+  `doctor` did not count and the sweep deleted after seven days. A drain now
+  returns the claims of processes that no longer exist, and any claim older
+  than a minute, and replays them, leaving a live process's claim alone;
+  `doctor` counts a claimed entry as waiting (#414).
+- **A replayed capture is filed where its session lives.** A `subagent-stop`
+  capture spooled while the store was busy carried the project guessed from the
+  folder, and the replay stored the learnings under it while the session stayed
+  under its own — one conversation split across two names. The replay now
+  applies the two resolutions the live path does: a guess gives way to the
+  project the directory recorded, and an existing session's project wins.
+  Entries written before this keep their recorded project (#413).
+- **A project merge leaves a spelling that is its own project alone.** Merging
+  `my-app` also folded `my_app` and `my app`, rewrote their rows and
+  un-enrolled them from replication, although everywhere else they are
+  distinct projects, and the reply named only the name typed. A variant
+  spelling is folded only when it is not a live project — enrolled, or owning a
+  session, a prompt or a live memory — `sources_merged` names every project the
+  merge moves, and `projects consolidate`'s preview reads the same decision
+  (#428).
+- **A paused project no longer stops every other project replicating.** The
+  client pushed every enrolled project in one batch, the cloud refuses a batch
+  whole, and the peer took the refusal as the target's, backed off to the
+  maximum and never reached the pull: every project offline in both directions,
+  with one reason printed. Each project is now pushed on its own and a refusal
+  holds back only that one, a new local write does not erase it, the pull runs
+  whether or not the push succeeded, and `leteo cloud status`, `cloud sync` and
+  the dashboard name each project as `refused`, `pending` or `current` (#434).
+- **A session that records no directory replicates.** The local store blanks a
+  session's directory on purpose, and the server's codec refused the upsert
+  carrying it while the push validator accepted it: the server answered `400`
+  on every attempt, and because the refused row headed every batch the machine
+  stopped replicating in both directions. The empty directory is accepted, and
+  the push validator calls the codec instead of keeping a second copy of its
+  rules (#425).
+- **A hard delete wins over a peer's older upsert.** The apply path read the
+  deletion tombstone only for a memory's versions, so a peer wrote the redacted
+  journal entry back as a blank live memory, a peer still editing it pushed the
+  full text back, and when the session had gone with the delete the insert
+  failed its foreign key and stopped every later pull. An upsert naming a
+  hard-deleted memory is now dropped (#411).
+- **A cloud pull can no longer pass a mutation still being committed.**
+  Sequence numbers were drawn at insert and transactions committed in any
+  order, so a short push that committed before a long one moved a puller's
+  cursor past rows the long push had numbered, and those rows were never
+  pulled while sync reported healthy. Every insert now takes a
+  transaction-scoped advisory lock before drawing its first number, so commit
+  order is sequence order (#409).
+- **A cloud pull receives only the projects the peer replicates.** The pull
+  asked for the journal with no project, so a peer with a `*` token that had
+  enrolled one project received every project its token could read, including
+  ones kept off that machine on purpose. The request names the peer's
+  projects, the server narrows the page to those within the grant, and the
+  client refuses a pulled mutation outside the list in case an older server
+  ignores it (#408).
+- **A push whose commit outcome is unknown is no longer told to retry.** The
+  cloud server answered a lost commit, and a push still committing when the
+  25-second request deadline fired, with `503` and `Retry-After`; the insert
+  deduplicates nothing, so a client that followed the header appended the batch
+  twice. Both now answer `409` with `commit_outcome_unknown` and no
+  `Retry-After`. The insert runs under what is left of the deadline counted
+  from the request's arrival, less a second for the answer, and a push that
+  spent its budget waiting for a slot is answered `busy` before anything is
+  written (#400, #520, #525).
 - **A timestamp with a `T` and no zone is read as the instant it names.** A
   pulled prompt carrying `2026-11-24T22:05:00` stayed raw and was compared as
   text against the space-separated timestamps this store writes; `T` sorts above
@@ -99,7 +491,7 @@ All notable changes to Leteo are documented in this file.
   would be on its own. A key that arrives before a copy keeps its place ahead of
   it, a lone key is still its key, a held character beside pasted text is typed
   rather than run as a command, and a Backspace or a Ctrl chord queued with a
-  pasted block acts after the text lands (#529, #675).
+  pasted block acts after the text lands (#457, #529, #675).
 
 - **The command line describes what it does, and refuses what it cannot.** The
   documented `session-start` example was missing its required `--directory`, and
@@ -517,7 +909,7 @@ All notable changes to Leteo are documented in this file.
   holds such a row, answering the refusal with the detected project, the reason
   and the recovery token settles it: the other project's sessions keep their
   project and their memories and stop being counted as that directory's
-  history, so the question is not asked again.
+  history, so the question is not asked again (#490, #535).
 
 ## [0.5.0] - 2026-11-22
 

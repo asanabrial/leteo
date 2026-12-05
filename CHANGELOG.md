@@ -4,6 +4,21 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-05
+
+The binary is the same as 0.6.0's. This release exists so that the version
+reaches the MCP registry, which 0.6.0 did not. There is no schema change:
+upgrading from 0.6.0 needs nothing, and from 0.5.0 the 0.6.0 notes apply.
+
+### Fixed
+
+- **A release reaches the MCP registry again.** mcp-publisher 1.8.16 prints
+  its `--version` line on standard error, and the release's install step read
+  only standard output. It found an empty answer and refused the genuine
+  binary, so 0.6.0 reached crates.io, npm, winget and GHCR but left the MCP
+  registry on 0.5.0. The step now reads both streams, and its check imitates
+  the line the real binary printed, on the stream it used (#729).
+
 ## [0.6.0] - 2026-12-05
 
 Search, the per-prompt hint and conflict checks answer from the words that

@@ -1764,7 +1764,7 @@ impl Store {
         // and took the query from 5.3ms to 9.4ms, on the one path that runs
         // before every single thing the user types.
         let words = normalize::prompt_terms(prompt);
-        if normalize::fts_any_of(&words).is_empty() {
+        if words.len() < super::MIN_PROMPT_TERMS || normalize::fts_any_of(&words).is_empty() {
             return Ok(Vec::new());
         }
         // The words that could say what the prompt is about, as against the

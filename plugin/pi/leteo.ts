@@ -97,8 +97,6 @@ const MCP_TOOL_PREFIX = `mcp__${MCP_SERVER}__`
  */
 const SUBAGENT_TOOLS = new Set(["subagent", "task"])
 
-/** Prompts this short are not worth persisting. */
-const MIN_PROMPT_LENGTH = 10
 /** Tool output this short cannot hold a learnings section. */
 const MIN_CAPTURE_LENGTH = 50
 /** A hook must never delay the user's turn; it is killed past this. */
@@ -429,7 +427,9 @@ export default async function leteo(pi: ExtensionAPI) {
     // that no longer held it.
     const prompt = event.prompt?.trim() ?? ""
     let hint = ""
-    if (id && source !== "extension" && prompt.length > MIN_PROMPT_LENGTH) {
+    // How short a prompt may be before the hint stays silent is the binary's
+    // decision (`MIN_PROMPT_TERMS`), so every host answers "ok" the same way.
+    if (id && source !== "extension" && prompt) {
       hint = additionalContext(
         await runHook("user-prompt-submit", { session_id: id, cwd: ctx.cwd, prompt, transient_hints: true }),
       )

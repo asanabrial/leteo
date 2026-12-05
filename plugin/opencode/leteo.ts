@@ -50,8 +50,6 @@ const LETEO_TOOLS = new Set([
   "mem_update",
 ])
 
-/** Prompts shorter than this are not worth persisting. */
-const MIN_PROMPT_LENGTH = 10
 /** Tool output shorter than this cannot hold a learnings section. */
 const MIN_CAPTURE_LENGTH = 50
 /** A hook must never delay the user's turn; it is killed past this. */
@@ -334,11 +332,13 @@ export const Leteo: Plugin = async (ctx) => {
       const content =
         text ||
         (summary ? `${summary.title ?? ""}\n${summary.body ?? ""}`.trim() : "")
-      // Dropped before the length check: a hint belongs to the turn the hook
-      // evaluated, and a short prompt the hook never sees would otherwise
-      // carry the previous turn's hint into its own.
+      // Dropped before the empty check: a hint belongs to the turn the hook
+      // evaluated, and a prompt the hook never sees would otherwise carry the
+      // previous turn's hint into its own. How short a prompt may be before
+      // the hint stays silent is the binary's decision (`MIN_PROMPT_TERMS`),
+      // so every host answers "ok" the same way.
       hints.delete(sessionID)
-      if (content.length <= MIN_PROMPT_LENGTH) return
+      if (!content) return
 
       await ensureSession(sessionID)
       const hint = additionalContext(

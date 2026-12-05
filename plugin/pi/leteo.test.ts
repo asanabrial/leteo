@@ -282,13 +282,13 @@ test("before_agent_start appends the protocol, the tool names, the opening conte
 
     const second = { appendSystemPrompt: "" }
     await pi.handlers.get("before_agent_start")!(
-      { type: "before_agent_start", prompt: "short", systemPrompt: "base", systemPromptOptions: second },
+      { type: "before_agent_start", prompt: "  ", systemPrompt: "base", systemPromptOptions: second },
       context(),
     )
     assert.ok(second.appendSystemPrompt.startsWith("## Leteo Persistent Memory"))
     assert.ok(!second.appendSystemPrompt.includes("OPENING CONTEXT"), "the opening context is handed over once")
     assert.ok(!second.appendSystemPrompt.includes("RECALL HINT"), "a prompt the hook never saw carries no hint")
-    assert.equal(hooks(h, "user-prompt-submit").length, 1, "a prompt of ten characters or fewer is not kept")
+    assert.equal(hooks(h, "user-prompt-submit").length, 1, "an empty prompt is not sent to the binary")
   } finally {
     h.cleanup()
   }

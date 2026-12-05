@@ -3316,6 +3316,53 @@ fn the_second_hint_of_a_session_carries_a_shorter_header() {
     );
 }
 
+/// A prompt of one searchable word gets no hint and is not recorded as shown.
+///
+/// The memory below is the one the word `storage` picks out of the store: its
+/// title carries the word and fourteen others mention it once in a long body.
+/// Asked as one word, the hint says nothing; asked as a question, the same
+/// memory is named. That second answer is also what shows the one-word prompt
+/// wrote no shown id, since a memory recorded as shown is not named again.
+#[test]
+fn a_one_word_prompt_gets_no_hint_and_marks_nothing_shown() {
+    let (temp, mut store) = store();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    for index in 0..14 {
+        store
+            .add_observation(memory(
+                &format!("Rendering note {index}"),
+                &format!(
+                    "A long note about the renderer, frame pacing and shaders, number {index}, \
+                     which mentions storage once in passing and is otherwise about drawing"
+                ),
+            ))
+            .unwrap();
+    }
+    let answer = store
+        .add_observation(memory(
+            "Storage moved to SQLite",
+            "The storage layer is one SQLite file, chosen for being local-first",
+        ))
+        .unwrap()
+        .observation;
+
+    let ask = |store: &mut Store, words: &str| {
+        let mut prompt = payload.clone();
+        prompt.prompt = words.to_owned();
+        run(store, HookEvent::UserPromptSubmit, &prompt)
+            .unwrap()
+            .additional_context
+    };
+    assert!(
+        ask(&mut store, "storage").is_none(),
+        "one searchable word is below the minimum"
+    );
+    let asked = ask(&mut store, "where does storage live?")
+        .expect("a question with a subject is still answered");
+    assert!(asked.contains(&format!("- #{}", answer.id)), "{asked}");
+}
+
 /// A host that drops the hint after its turn is not told the memory was shown.
 ///
 /// Pi and OpenCode put the hint in the system prompt of one run. Recorded as

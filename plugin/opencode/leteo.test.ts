@@ -208,8 +208,12 @@ test("what the per-prompt hook named reaches the model on every step of that tur
     await prompt("Which storage engine did we choose?")
     assert.ok((await system()).includes("RECALL HINT"))
     await prompt("ok")
-    assert.ok(!(await system()).includes("RECALL HINT"), "a prompt too short for the hook drops the old hint")
-    assert.equal(calls().filter((call) => call.event === "user-prompt-submit").length, 3)
+    assert.ok(!(await system()).includes("RECALL HINT"), "a short prompt the binary answers with nothing drops the old hint")
+    assert.equal(
+      calls().filter((call) => call.event === "user-prompt-submit").length,
+      4,
+      "a short prompt reaches the binary, which decides how short is too short",
+    )
   })
 })
 

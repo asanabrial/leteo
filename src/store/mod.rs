@@ -55,6 +55,31 @@ use crate::{
 /// English, which no threshold can fix.
 pub(crate) const RECALL_MARGIN: f64 = 1.6;
 
+/// How many searchable words a prompt needs before the hint searches at all.
+///
+/// A one-word prompt is an acknowledgement or a command far more often than a
+/// question: "dale", "continua", "hecho", "/login". It still ran the search,
+/// and two common words clear a relative bar that means nothing for them. On
+/// 2026-12-04, 120 real typed prompts of one or two searchable words, drawn
+/// from a copy of a store in daily use and labelled before any of this ran by
+/// the run that measured it (checked by nobody else), were replayed through
+/// the prompt hook on that copy, cut back to each prompt's time:
+///
+/// ```text
+///                     hint on the 109     bytes on       prompts with a subject
+///                     with no subject     those 109      silenced where it spoke
+///   no minimum (was)        30              8,613                 -
+///   two                     22              6,532                 0
+///   three                    0                  0                 5
+/// ```
+///
+/// Three silences every prompt of two words, and five of those had a subject
+/// the hint was answering, some of them rightly: "son 22 o 19 herramientas?"
+/// named the memory that counts them. Two loses none of the eleven labelled
+/// subjects, which is the bar this was chosen by, and drops a quarter of what
+/// the hint said to prompts that asked for nothing.
+pub(crate) const MIN_PROMPT_TERMS: usize = 2;
+
 /// The looser bar the typed-search fallback keeps.
 ///
 /// Only `nearest_observations` reads it. The per-prompt hint is decided by

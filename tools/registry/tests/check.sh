@@ -78,13 +78,16 @@ EOF
 chmod +x "$T/bin/sha256sum"
 
 # Builds an archive whose extracted `mcp-publisher` prints $2 when asked for its
-# version, and records its path in $1.
+# version, and records its path in $1. The line is the one 1.8.16 printed on the
+# v0.6.0 release, and it goes to standard error as there: that binary writes it
+# through Go's `log`, and a stand-in that answered on standard output let a
+# script reading only that stream pass here and refuse the genuine binary.
 fixture() {
     rm -rf "$T/pkg"
     mkdir -p "$T/pkg"
     cat > "$T/pkg/mcp-publisher" <<EOF
 #!/bin/sh
-printf '%s\n' 'mcp-publisher version $2'
+printf '%s\n' '2026/12/05 05:50:06 mcp-publisher $2 (commit: a21a32bd7d58e217c8099996bfa19bfabf08e4d2, built: 2026-11-23T13:49:47Z)' >&2
 EOF
     chmod +x "$T/pkg/mcp-publisher"
     tar -czf "$1" -C "$T/pkg" mcp-publisher
@@ -161,7 +164,7 @@ do
     archive="mcp-publisher_$(printf '%s' "$PLATFORM" | tr '/' '_').tar.gz"
     grep -q "$archive: OK" "$T/stdout" ||
         fail "a recorded digest on $PLATFORM: the digest check did not report OK"
-    grep -q "mcp-publisher version $VERSION" "$T/stdout" ||
+    grep -q "mcp-publisher $VERSION (commit:" "$T/stdout" ||
         fail "a recorded digest on $PLATFORM: the version was not printed"
     [ -x "$T/work/mcp-publisher" ] || fail "a recorded digest on $PLATFORM: mcp-publisher was not extracted"
 done

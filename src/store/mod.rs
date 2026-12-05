@@ -1645,6 +1645,9 @@ mod projects;
 
 mod relations;
 
+mod uses;
+pub use uses::{MEMORY_USE_RETENTION_DAYS, MemoryUseKind};
+
 pub(crate) mod semantic_stage;
 
 mod replication;

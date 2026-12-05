@@ -16,6 +16,7 @@ mod semantic;
 mod sessions;
 mod stems;
 mod tombstones;
+mod uses;
 mod versions;
 
 /// A store whose default test project replicates.
@@ -202,6 +203,10 @@ const EXPECTED_COLUMNS: &[(&str, &[&str])] = &[
             "source_key",
             "vector",
         ],
+    ),
+    (
+        "memory_uses",
+        &["id", "session_id", "observation_id", "kind", "used_at"],
     ),
 ];
 

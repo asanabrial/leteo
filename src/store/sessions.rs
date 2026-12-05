@@ -873,6 +873,7 @@ impl Store {
             result.observations_deleted += 1;
         }
         if hard_delete {
+            uses::delete_session_memory_uses_tx(&tx, id)?;
             tx.execute("DELETE FROM observations WHERE session_id = ?1", [id])?;
         } else {
             tx.execute(

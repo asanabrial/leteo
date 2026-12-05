@@ -63,9 +63,10 @@ pub(super) const BASELINE_NORMALIZE_SQL: &str =
 ///   0027_session_declared.sql           <- whether a caller opened a session on purpose
 ///   0028_session_remote.sql             <- the repository a session was opened in
 ///   0029_full_text_follows_the_words.sql <- an update that changes no indexed column
+///   0030_memory_uses.sql                <- which memories a session used, as ids
 /// ```
 ///
-/// The next number is 30 rather than 2 because 2 through 17 are spent history
+/// The next number is 31 rather than 2 because 2 through 17 are spent history
 /// and are refused rather than migrated; `LAST_PRE_RELEASE_VERSION` owns that
 /// band and says why.
 ///
@@ -102,7 +103,11 @@ pub(super) const MIGRATIONS: &[(i32, Migration)] = &[
     (27, Migration::Rust(SESSION_DECLARED, session_declared)),
     (28, Migration::Rust(SESSION_REMOTE, session_remote)),
     (29, Migration::Sql(FULL_TEXT_FOLLOWS_THE_WORDS)),
+    (30, Migration::Sql(MEMORY_USES)),
 ];
+
+/// Migration 30: the memories a session used, as ids, kept on this machine only.
+pub(super) const MEMORY_USES: &str = include_str!("../../migrations/0030_memory_uses.sql");
 
 /// Migration 29: the two full-text update triggers fire on a change to the
 /// columns their index carries, not on every write to the row.
@@ -264,7 +269,7 @@ pub(super) enum Migration {
 /// What raising it past them does *not* do is make them migratable: see
 /// `LAST_PRE_RELEASE_VERSION` and the refusal in `migrate`. They stop being
 /// ambiguous and stay refused.
-pub(crate) const SCHEMA_VERSION: i32 = 29;
+pub(crate) const SCHEMA_VERSION: i32 = 30;
 
 /// The highest number stamped by the numbering that predates any release.
 ///

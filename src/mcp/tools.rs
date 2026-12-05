@@ -535,7 +535,7 @@ impl LeteoMcpServer {
         &self,
         Parameters(params): Parameters<SearchParams>,
     ) -> Result<Json<SearchOutput>, CallToolResult> {
-        let store = self.lock_store()?;
+        let mut store = self.lock_store()?;
         let fallback = (!params.all_projects)
             .then(|| self.read_project(&store))
             .flatten();
@@ -568,6 +568,8 @@ impl LeteoMcpServer {
             .search_with_more_and_corrections(&params.query, search_options.clone())
             .map_err(store_error)?;
         let clamped = more && results.len() >= cap;
+        let page: Vec<i64> = results.iter().map(|result| result.observation.id).collect();
+        store.record_memory_uses("", &page, crate::store::MemoryUseKind::Search);
         let named: Vec<String> = results
             .iter()
             .map(|result| result.observation.sync_id.clone())
@@ -631,8 +633,9 @@ impl LeteoMcpServer {
         &self,
         Parameters(params): Parameters<GetObservationParams>,
     ) -> Result<Json<ObservationResultOutput>, CallToolResult> {
-        let store = self.lock_store()?;
+        let mut store = self.lock_store()?;
         let observation = store.get_observation(params.id).map_err(store_error)?;
+        store.record_memory_uses("", &[observation.id], crate::store::MemoryUseKind::Fetch);
         let versions = if params.include_history {
             store
                 .observation_versions(&observation.sync_id)

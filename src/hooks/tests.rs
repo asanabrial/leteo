@@ -5813,3 +5813,86 @@ fn a_repository_whose_name_another_one_holds_opens_under_its_own_name() {
         "the session says which repository it was opened in, so the next one is told apart"
     );
 }
+
+#[test]
+fn a_hint_leaves_the_ids_it_named_as_uses() {
+    let (temp, mut store) = store();
+    run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+    let named = store
+        .add_observation(AddObservation {
+            session_id: "agent-session".to_owned(),
+            kind: "bugfix".to_owned(),
+            title: "Fixed the paginated closing verification".to_owned(),
+            content: "pagination broke the closing verification step".to_owned(),
+            tool_name: None,
+            project: Some("hook-project".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap()
+        .observation;
+    // The hint only speaks for what stands out, so the store needs the
+    // ordinary company a real one has.
+    for n in 1..=6 {
+        store
+            .add_observation(AddObservation {
+                session_id: "agent-session".to_owned(),
+                kind: "bugfix".to_owned(),
+                title: format!("Unrelated change {n}"),
+                content: format!("the step was changed again for reason {n}"),
+                tool_name: None,
+                project: Some("hook-project".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap();
+    }
+
+    let mut asked = input(temp.path());
+    asked.prompt = "the paginated closing verification is broken".to_owned();
+    let hit = run(&mut store, HookEvent::UserPromptSubmit, &asked).unwrap();
+    assert!(
+        hit.additional_context
+            .as_deref()
+            .is_some_and(|hint| hint.contains("Fixed the paginated closing verification")),
+        "{:?}",
+        hit.additional_context
+    );
+
+    assert_eq!(
+        store.memory_use_rows(),
+        vec![("agent-session".to_owned(), named.id, "hint".to_owned())]
+    );
+}
+
+#[test]
+fn a_session_start_prunes_the_uses_older_than_the_window() {
+    let (temp, mut store) = store();
+    let ago = |days: i64| {
+        crate::timestamp::format((chrono::Utc::now() - chrono::Duration::days(days)).naive_utc())
+    };
+    for (id, used_at) in [
+        (1, ago(crate::store::MEMORY_USE_RETENTION_DAYS + 1)),
+        (2, ago(crate::store::MEMORY_USE_RETENTION_DAYS - 1)),
+    ] {
+        store
+            .connection()
+            .execute(
+                "INSERT INTO memory_uses (session_id, observation_id, kind, used_at)
+                 VALUES ('', ?1, 'search', ?2)",
+                rusqlite::params![id, used_at],
+            )
+            .unwrap();
+    }
+
+    run(&mut store, HookEvent::SessionStart, &input(temp.path())).unwrap();
+
+    let kept: Vec<i64> = store
+        .memory_use_rows()
+        .into_iter()
+        .map(|(_, id, _)| id)
+        .collect();
+    assert_eq!(kept, vec![2]);
+}

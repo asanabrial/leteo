@@ -11224,3 +11224,41 @@ fn a_save_in_a_repository_whose_name_is_taken_is_filed_under_its_owner() {
         "github.com/otra/api"
     );
 }
+
+#[test]
+fn a_search_and_a_fetch_each_leave_their_ids_as_uses() {
+    let (_temp, server) = seeded_for_trimmed_replies();
+    let found = search_payload(&server, json!({ "query": "retry budget" }));
+    let page: Vec<i64> = found["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|result| result["id"].as_i64().unwrap())
+        .collect();
+    assert!(!page.is_empty(), "{found}");
+
+    let fetched = page[0];
+    server
+        .mem_get_observation(Parameters(
+            serde_json::from_value(json!({ "id": fetched })).unwrap(),
+        ))
+        .unwrap();
+
+    let rows = server.lock_store().unwrap().memory_use_rows();
+    let of_kind = |kind: &str| -> Vec<i64> {
+        rows.iter()
+            .filter(|(_, _, found)| found == kind)
+            .map(|(_, id, _)| *id)
+            .collect()
+    };
+    let mut searched = of_kind("search");
+    searched.sort_unstable();
+    let mut expected = page.clone();
+    expected.sort_unstable();
+    assert_eq!(searched, expected, "{rows:?}");
+    assert_eq!(of_kind("fetch"), vec![fetched], "{rows:?}");
+    assert!(
+        rows.iter().all(|(session, _, _)| session.is_empty()),
+        "neither call resolves a session: {rows:?}"
+    );
+}

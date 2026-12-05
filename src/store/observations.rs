@@ -1731,6 +1731,7 @@ impl Store {
         let deleted_at = sqlite_now();
         if hard_delete {
             tx.execute("DELETE FROM observations WHERE id = ?1", [id])?;
+            super::uses::delete_memory_uses_tx(&tx, id)?;
             orphan_relations_tx(&tx, &observation.sync_id)?;
             erase_hard_deleted_observation_tx(&tx, &observation.sync_id)?;
         } else {

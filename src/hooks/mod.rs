@@ -853,6 +853,7 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                 &mut outcome,
             );
             sweep_stale_nudges(store);
+            store.prune_memory_uses();
             let mut context = if input.without_directive {
                 String::new()
             } else {
@@ -1112,6 +1113,13 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             } else {
                 prompt_recall(store, &input.prompt, &project, &state)
             };
+            if let Some(recall) = &recall {
+                store.record_memory_uses(
+                    &session_id,
+                    &recall.shown,
+                    crate::store::MemoryUseKind::Hint,
+                );
+            }
             outcome.additional_context = recall.as_ref().map(|recall| recall.context.clone());
             // Not on a host that drops the hint after the turn: what it was
             // told is gone by the next prompt, and the header sentence with it.

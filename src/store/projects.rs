@@ -717,6 +717,7 @@ impl Store {
             result.observations_deleted += 1;
         }
         if hard_delete {
+            uses::delete_project_memory_uses_tx(&tx, &project)?;
             tx.execute(
                 "DELETE FROM observations WHERE ifnull(project, '') = ?1",
                 [&project],

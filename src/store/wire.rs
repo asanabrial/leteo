@@ -581,6 +581,7 @@ fn apply_observation_delete_tx(
         orphan_relations_tx(tx, &payload.sync_id)?;
         crate::store::observations::erase_hard_deleted_observation_tx(tx, &payload.sync_id)?;
         tx.execute("DELETE FROM observations WHERE id = ?1", [id])?;
+        crate::store::uses::delete_memory_uses_tx(tx, id)?;
     } else {
         let deleted_at = payload
             .deleted_at

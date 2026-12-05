@@ -1055,8 +1055,29 @@ fn a_prompt_matching_only_zero_weight_columns_names_nothing() {
             ))
             .unwrap();
     }
+    let policy = store
+        .add_observation(observation(
+            "s1",
+            "Error budget policy",
+            "a wave that spends its error budget halts the next one",
+        ))
+        .unwrap()
+        .observation;
 
-    for prompt in ["discovery", "leteo", "discovery leteo"] {
+    // The positive control: words in a weighted column still pick a memory
+    // out, so the silence below is the filter's and not a hint that says
+    // nothing to anybody.
+    let named: Vec<i64> = store
+        .prompt_matches("error budget", "leteo", 3)
+        .unwrap()
+        .into_iter()
+        .map(|memory| memory.id)
+        .collect();
+    assert!(named.contains(&policy.id), "{named:?}");
+
+    // Two words each, because one word is below `MIN_PROMPT_TERMS` and would be
+    // silent whatever the columns were.
+    for prompt in ["discovery leteo", "leteo discovery"] {
         let named: Vec<String> = store
             .prompt_matches(prompt, "leteo", 3)
             .unwrap()

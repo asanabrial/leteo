@@ -5850,7 +5850,10 @@ fn a_hint_leaves_the_ids_it_named_as_uses() {
             .unwrap();
     }
 
+    // Asked from a session other than the one the memories were saved in, so
+    // the row can only carry this id if it came from the hook's own input.
     let mut asked = input(temp.path());
+    asked.session_id = "prompting-session".to_owned();
     asked.prompt = "the paginated closing verification is broken".to_owned();
     let hit = run(&mut store, HookEvent::UserPromptSubmit, &asked).unwrap();
     assert!(
@@ -5863,7 +5866,7 @@ fn a_hint_leaves_the_ids_it_named_as_uses() {
 
     assert_eq!(
         store.memory_use_rows(),
-        vec![("agent-session".to_owned(), named.id, "hint".to_owned())]
+        vec![("prompting-session".to_owned(), named.id, "hint".to_owned())]
     );
 }
 

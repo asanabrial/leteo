@@ -607,6 +607,104 @@ fn a_session_id_past_its_bound_is_refused_by_session_start() {
     );
 }
 
+/// A listing carries what an agent can act on from it, and the record keeps
+/// the rest.
+///
+/// The memory here carries a prompt link, a session and the default scope.
+/// `mem_search` and `mem_context` used to send every one of them, plus the
+/// memory's `sync_id`; no tool takes any of them back, and `mem_context` is the
+/// reply a session opens with. `mem_get_observation` still answers with the
+/// whole record. A save names its candidates once, in `candidates`, rather
+/// than again in three fields that restated the first of them.
+#[test]
+fn listings_and_saves_carry_no_field_no_tool_takes_back() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let id = {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("lean", "leteo", "C:/workspace")
+            .unwrap();
+        store
+            .add_observation(AddObservation {
+                session_id: "lean".to_owned(),
+                kind: "decision".to_owned(),
+                title: "Keyset pagination for the orders list".to_owned(),
+                content: "A cursor makes page N cost what page 1 costs.".to_owned(),
+                tool_name: None,
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: Some("prompt-lean".to_owned()),
+            })
+            .unwrap()
+            .observation
+            .id
+    };
+    let dropped = [
+        "sync_id",
+        "session_id",
+        "prompt_sync_id",
+        "project",
+        "scope",
+    ];
+
+    let searched = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({ "query": "keyset pagination", "project": "leteo" }))
+                .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let hit = serde_json::to_value(&searched.results[0].observation).unwrap();
+    assert_eq!(hit["id"], json!(id));
+    let context = server
+        .mem_context(Parameters(
+            serde_json::from_value(json!({ "project": "leteo" })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let entry = serde_json::to_value(&context.observations[0]).unwrap();
+    assert_eq!(entry["id"], json!(id));
+    for (surface, row) in [("mem_search", &hit), ("mem_context", &entry)] {
+        for field in dropped {
+            assert!(row.get(field).is_none(), "{surface} sends {field}: {row}");
+        }
+    }
+
+    let whole = server
+        .mem_get_observation(Parameters(
+            serde_json::from_value(json!({ "id": id })).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let record = serde_json::to_value(&whole).unwrap();
+    assert_eq!(
+        record["observation"]["prompt_sync_id"],
+        json!("prompt-lean"),
+        "the whole record keeps what a listing leaves out: {record}"
+    );
+
+    let saved = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "lean",
+                "title": "Keyset pagination for the orders list, again",
+                "content": "A cursor makes page N cost what page 1 costs, as decided.",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let reply = serde_json::to_value(&saved).unwrap();
+    for field in ["judgment_required", "judgment_status", "judgment_id"] {
+        assert!(
+            reply.get(field).is_none(),
+            "mem_save sends {field}: {reply}"
+        );
+    }
+    assert!(reply.get("candidates").is_some(), "{reply}");
+}
+
 #[test]
 fn listings_preview_the_body_and_only_mem_get_observation_returns_it_whole() {
     let (_temp, server) = test_server(McpOptions::default());
@@ -9335,10 +9433,31 @@ fn mem_context_does_not_grow_past_the_size_setting() {
         crate::settings::ContextSize::Full.tool_bytes(),
         "the applied value is the setting's own budget"
     );
+    // The same answer, less whatever the report itself displaced: the clamp is
+    // carried inside the budget it reports, so at a boundary it can cost the
+    // last listed title. What it can never do is add one, which is what a
+    // ceiling that honoured the call's larger number would do.
+    assert!(
+        serde_json::to_string(&asked).unwrap().len()
+            <= crate::settings::ContextSize::Full.tool_bytes(),
+        "the clamped answer fits the setting's budget"
+    );
+    let ids = |lines: &[MemoryLineOutput]| lines.iter().map(|line| line.id).collect::<Vec<_>>();
+    let detailed = |hits: &[SearchHit]| hits.iter().map(|hit| hit.id).collect::<Vec<_>>();
     assert_eq!(
-        serde_json::to_string(&asked).unwrap(),
-        serde_json::to_string(&natural).unwrap(),
-        "a byte_limit above the size setting changes nothing but the report"
+        detailed(&asked.observations),
+        detailed(&natural.observations)
+    );
+    let (asked_listed, natural_listed) =
+        (ids(&asked.also_remembered), ids(&natural.also_remembered));
+    assert!(
+        natural_listed.starts_with(&asked_listed),
+        "a byte_limit above the size setting adds nothing: {asked_listed:?} against {natural_listed:?}"
+    );
+    assert_eq!(
+        asked.memories_omitted - natural.memories_omitted,
+        natural_listed.len() - asked_listed.len(),
+        "every title the report displaced is counted as omitted"
     );
 }
 
@@ -9567,15 +9686,11 @@ fn a_candidate_from_a_trimmed_save_reply_can_still_be_judged() {
     };
     save("The passive capture hash was taken before the redaction ran");
     let second = save("The passive capture hash was taken before redaction");
-    assert!(second.judgment_required);
     let judgment_id = second
-        .judgment_id
-        .clone()
-        .expect("a save with candidates names the first to judge");
-    assert_eq!(
-        Some(&judgment_id),
-        second.candidates.first().map(|c| &c.judgment_id)
-    );
+        .candidates
+        .first()
+        .map(|candidate| candidate.judgment_id.clone())
+        .expect("a save with candidates names one to judge");
 
     let Json(judged) = server
         .mem_judge(Parameters(

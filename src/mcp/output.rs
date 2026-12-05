@@ -64,11 +64,8 @@ pub(super) struct SaveOutput {
     #[serde(flatten)]
     pub(super) project_context: ProjectEnvelope,
     pub(super) observation: SavedMemory,
-    pub(super) judgment_required: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) judgment_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) judgment_id: Option<String>,
+    /// The memories this one may conflict with, each with the `judgment_id`
+    /// `mem_judge` takes. Empty when there is nothing to judge.
     pub(super) candidates: Vec<CandidateOutput>,
     /// Set when the storage bound cut the body: what was stored is shorter than
     /// what was written and the tail was not kept, so the caller has to split
@@ -150,19 +147,11 @@ impl SaveOutput {
         candidates: Vec<Candidate>,
         project_context: ProjectEnvelope,
     ) -> Self {
-        let judgment_required = !candidates.is_empty();
-        let judgment_id = candidates
-            .first()
-            .map(|candidate| candidate.judgment_id.clone());
         Self {
             status: outcome_label(value.kind).to_owned(),
             hint: None,
             project_context,
             observation: value.observation.into(),
-            judgment_required,
-            judgment_status: judgment_required
-                .then(|| crate::store::JUDGMENT_STATUS_PENDING.to_owned()),
-            judgment_id,
             candidates: candidates.into_iter().map(Into::into).collect(),
             storage_truncation: None,
             title_storage_truncation: None,
@@ -1442,8 +1431,6 @@ pub(super) struct SearchHit {
     pub(super) last_seen_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) review_after: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) prompt_sync_id: Option<String>,
     /// `active`, `needs_review` or `deleted`. Absent when active.
     #[serde(default = "active_state", skip_serializing_if = "is_active_state")]
     pub(super) state: String,
@@ -1487,7 +1474,6 @@ impl SearchHit {
             duplicate_count: value.duplicate_count,
             last_seen_at: value.last_seen_at,
             review_after: value.review_after,
-            prompt_sync_id: value.prompt_sync_id,
             state: value.state,
             pinned: value.pinned,
             created_at: value.created_at,
@@ -1644,7 +1630,15 @@ pub(super) struct ContextOutput {
     /// caveats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
-    pub(super) observations: Vec<ObservationOutput>,
+    /// The newest few, with a preview, in the shape a search hit has.
+    ///
+    /// They were the whole record, which carried `sync_id` (no tool takes it),
+    /// `session_id` (mostly `manual-save-<project>`), the project the envelope
+    /// already names, the default scope, and the prompt's `sync_id`, on every
+    /// entry of the reply every session opens with. `SearchHit` is the shape
+    /// already argued down to what an agent can act on from a listing, and
+    /// `mem_get_observation` still returns the whole record.
+    pub(super) observations: Vec<SearchHit>,
     /// Everything behind the newest few, as an index rather than a recital.
     ///
     /// A memory's opening is almost never the answer: measured over 2,547
@@ -1817,6 +1811,7 @@ impl ContextOutput {
             .min(observations.len());
         let mut observations = observations;
         let listed = observations.split_off(detailed);
+        let envelope_project = envelope.project.project.clone();
         Self {
             project_context: envelope.project,
             count,
@@ -1831,7 +1826,7 @@ impl ContextOutput {
                     let caveats = said(&observation.sync_id);
                     let mut output = ObservationOutput::from(observation).preview();
                     output.caveats = caveats;
-                    output
+                    SearchHit::new(output, Some(&envelope_project))
                 })
                 .collect(),
             also_remembered: listed

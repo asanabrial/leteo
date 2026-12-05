@@ -99,7 +99,7 @@ def measure():
                     lang=memory["lang"],
                     contradicts=memory["contradicts"],
                     proposed=proposed,
-                    judgment_required=bool(reply.get("judgment_required")),
+                    judgment_required=bool(reply.get("candidates")),
                 )
             )
     finally:

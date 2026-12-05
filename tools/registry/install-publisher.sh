@@ -60,8 +60,10 @@ tar -xzf "$archive" mcp-publisher
 # The version was printed and compared with nothing, so a release that served a
 # different binary under the recorded tag would publish with the identity the
 # registry trusts. It is asserted here instead: the output is kept in the log,
-# and the run stops when it names another version.
-version="$(./mcp-publisher --version)"
+# and the run stops when it names another version. Both streams are read:
+# 1.8.16 prints the line through Go's `log`, on standard error, and reading
+# standard output alone refused the genuine binary on the v0.6.0 release.
+version="$(./mcp-publisher --version 2>&1)"
 printf '%s\n' "$version"
 found=""
 for token in $version; do

@@ -94,6 +94,7 @@ class Store:
         if "error" in raw or (raw.get("result") or {}).get("isError"):
             raise CannotRun(f"{tool} failed: {text[:300] or raw}")
         self.last_ms = dt * 1000
+        self.last_bytes = len(text.encode())
         return json.loads(text)
 
     def semantic(self, on):
@@ -108,7 +109,7 @@ class Store:
     def ask(self, project, query):
         reply = self.call(project, "mem_search", {"query": query, "limit": DEPTH})
         results = reply.get("results") or []
-        return [r["id"] for r in results], [bool(r.get("semantic")) for r in results], self.last_ms
+        return [r["id"] for r in results], [bool(r.get("semantic")) for r in results], self.last_ms, self.last_bytes
 
     def close(self):
         for server in self.servers.values():
@@ -197,8 +198,8 @@ def main():
                 store.semantic(on)
             answers = []
             for q in asked:
-                found, marked, ms = stores[q["store"]].ask(q["project"], q["q"])
-                answers.append(dict(found=found, marked=marked, ms=ms))
+                found, marked, ms, size = stores[q["store"]].ask(q["project"], q["q"])
+                answers.append(dict(found=found, marked=marked, ms=ms, size=size))
             passes[name] = answers
     finally:
         for store in stores.values():
@@ -211,6 +212,9 @@ def main():
         rows.append(dict(q, lex_rr=reciprocal_rank(lex["found"], q["target"]),
                          sem_rr=reciprocal_rank(sem["found"], q["target"]),
                          lex_empty=not lex["found"], sem_empty=not sem["found"],
+                         lex_hit3=q["target"] in lex["found"][:3], sem_hit3=q["target"] in sem["found"][:3],
+                         lex_rows=len(lex["found"]), sem_rows=len(sem["found"]),
+                         lex_bytes=lex["size"], sem_bytes=sem["size"],
                          added=sum(sem["marked"]), sem_ms=sem["ms"], lex_ms=lex["ms"]))
 
     if not any(r["added"] for r in rows):
@@ -234,7 +238,7 @@ def main():
         groups["HARD SET"].append(r)
 
     report = {}
-    print(f"{'':34} {'n':>5} {'lexical':>8} {'+stage':>8}   delta [95% CI]            empty->")
+    print(f"{'':34} {'n':>5} {'lexical':>8} {'+stage':>8}   delta [95% CI]            empty->   hit@3")
     worst = (0.0, "")
     order = ["HARD SET", "english paraphrase", "query in another language", "translated memories"]
     order += sorted(k for k in groups if k not in order)
@@ -245,8 +249,11 @@ def main():
         lex = sum(r["lex_rr"] for r in g) / len(g)
         sem = sum(r["sem_rr"] for r in g) / len(g)
         empties = (sum(r["lex_empty"] for r in g), sum(r["sem_empty"] for r in g))
-        report[name] = dict(n=len(g), lexical=lex, semantic=sem, delta=mean, low=low, high=high, empty=empties)
-        print(f"{name:34} {len(g):5} {lex:8.3f} {sem:8.3f}   {mean:+.3f} [{low:+.3f}, {high:+.3f}]   {empties[0]} -> {empties[1]}")
+        hit3 = (sum(r["lex_hit3"] for r in g), sum(r["sem_hit3"] for r in g))
+        report[name] = dict(n=len(g), lexical=lex, semantic=sem, delta=mean, low=low, high=high, empty=empties,
+                            hit3_lexical=hit3[0], hit3_semantic=hit3[1])
+        print(f"{name:34} {len(g):5} {lex:8.3f} {sem:8.3f}   {mean:+.3f} [{low:+.3f}, {high:+.3f}]   {empties[0]} -> {empties[1]}"
+              f"   {hit3[0]} -> {hit3[1]}")
         if name not in ("HARD SET", "english paraphrase", "query in another language", "translated memories"):
             worst = min(worst, (mean, name))
 
@@ -255,9 +262,16 @@ def main():
     for kind in sorted({r["kind"] for r in controls}):
         c = [r for r in controls if r["kind"] == kind]
         answered = (sum(not r["lex_empty"] for r in c), sum(not r["sem_empty"] for r in c))
-        report[kind] = dict(n=len(c), answered_lexical=answered[0], answered_semantic=answered[1])
+        # What a question nobody can answer costs the agent that asked it:
+        # the rows it is handed and the bytes of the reply they come in.
+        rows_per = (sum(r["lex_rows"] for r in c) / len(c), sum(r["sem_rows"] for r in c) / len(c))
+        bytes_per = (sum(r["lex_bytes"] for r in c) / len(c), sum(r["sem_bytes"] for r in c) / len(c))
+        report[kind] = dict(n=len(c), answered_lexical=answered[0], answered_semantic=answered[1],
+                            rows_lexical=rows_per[0], rows_semantic=rows_per[1],
+                            bytes_lexical=bytes_per[0], bytes_semantic=bytes_per[1])
         print(f"control {kind:14} n={len(c):4}  answered by the words {answered[0]:4}  with the stage {answered[1]:4}"
-              f"  (silence is correct here)")
+              f"  (silence is correct here)  rows/reply {rows_per[0]:.2f} -> {rows_per[1]:.2f}"
+              f"  bytes/reply {bytes_per[0]:.0f} -> {bytes_per[1]:.0f}")
 
     p = lambda xs, q: sorted(xs)[min(len(xs) - 1, int(q * len(xs)))]  # noqa: E731
     lex_ms, sem_ms = [r["lex_ms"] for r in rows], [r["sem_ms"] for r in rows]

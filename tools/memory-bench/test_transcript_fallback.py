@@ -1,0 +1,209 @@
+"""Self-checks for transcript_fallback.py: the deterministic half only.
+
+    cd tools/memory-bench && python3 -m unittest test_transcript_fallback
+
+Fixtures only. Nothing here opens a store, reads `~/.claude`, or starts a
+binary: the experiment itself is measured against copies by the script, and a
+scheduled test against the user's own data is what AGENTS.md rule 1 forbids.
+"""
+
+import pathlib
+import re
+import unittest
+
+import transcript_fallback as tf
+
+SOURCE = pathlib.Path(tf.__file__).resolve().parents[2] / "src" / "memory" / "normalize.rs"
+
+
+def record(kind="user", content=None, **extra):
+    row = {"type": kind, "sessionId": "s-1", "timestamp": "2026-01-01T00:00:00Z"}
+    if content is not None:
+        row["message"] = {"role": kind, "content": content}
+    row.update(extra)
+    return row
+
+
+class MessageText(unittest.TestCase):
+    def test_a_string_content_is_the_text(self):
+        self.assertEqual(tf.message_text(record(content="hello there")), "hello there")
+
+    def test_a_block_list_keeps_text_and_drops_tool_traffic(self):
+        content = [
+            {"type": "text", "text": "the prose"},
+            {"type": "tool_use", "id": "t1", "name": "bash", "input": {"command": "rm -rf /"}},
+            {"type": "tool_result", "tool_use_id": "t1", "content": "output nobody asked about"},
+            {"type": "thinking", "thinking": "internal monologue"},
+            {"type": "text", "text": "and the rest"},
+        ]
+        self.assertEqual(tf.message_text(record(content=content)), "the prose\nand the rest")
+
+    def test_a_non_message_record_carries_no_text(self):
+        self.assertIsNone(tf.message_text({"type": "mode", "sessionId": "s-1"}))
+        self.assertIsNone(tf.message_text({"type": "summary", "summary": "a summary"}))
+
+    def test_a_message_without_a_message_object_or_text_is_none(self):
+        self.assertIsNone(tf.message_text({"type": "user"}))
+        self.assertIsNone(tf.message_text(record(content=[{"type": "tool_result", "content": "x"}])))
+        self.assertIsNone(tf.message_text(record(content=[{"type": "text", "text": "   "}])))
+        self.assertIsNone(tf.message_text(record(content=42)))
+
+
+class Privacy(unittest.TestCase):
+    def test_private_spans_are_redacted_like_the_product(self):
+        self.assertEqual(tf.sanitise("before <PRIVATE>secret\nvalue</private> after"), "before [REDACTED] after")
+
+    def test_invisible_and_bidirectional_characters_are_removed(self):
+        self.assertEqual(tf.sanitise("a\u200bb\u202ec\ufeffd\U000e0041e"), "abcde")
+
+    def test_a_nul_becomes_a_space_because_fts5_cannot_index_it(self):
+        self.assertEqual(tf.sanitise("a\0b"), "a b")
+
+    def test_the_ranges_are_the_ones_the_product_strips(self):
+        # A copy of a rule is a second rule unless something holds the two
+        # together. `invisible()` is Rust, so the ranges are read back out of it.
+        text = SOURCE.read_text(encoding="utf-8")
+        start = text.index("fn invisible(character: char) -> bool {")
+        body = text[start:text.index("\n}\n", start)]
+        pairs = {
+            (int(low, 16), int(high, 16))
+            for low, high in re.findall(r"'\\u\{([0-9A-Fa-f]+)\}'\s*\.\.=\s*'\\u\{([0-9A-Fa-f]+)\}'", body)
+        }
+        endpoints = {code for pair in pairs for code in pair}
+        singles = {
+            (int(code, 16), int(code, 16))
+            for code in re.findall(r"'\\u\{([0-9A-Fa-f]+)\}'", body)
+            if int(code, 16) not in endpoints
+        }
+        self.assertTrue(pairs and singles, f"no ranges read out of {SOURCE}")
+        self.assertEqual(set(tf.INVISIBLE_RANGES), pairs | singles)
+
+
+class Scoping(unittest.TestCase):
+    def test_a_working_directory_matches_its_project(self):
+        self.assertTrue(tf.project_matches("/home/dev/repo/alpha-api", "alpha-api"))
+        self.assertTrue(tf.project_matches("/Users/x/alpha-api/src", "alpha-api"))
+        self.assertTrue(tf.project_matches("alpha-api", "alpha-api"))
+
+    def test_a_longer_directory_name_is_not_the_project(self):
+        self.assertFalse(tf.project_matches("/Users/x/repo/alpha-api-v2", "alpha-api"))
+        self.assertFalse(tf.project_matches("/Users/x/repo/beta-web", "alpha-api"))
+
+    def test_the_synthetic_corpus_projects_have_no_directory(self):
+        cwds = [
+            "/home/dev/repo/another-project",
+            "/home/dev/worktree/leteo~issue-736-transcript-fallback",
+        ]
+        for cwd in cwds:
+            for project in ("alpha-api", "beta-web"):
+                self.assertFalse(tf.project_matches(cwd, project))
+
+
+class Weak(unittest.TestCase):
+    def test_no_results_is_weak(self):
+        self.assertTrue(tf.weak(0, False))
+        self.assertTrue(tf.weak(0, None))
+
+    def test_a_reply_that_says_do_not_rely_on_it_is_weak(self):
+        self.assertTrue(tf.weak(5, True))
+
+    def test_results_without_a_caveat_are_not_weak(self):
+        self.assertFalse(tf.weak(5, False))
+
+
+class Query(unittest.TestCase):
+    def test_every_word_is_quoted_and_ored(self):
+        self.assertEqual(tf.fts_query("how do we rate limit?"), '"how" OR "do" OR "we" OR "rate" OR "limit"')
+
+    def test_fts_operators_in_the_question_are_data(self):
+        self.assertEqual(tf.fts_query('a OR b NEAR(c) "d" *'), '"a" OR "OR" OR "b" OR "NEAR" OR "c" OR "d"')
+
+    def test_repeats_are_dropped_case_insensitively(self):
+        self.assertEqual(tf.fts_query("Pool pool POOL pgx"), '"Pool" OR "pgx"')
+
+    def test_punctuation_only_asks_nothing(self):
+        self.assertIsNone(tf.fts_query("?! ... ---"))
+
+    def test_underscore_is_a_word_character_to_the_tokenizer_and_here(self):
+        self.assertEqual(tf.fts_query("es_mig"), '"es_mig"')
+
+    def test_the_term_cap_bounds_a_pasted_paragraph(self):
+        self.assertEqual(len(tf.fts_terms(" ".join(f"w{i}" for i in range(100)))), tf.MAX_TERMS)
+
+
+class Identifying(unittest.TestCase):
+    def members(self):
+        return [
+            dict(key="zustand", title="Use Zustand instead of Redux", content="Zustand stores per domain."),
+            dict(key="hydr", title="Hydration mismatch from Date rendering", content="React re-rendered the tree."),
+        ]
+
+    def test_the_key_is_the_strict_phrase_and_separators_become_spaces(self):
+        found = tf.identifying_phrases(self.members())
+        self.assertEqual(found["zustand"]["strict"], ("zustand",))
+        self.assertEqual(tf.identifying_phrases([dict(key="es_mig", title="x", content="y")])["es_mig"]["strict"],
+                         ("es mig",))
+
+    def test_a_rare_word_is_reported_apart_from_the_key(self):
+        found = tf.identifying_phrases(self.members())
+        self.assertIn("hydration", found["hydr"]["rare"])
+        self.assertNotIn("react", found["hydr"]["rare"])
+
+    def test_a_phrase_is_found_in_a_capped_excerpt(self):
+        hits = [dict(excerpt="… the choice of Zustand for client state …")]
+        self.assertEqual(tf.phrase_hit(hits, ("zustand",)), "zustand")
+        self.assertIsNone(tf.phrase_hit(hits, ("redux",)))
+
+    def test_a_short_key_inside_a_longer_word_is_not_a_hit(self):
+        self.assertIsNone(tf.phrase_hit([dict(excerpt="open the csproj file")], ("csp",)))
+        self.assertEqual(tf.phrase_hit([dict(excerpt="the CSP header has a nonce")], ("csp",)), "csp")
+
+    def test_the_excerpt_cap_counts_bytes_and_keeps_utf8_whole(self):
+        capped = tf.cap_bytes("ñ" * 500, 400)
+        self.assertLessEqual(len(capped.encode("utf-8")), 400)
+        self.assertTrue(capped.endswith("…"))
+
+
+class Verdict(unittest.TestCase):
+    """The build-or-drop call, which is the deliverable the issue records."""
+
+    def report(self, newly_correct=0, newly_answered=0, answered_any=0,
+               structurally_zero=True, recall_transfers=False):
+        return {
+            "fallback": {"unscoped": {
+                "newly_correct": newly_correct,
+                "no_answer_newly_answered": newly_answered,
+                "no_answer_answered_any_row": answered_any,
+                "reply_tokens_mean": 424.7,
+            }},
+            "index": {"db_bytes": 49_422_336, "text_bytes": 24_246_980},
+            "tokens": {"unit": "~tokens (bytes/4)"},
+            "domain": {"structurally_zero": structurally_zero, "recall_transfers": recall_transfers},
+        }
+
+    def test_an_unanswerable_question_answered_makes_it_a_drop_even_with_a_gain(self):
+        # The precedence that matters: three gains do not pay for one false answer.
+        verdict = tf.verdict(self.report(newly_correct=3, newly_answered=1, answered_any=12))
+        self.assertEqual(verdict["call"], "drop")
+
+    def test_nothing_gained_and_nothing_answered_is_an_uninformative_drop(self):
+        verdict = tf.verdict(self.report())
+        self.assertEqual(verdict["call"], "drop (uninformative)")
+
+    def test_a_gain_without_a_false_answer_is_a_build_candidate(self):
+        verdict = tf.verdict(self.report(newly_correct=2, newly_answered=0, structurally_zero=False,
+                                          recall_transfers=True))
+        self.assertEqual(verdict["call"], "build candidate")
+
+    def test_an_unmeasured_scoped_half_is_named(self):
+        reasons = " ".join(tf.verdict(self.report(structurally_zero=True))["reasons"])
+        self.assertIn("structurally zero", reasons)
+
+    def test_a_non_transferable_recall_is_named_only_when_it_is(self):
+        absent = " ".join(tf.verdict(self.report(recall_transfers=False))["reasons"])
+        present = " ".join(tf.verdict(self.report(recall_transfers=True))["reasons"])
+        self.assertIn("not transferable", absent)
+        self.assertNotIn("not transferable", present)
+
+if __name__ == "__main__":
+    unittest.main()

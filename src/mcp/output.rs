@@ -423,6 +423,10 @@ pub(super) struct ConsolidateOutput {
     /// Set when the title bound cut the new title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) title_storage_truncation: Option<Truncation>,
+    /// Set when invisible or bidirectional characters were removed before the
+    /// replacement was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hint: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -1008,6 +1012,24 @@ pub(crate) fn refiled_scope_hint(asked: &str) -> String {
         crate::memory::normalize::SCOPES.join(", "),
         crate::memory::normalize::SCOPES[0]
     )
+}
+
+/// What to say when a write removed characters the caller cannot see.
+///
+/// Invisible and bidirectional Unicode is stripped before storage because a
+/// memory is replayed into every future session, and a bidirectional override
+/// makes a line read differently from the bytes search indexes. Nothing is
+/// blocked and nothing is otherwise changed, so the note is the whole cost of
+/// the write going through rather than being refused.
+pub(crate) fn invisible_characters_hint(removed: usize) -> Option<String> {
+    (removed > 0).then(|| {
+        let verb = if removed == 1 {
+            "character was"
+        } else {
+            "characters were"
+        };
+        format!("{removed} invisible or bidirectional {verb} removed before storing.")
+    })
 }
 
 /// What to say when a search matched nothing.
@@ -2106,6 +2128,10 @@ pub(super) struct PromptResultOutput {
     /// Set when the storage bound cut the prompt's content.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) storage_truncation: Option<Truncation>,
+    /// Set when invisible or bidirectional characters were removed before the
+    /// prompt was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hint: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -2151,6 +2177,10 @@ pub(super) struct SessionEndOutput {
     /// Set when the storage bound cut the summary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) storage_truncation: Option<Truncation>,
+    /// Set when invisible or bidirectional characters were removed before the
+    /// summary was stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) hint: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]

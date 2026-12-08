@@ -66,6 +66,75 @@ fn a_replicated_memory_is_held_to_the_same_rules_as_one_typed_here() {
 }
 
 #[test]
+fn a_replicated_memory_and_prompt_never_keep_a_character_nobody_can_see() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "Leteo", "C:/repo").unwrap();
+    let saved = store
+        .add_observation(observation("s1", "Fixed the leak", "the pool leaked"))
+        .unwrap()
+        .observation;
+
+    let mutation = SyncMutation {
+        seq: 9,
+        target_key: "cloud".to_owned(),
+        entity: "observation".to_owned(),
+        entity_key: saved.sync_id.clone(),
+        op: crate::sync::OP_UPSERT.to_owned(),
+        payload: serde_json::json!({
+            "sync_id": saved.sync_id,
+            "session_id": "s1",
+            "type": "discovery",
+            "title": "zero\u{200B}width",
+            "content": "body\u{202E}text",
+            "project": "leteo",
+            "scope": "project",
+            "created_at": saved.created_at,
+            "updated_at": saved.updated_at,
+        })
+        .to_string(),
+        source: "remote".to_owned(),
+        project: "leteo".to_owned(),
+        occurred_at: saved.updated_at.clone(),
+        acked_at: None,
+    };
+    assert!(store.apply_pulled(&mutation).unwrap());
+
+    let stored = store.get_observation(saved.id).unwrap();
+    assert_eq!(stored.title, "zerowidth");
+    assert_eq!(stored.content, "bodytext");
+
+    let prompt = SyncMutation {
+        seq: 10,
+        target_key: "cloud".to_owned(),
+        entity: "prompt".to_owned(),
+        entity_key: "prompt-from-a-peer".to_owned(),
+        op: crate::sync::OP_UPSERT.to_owned(),
+        payload: serde_json::json!({
+            "sync_id": "prompt-from-a-peer",
+            "session_id": "s1",
+            "content": "why\u{FEFF} now",
+            "project": "leteo",
+            "created_at": "2026-08-05 04:00:00",
+        })
+        .to_string(),
+        source: "remote".to_owned(),
+        project: "leteo".to_owned(),
+        occurred_at: "2026-08-05 04:00:00".to_owned(),
+        acked_at: None,
+    };
+    store.apply_pulled(&prompt).unwrap();
+    let content: String = store
+        .connection
+        .query_row(
+            "SELECT content FROM prompts WHERE sync_id = 'prompt-from-a-peer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(content, "why now");
+}
+
+#[test]
 fn an_update_cannot_reintroduce_a_synonym_or_blank_a_title() {
     let (_temp, mut store) = store();
     store.create_session("s1", "Leteo", "C:/repo").unwrap();

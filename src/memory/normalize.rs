@@ -512,7 +512,11 @@ pub fn kind_or_unknown(value: &str) -> Option<String> {
 }
 
 pub fn topic_key(value: Option<&str>) -> Option<String> {
-    let value = value?.trim().to_lowercase();
+    // Through the same door as every other stored text, so an invisible
+    // character cannot become a separator in the middle of a key and split one
+    // topic into two. A private span becomes `[REDACTED]` here for the same
+    // reason it does in a body: a key is stored and read back like one.
+    let value = strip_private(value?).trim().to_lowercase();
     if value.is_empty() {
         return None;
     }
@@ -550,12 +554,71 @@ pub fn normalized_hash(content: &str) -> String {
     hex::encode(Sha256::digest(normalized.as_bytes()))
 }
 
-/// Sanitizes text on its way into the store: redacts `<private>` sections and
-/// removes NUL bytes, which SQLite's full-text parser cannot survive.
+/// Sanitizes text on its way into the store: redacts `<private>` sections,
+/// removes NUL bytes, which SQLite's full-text parser cannot survive, and
+/// removes the characters nobody can see.
+///
+/// The invisible characters are here rather than at each door because a memory
+/// is replayed with the standing of remembered work: the opening block,
+/// `mem_context` and the per-prompt hint all print what this returned, and a
+/// zero-width or bidirectional character survives every one of those copies.
+/// A bidirectional override is the one that can reorder how a line *reads*
+/// without changing the bytes a search indexes, which is what makes it useful
+/// to whoever poisons a store and invisible to whoever reads it. Tag characters
+/// are the same trick at a different layer: they are text a model can consume
+/// and a person cannot see.
+///
+/// Stripping is safe on every path, including a peer's memory, for the same
+/// reason redaction is: no legitimate technical note carries a zero-width
+/// space, a bidi override, or a tag character on purpose. The only cost is
+/// that the caller is not told which character went; the reply says that some
+/// did.
 pub fn strip_private(value: &str) -> String {
-    strip_nul(&PRIVATE_TAGS.replace_all(value, "[REDACTED]"))
-        .trim()
-        .to_owned()
+    let redacted = PRIVATE_TAGS.replace_all(value, "[REDACTED]");
+    strip_invisible(&strip_nul(&redacted)).trim().to_owned()
+}
+
+/// Whether a character carries no visible glyph and must not be stored.
+///
+/// The ranges are the ones the issue names: zero-width spaces and joins, the
+/// bidirectional embedding/override/isolate controls, the byte-order mark, and
+/// the Unicode tag block a model can read as an instruction and a reader
+/// cannot see at all.
+fn invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}'
+    )
+}
+
+fn strip_invisible(value: &str) -> Cow<'_, str> {
+    if value.chars().any(invisible) {
+        Cow::Owned(
+            value
+                .chars()
+                .filter(|character| !invisible(*character))
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+/// How many invisible characters a write would remove from `value`.
+///
+/// Counted after `<private>` spans are redacted, because text inside one was
+/// never going to be stored: reporting it as removed would say the store took
+/// something out of a memory that never carried it. The reply says how many
+/// went, so a caller can tell a body it typed from one a tool assembled.
+pub fn invisible_characters(value: &str) -> usize {
+    PRIVATE_TAGS
+        .replace_all(value, "")
+        .chars()
+        .filter(|character| invisible(*character))
+        .count()
 }
 
 pub fn suggest_topic_key(kind: &str, title: &str, content: &str) -> String {
@@ -1798,6 +1861,48 @@ is per host",
             strip_private("before <PRIVATE>secret\nvalue</private> after"),
             "before [REDACTED] after"
         );
+    }
+
+    /// A character nobody can see never reaches a stored field.
+    ///
+    /// The ranges are the issue's: zero-width spaces and joins, the bidi
+    /// controls, the byte-order mark, and the tag block. A bidirectional
+    /// override is the one that matters most for replay: it makes a line read
+    /// in one order to a person and index in another to search, and it survives
+    /// every copy of the text.
+    #[test]
+    fn invisible_and_bidirectional_characters_never_reach_a_stored_field() {
+        let hidden = "a\u{200B}b\u{202E}c\u{2066}d\u{FEFF}e\u{E0041}f";
+        assert_eq!(strip_private(hidden), "abcdef");
+        assert_eq!(title(hidden), "abcdef");
+
+        let (content, _) = stored_content(hidden, 100);
+        assert_eq!(content, "abcdef");
+        assert_eq!(
+            session_summary(Some(hidden), 100).as_deref(),
+            Some("abcdef")
+        );
+        assert_eq!(judgment_text(Some(hidden), 100).as_deref(), Some("abcdef"));
+        assert_eq!(prompt_fields(hidden, None, 100).0, "abcdef");
+        // The key is built from the visible letters rather than from the
+        // separators the invisible ones would otherwise become.
+        assert_eq!(topic_key(Some(hidden)).as_deref(), Some("abcdef"));
+        assert_eq!(
+            suggest_topic_key("discovery", hidden, ""),
+            "discovery/abcdef"
+        );
+    }
+
+    /// The reply is told how many characters went, and only those that would
+    /// have been stored.
+    #[test]
+    fn the_invisible_characters_a_write_would_remove_are_counted() {
+        assert_eq!(invisible_characters("plain text"), 0);
+        assert_eq!(invisible_characters("a\u{200B}b\u{202E}c"), 2);
+        assert_eq!(invisible_characters("a\u{E0041}b"), 1);
+        // A private span is redacted whole, so what was inside it is not
+        // reported as a character removed from the memory.
+        assert_eq!(invisible_characters("a<private>\u{200B}</private>b"), 0);
     }
 
     #[test]

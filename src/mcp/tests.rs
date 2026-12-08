@@ -653,6 +653,139 @@ fn a_long_title_is_cut_on_update_and_the_reply_says_so() {
     );
 }
 
+/// Characters nobody can see are removed from every write, and every write
+/// says so.
+///
+/// The reply is the only thing that tells a caller its text was changed before
+/// it was stored: the body is not echoed, and a zero-width space or a bidi
+/// override leaves the visible words identical. The counts are for the fields
+/// that were written in this call, so an update that changes only the title
+/// does not report characters in the body it left alone.
+#[test]
+fn invisible_characters_are_stripped_and_every_write_says_so() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("invisible", "leteo", "C:/workspace")
+            .unwrap();
+    }
+
+    let saved = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "invisible",
+                "title": "zero\u{200B}width",
+                "content": "body\u{202E}text",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(saved.observation.title, "zerowidth");
+    assert!(
+        saved.hint.as_deref().is_some_and(
+            |hint| hint.contains("2 invisible or bidirectional characters were removed")
+        ),
+        "{:?}",
+        saved.hint
+    );
+    {
+        let store = server.lock_store().unwrap();
+        let stored = store.get_observation(saved.observation.id).unwrap();
+        assert_eq!(stored.title, "zerowidth");
+        assert_eq!(stored.content, "bodytext");
+    }
+
+    let updated = server
+        .mem_update(Parameters(
+            serde_json::from_value(json!({
+                "id": saved.observation.id,
+                "expected_project": "leteo",
+                "title": "second\u{200E}name",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert_eq!(updated.observation.memory.title, "secondname");
+    assert!(
+        updated
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("1 invisible or bidirectional character was removed")),
+        "{:?}",
+        updated.hint
+    );
+
+    let summary = server
+        .mem_session_summary(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "invisible",
+                "content": "## Goal\nKeep the \u{2066}ordering of chunks\n",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert!(
+        summary
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("1 invisible or bidirectional character was removed")),
+        "{:?}",
+        summary.hint
+    );
+    {
+        let store = server.lock_store().unwrap();
+        let stored = store.get_observation(summary.observation.id).unwrap();
+        assert!(!stored.content.contains('\u{2066}'), "{:?}", stored.content);
+    }
+
+    let prompt = server
+        .mem_save_prompt(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "invisible",
+                "content": "why\u{FEFF} now",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert!(
+        prompt
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("1 invisible or bidirectional character was removed")),
+        "{:?}",
+        prompt.hint
+    );
+    {
+        let store = server.lock_store().unwrap();
+        let stored = store.get_prompt(prompt.prompt.id).unwrap();
+        assert_eq!(stored.content, "why now");
+    }
+
+    let ended = server
+        .mem_session_end(Parameters(
+            serde_json::from_value(json!({
+                "id": "invisible",
+                "summary": "done\u{200B}now",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    assert!(
+        ended
+            .hint
+            .as_deref()
+            .is_some_and(|hint| hint.contains("1 invisible or bidirectional character was removed")),
+        "{:?}",
+        ended.hint
+    );
+}
+
 /// An id that cannot name a row is refused with the bound in the message.
 #[test]
 fn a_session_id_past_its_bound_is_refused_by_session_start() {

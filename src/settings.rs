@@ -425,40 +425,56 @@ fn platform_locale() -> Option<String> {
 /// The opening block is an index of titles, and how long that index is, is the
 /// one number that decides what a session costs before anybody has asked
 /// anything. It was fifty, chosen for shape rather than for size; it is thirty
-/// now, the 50.4% row below.
+/// now.
 ///
-/// Measured on a real store, over its 586 distinct questions: for each one,
-/// the memory that best answers it among those written *before* it was found,
-/// and then asked whether the opening block would already have named it.
+/// Measured by `tools/memory-bench/opening_coverage.py` on 2026-12-08 against a
+/// copy of a real store: 300 prompts drawn with seed 519 from the three largest
+/// projects, each scored against the store cut back to its own time. The target
+/// is the top-ranked `mem_search` result for the prompt; 282 had one, 5 returned
+/// nothing and 13 were over the 8,192-byte query cap. The newest titles named
+/// the target for:
 ///
 /// ```text
-///   memories   already named   bytes
-///         10          32.2%    2,490
-///         20          44.5%    4,980
-///         30          50.4%    7,470
-///         50          55.9%   12,450
-///         80          61.5%   19,920
+///   titles   named   title bytes
+///       10    6.4%         1,051
+///       20    7.4%         2,102
+///       30    8.2%         3,143
+///       50   11.3%         5,203
+///       80   13.8%         8,132
 /// ```
 ///
-/// The first twenty buy 4.9 points a kilobyte and the last thirty buy 0.75, so
-/// the knee is around twenty to thirty and `Full` sits at the far side of it:
-/// thirty, 50.4%. The bytes in that table are from when the newest few memories
-/// carried a preview; the block is titles only now, so what thirty cost is
-/// measured again beside [`ContextSize::bytes`], and the percentages, which are
-/// about which memory is named and not about how it is printed, still hold.
+/// Those are the title lines in the block's own shape, averaged over the
+/// prompts. The shipped block's actual `Also remembered` titles cost 3,062 bytes
+/// and named 8.2%; the difference from the 30-title row is the byte budget
+/// dropping the oldest title on some prompts. The alternatives the same run
+/// compared, on the 213 prompts that came after a session's first: pinned plus
+/// the previous session's memories named 0.5% for 196 bytes; the first prompt's
+/// own top twenty, delivered with that prompt, named the same 8.0% as the thirty
+/// titles for 1,130 bytes. So the first-prompt alternative matches recency at
+/// about a third of the title bytes, but moving the block from the session start
+/// to the first prompt is a separate change; the sizes and the choice stay as
+/// they are until that one is made.
+///
+/// Recency is a weak guess: 8.2% is what this signal says today. The older
+/// 586-question table this doc used to carry is unreproducible (`#452`) and is
+/// not the basis of the current number. This one is re-run with the script
+/// named above, and it is the figure to beat before the number of titles
+/// changes.
 ///
 /// Three named sizes rather than a number, because the number that matters is
 /// what it buys, and that is what the names are for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContextSize {
-    /// Twenty: 44.5% for 5 KB, for a small context window or a long session.
+    /// Twenty: 7.4% on the sample above, for a small context window or a long
+    /// session.
     Slim,
-    /// Thirty: 50.4%, titles only. What a session opens with unless somebody
+    /// Thirty: 8.2%, titles only. What a session opens with unless somebody
     /// says otherwise.
     #[default]
     Full,
-    /// Eighty: 61.5% for 20 KB, when the store matters more than the budget.
+    /// Eighty: 13.8% for 8,132 bytes of titles, when the store matters more
+    /// than the budget.
     Deep,
 }
 
@@ -1486,11 +1502,10 @@ mod context_size_tests {
 
     /// The three sizes are the measured ones, and unset is the middle.
     ///
-    /// Measured over the 586 distinct questions of a real store: for each, the
-    /// memory that best answers it among those written before it, and whether
-    /// the opening block would have named it. 20 buys 44.5%, 30 buys 50.4%,
-    /// 50 buys 55.9%, 80 buys 61.5%. Written out rather than read from the enum, because the
-    /// numbers *are* the decision.
+    /// `tools/memory-bench/opening_coverage.py` measured the newest-title curve
+    /// on a copy of a real store: 10 titles name 6.4%, 20 7.4%, 30 8.2%, 50
+    /// 11.3% and 80 13.8% of the sampled prompts' top search result. Written out
+    /// rather than read from the enum, because the numbers *are* the decision.
     #[test]
     fn each_size_names_the_measured_number_of_memories() {
         assert_eq!(ContextSize::Slim.memories(), 20);

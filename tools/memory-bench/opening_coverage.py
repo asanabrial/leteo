@@ -52,6 +52,12 @@ TITLE_CHARS = 140
 # largest page the tool can answer.
 FIRST_PROMPT_LIMIT = 20
 RECENCY = (10, 20, 30, 50, 80)
+# `created_at` is a canonical `YYYY-MM-DD HH:MM:SS` string and every query here
+# compares it lexically, so these sort after any real value. They are sentinels,
+# not dates: `NO_MEMORY` after every year, `AFTER_EVERYTHING` after every
+# timestamp.
+NO_MEMORY = "9999"
+AFTER_EVERYTHING = "9999-12-31 23:59:59"
 
 
 # --- rendering, shared with the Rust block ----------------------------------
@@ -220,12 +226,12 @@ def previous_session(sessions, prompt, first_memory):
         and session["started_at"] < own["started_at"]
     ]
     for session in sorted(candidates, key=lambda item: (item["started_at"], item["id"]), reverse=True):
-        if first_memory.get((session["id"], prompt["project"]), "9999") < prompt["created_at"]:
+        if first_memory.get((session["id"], prompt["project"]), NO_MEMORY) < prompt["created_at"]:
             return session["id"]
     return None
 
 
-def previous_memories(observations, sessions, prompt, first_memory, limit=None):
+def previous_memories(observations, sessions, prompt, first_memory):
     session = previous_session(sessions, prompt, first_memory)
     if session is None:
         return []
@@ -237,11 +243,13 @@ def previous_memories(observations, sessions, prompt, first_memory, limit=None):
         and live(observation, prompt["created_at"])
     ]
     rows.sort(key=lambda observation: (observation["created_at"], observation["id"]), reverse=True)
-    return rows if limit is None else rows[:limit]
+    return rows
 
 
-def last_session_variant(observations, sessions, prompt, first_memory, memo=30):
-    chosen = pinned(observations, prompt["project"], prompt["created_at"], memo)
+def last_session_variant(observations, sessions, prompt, first_memory, pinned_limit=30):
+    # The block caps pinned titles at the same count as the recent ones, and 30
+    # is `ContextSize::Full.memories()`, the default this comparison is against.
+    chosen = pinned(observations, prompt["project"], prompt["created_at"], pinned_limit)
     seen = {observation["id"] for observation in chosen}
     chosen.extend(
         observation
@@ -303,7 +311,12 @@ def largest_projects(observations, limit):
 
 
 def eligible_sessions(prompts, observations):
-    """Sessions with a prompt and a memory written before its first prompt."""
+    """Sessions whose project had a memory written before its first prompt.
+
+    Project-wide, not session-wide: the block is scoped to a project, so the
+    question a sampled prompt must have an answer to is whether that project
+    held anything by then, not whether this session had already saved.
+    """
     first = {}
     for prompt in prompts:
         current = first.get(prompt["session_id"])
@@ -322,7 +335,7 @@ def eligible_sessions(prompts, observations):
     return {
         session
         for session, prompt in first.items()
-        if earliest.get(prompt["project"], "9999") < prompt["created_at"]
+        if earliest.get(prompt["project"], NO_MEMORY) < prompt["created_at"]
     }
 
 
@@ -393,6 +406,7 @@ def measure(sample, sessions, observations, block_of, target_of):
     afterwards: it is the session's oldest prompt and is walked last.
     """
     first_choices = {}
+    first_unknown = set()
     first_memory = session_first_memory(observations)
     by_id = {observation["id"]: observation for observation in observations}
     rows = []
@@ -402,10 +416,15 @@ def measure(sample, sessions, observations, block_of, target_of):
         text = block_of(prompt)
         found = target_of(prompt, 1)
         results = found["results"]
-        first = None
         if prompt["is_first"]:
-            first = target_of(prompt, FIRST_PROMPT_LIMIT)
-            first_choices[prompt["session_id"]] = first["results"]
+            search = target_of(prompt, FIRST_PROMPT_LIMIT)
+            if search["error"] is None:
+                first_choices[prompt["session_id"]] = search["results"]
+            else:
+                # A session whose first search failed has no first-prompt
+                # choice. Its later prompts are unknown for this alternative,
+                # never a measured miss.
+                first_unknown.add(prompt["session_id"])
         row = {
             "prompt_id": prompt["id"],
             "session_id": prompt["session_id"],
@@ -423,7 +442,6 @@ def measure(sample, sessions, observations, block_of, target_of):
         )
         parts = split_block(text)
         row["directive_bytes"] = bytes_of(parts["directive"])
-        row["block_bytes"] = bytes_of(parts["block"])
         row["also_bytes"] = bytes_of(parts["also"])
         row["verdict_bytes"] = bytes_of(parts["verdict"])
         last = last_session_variant(observations, sessions, prompt, first_memory)
@@ -443,6 +461,7 @@ def measure(sample, sessions, observations, block_of, target_of):
         row["v2_bytes"] = row["recency"]["10"]["bytes"]
         rows.append(row)
     for row in rows:
+        row["v4_unknown"] = row["session_id"] in first_unknown
         choices = first_choices.get(row["session_id"], [])
         row["v4"] = [result["id"] for result in choices]
         row["v4_bytes"] = bytes_of(
@@ -475,21 +494,29 @@ def check_invariants(rows):
             )
         if row["v2_bytes"] != row["recency"]["10"]["bytes"]:
             raise SystemExit(f"the newest ten disagree on bytes at prompt {row.get('prompt_id')}")
+        if row["v4_unknown"] and (row["v4"] or row["v4_bytes"]):
+            raise SystemExit(f"an unmeasured first prompt carries a claim at prompt {row.get('prompt_id')}")
 
 
-def summarise(rows, key=None):
+def summarise(rows):
     """Coverage and bytes over the prompts that produced a target."""
     scored = [row for row in rows if row["target"] is not None and row["search_error"] is None]
+    # A session whose first search failed never produced a first-prompt choice.
+    # Its rows are not misses and are not in this alternative's denominator.
+    known = [row for row in scored if not row["v4_unknown"]]
+    first_measured = [row for row in rows if not row["v4_unknown"]]
     summary = {
         "prompts": len(rows),
         "scored": len(scored),
         "empty": sum(1 for row in rows if row["target"] is None and row["search_error"] is None),
         "errors": sum(1 for row in rows if row["search_error"] is not None),
+        "first_prompt_known": len(known),
+        "first_prompt_unknown": sum(1 for row in scored if row["v4_unknown"]),
         "targets": {
             "thirty": sum(row["target"] in row["v1"] for row in scored),
             "ten": sum(row["target"] in row["v2"] for row in scored),
             "pinned_last_session": sum(row["target"] in row["v3"] for row in scored),
-            "first_prompt": sum(row["target"] in row["v4"] for row in scored),
+            "first_prompt": sum(row["target"] in row["v4"] for row in known),
         },
         "bytes": {
             "thirty_whole": mean(row["v1_whole"] for row in rows),
@@ -499,7 +526,7 @@ def summarise(rows, key=None):
             "thirty_directive": mean(row["directive_bytes"] for row in rows),
             "ten": mean(row["v2_bytes"] for row in rows),
             "pinned_last_session": mean(row["v3_bytes"] for row in rows),
-            "first_prompt": mean(row["v4_bytes"] for row in rows),
+            "first_prompt": mean(row["v4_bytes"] for row in first_measured),
         },
         "first_prompts": sum(row["is_first"] for row in scored),
         "last_session": sum(row.get("v3_has_last", False) for row in rows),
@@ -511,17 +538,20 @@ def summarise(rows, key=None):
             for count in RECENCY
         },
     }
-    summary["coverage"] = {
-        name: (hits / summary["scored"] if summary["scored"] else None)
-        for name, hits in summary["targets"].items()
-    }
+    summary["coverage"] = {}
+    for name, hits in summary["targets"].items():
+        denominator = len(known) if name == "first_prompt" else len(scored)
+        summary["coverage"][name] = hits / denominator if denominator else None
     nonfirst = [row for row in scored if not row["is_first"]]
+    nonfirst_known = [row for row in nonfirst if not row["v4_unknown"]]
     summary["nonfirst"] = {
         "scored": len(nonfirst),
+        "first_prompt_known": len(nonfirst_known),
+        "first_prompt_unknown": sum(1 for row in nonfirst if row["v4_unknown"]),
         "thirty": sum(row["target"] in row["v1"] for row in nonfirst),
         "ten": sum(row["target"] in row["v2"] for row in nonfirst),
         "pinned_last_session": sum(row["target"] in row["v3"] for row in nonfirst),
-        "first_prompt": sum(row["target"] in row["v4"] for row in nonfirst),
+        "first_prompt": sum(row["target"] in row["v4"] for row in nonfirst_known),
     }
     return summary
 
@@ -629,7 +659,7 @@ def main(argv=None):
         for project, numbers in block_now.items():
             newest_ids = {
                 observation["id"]
-                for observation in newest(observations, project, "9999-12-31 23:59:59", 30)
+                for observation in newest(observations, project, AFTER_EVERYTHING, 30)
             }
             numbers["overlap30"] = len(set(numbers["titles"]) & newest_ids)
         client, search = search_call(engine)
@@ -698,13 +728,14 @@ def print_report(report):
         )
     print("\nCoverage and bytes per prompt:")
     header = (
-        f"  {'':<24}{'scored':>7}{'empty':>6}{'30':>7}{'10':>7}{'pin+last':>10}"
+        f"  {'':<24}{'scored':>7}{'empty':>6}{'fp_unk':>7}{'30':>7}{'10':>7}{'pin+last':>10}"
         f"{'1st prompt':>11}{'B30blk':>8}{'B30ttl':>8}{'B10':>8}{'Bpin':>8}{'B1st':>8}"
     )
     print(header)
     for label, summary in [("overall", overall), *report["by_project"].items()]:
         print(
             f"  {label:<24}{summary['scored']:>7}{summary['empty']:>6}"
+            f"{summary['first_prompt_unknown']:>7}"
             f"{percent(summary['coverage']['thirty']):>7}{percent(summary['coverage']['ten']):>7}"
             f"{percent(summary['coverage']['pinned_last_session']):>10}"
             f"{percent(summary['coverage']['first_prompt']):>11}"
@@ -715,7 +746,9 @@ def print_report(report):
     print(
         "\nB30blk is the whole session-start block; B30ttl, B10, Bpin and B1st are the "
         "title lines, in the block's own `- #id [kind] title` shape, so the byte deltas "
-        "compare like with like."
+        "compare like with like. fp_unk is the rows whose session's first-prompt search "
+        "failed: they are excluded from the 1st-prompt coverage and byte mean, not counted "
+        "as misses."
     )
     print(
         f"Empty searches: {overall['empty']}; failed searches: {overall['errors']} "
@@ -730,10 +763,11 @@ def print_report(report):
     nonfirst = overall["nonfirst"]
     print(
         f"First-prompt prompts among the scored: {overall['first_prompts']}; excluding them "
-        f"({nonfirst['scored']} prompts), coverage is {percent(nonfirst['thirty'] / nonfirst['scored'] if nonfirst['scored'] else None)}"
+        f"({nonfirst['scored']} prompts, {nonfirst['first_prompt_unknown']} unknown for the first prompt), "
+        f"coverage is {percent(nonfirst['thirty'] / nonfirst['scored'] if nonfirst['scored'] else None)}"
         f" (thirty), {percent(nonfirst['ten'] / nonfirst['scored'] if nonfirst['scored'] else None)} (ten), "
         f"{percent(nonfirst['pinned_last_session'] / nonfirst['scored'] if nonfirst['scored'] else None)} (pin+last), "
-        f"{percent(nonfirst['first_prompt'] / nonfirst['scored'] if nonfirst['scored'] else None)} (first prompt). "
+        f"{percent(nonfirst['first_prompt'] / nonfirst['first_prompt_known'] if nonfirst['first_prompt_known'] else None)} (first prompt). "
         f"A prompt with a previous session that had memories: {overall['last_session']}/{overall['prompts']}."
     )
     print("\nRecency alone, by number of newest titles:")

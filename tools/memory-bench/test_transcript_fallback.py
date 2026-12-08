@@ -164,5 +164,46 @@ class Identifying(unittest.TestCase):
         self.assertTrue(capped.endswith("…"))
 
 
+class Verdict(unittest.TestCase):
+    """The build-or-drop call, which is the deliverable the issue records."""
+
+    def report(self, newly_correct=0, newly_answered=0, answered_any=0,
+               structurally_zero=True, recall_transfers=False):
+        return {
+            "fallback": {"unscoped": {
+                "newly_correct": newly_correct,
+                "no_answer_newly_answered": newly_answered,
+                "no_answer_answered_any_row": answered_any,
+                "reply_tokens_mean": 424.7,
+            }},
+            "index": {"db_bytes": 49_422_336, "text_bytes": 24_246_980},
+            "tokens": {"unit": "~tokens (bytes/4)"},
+            "domain": {"structurally_zero": structurally_zero, "recall_transfers": recall_transfers},
+        }
+
+    def test_an_unanswerable_question_answered_makes_it_a_drop_even_with_a_gain(self):
+        # The precedence that matters: three gains do not pay for one false answer.
+        verdict = tf.verdict(self.report(newly_correct=3, newly_answered=1, answered_any=12))
+        self.assertEqual(verdict["call"], "drop")
+
+    def test_nothing_gained_and_nothing_answered_is_an_uninformative_drop(self):
+        verdict = tf.verdict(self.report())
+        self.assertEqual(verdict["call"], "drop (uninformative)")
+
+    def test_a_gain_without_a_false_answer_is_a_build_candidate(self):
+        verdict = tf.verdict(self.report(newly_correct=2, newly_answered=0, structurally_zero=False,
+                                          recall_transfers=True))
+        self.assertEqual(verdict["call"], "build candidate")
+
+    def test_an_unmeasured_scoped_half_is_named(self):
+        reasons = " ".join(tf.verdict(self.report(structurally_zero=True))["reasons"])
+        self.assertIn("structurally zero", reasons)
+
+    def test_a_non_transferable_recall_is_named_only_when_it_is(self):
+        absent = " ".join(tf.verdict(self.report(recall_transfers=False))["reasons"])
+        present = " ".join(tf.verdict(self.report(recall_transfers=True))["reasons"])
+        self.assertIn("not transferable", absent)
+        self.assertNotIn("not transferable", present)
+
 if __name__ == "__main__":
     unittest.main()

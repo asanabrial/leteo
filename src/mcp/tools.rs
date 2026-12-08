@@ -44,14 +44,13 @@ impl LeteoMcpServer {
         // in it and nothing that says they have to be settled — and an
         // unjudged pair is dropped, not deferred, so the cost of not knowing is
         // silent. Continued with `\` rather than `\n`, for the reason written
-        description = "Save an observation to persistent memory — a decision, a fix, a \
-                       discovery, a convention — as it happens rather than at the end. \
-                       Without session_id, joins the project's session active in the last \
-                       30 minutes, else a stable manual-save one, and says which. A reply carrying `candidates` means this may \
-                       contradict memories already held: settle each one with mem_judge in \
-                       the same turn, because a pair left unjudged is dropped rather than \
-                       deferred. A supersedes verdict names the newer memory with \
-                       superseding_id: this save's observation.id or the candidate's id.",
+        description = "Save an observation to persistent memory as it happens: a decision, \
+                       a fix, a discovery, a convention. Without session_id it joins the \
+                       project's session from the last 30 minutes, else a stable \
+                       manual-save one, and says which. A reply carrying `candidates` means \
+                       this may contradict memories already held, and a pair left unjudged \
+                       is dropped: settle each with mem_judge in the same turn, naming the \
+                       newer memory in superseding_id.",
         annotations(
             title = "Save Memory",
             read_only_hint = false,
@@ -178,7 +177,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_update",
-        description = "Revise a stored memory. Fields left out keep their current value. Answers with the memory's id, type, title and state, its caveats, a body or title the storage bound cut, and the bytes it replaced; read the body with mem_get_observation.",
+        description = "Revise a stored memory; fields left out keep their value. Answers with the memory's id, type, title, state, caveats, any storage cut, and the bytes it replaced; read the body with mem_get_observation.",
         annotations(
             title = "Update Memory",
             read_only_hint = false,
@@ -311,8 +310,8 @@ impl LeteoMcpServer {
         description = "List observations due for review or mark one reviewed. Actions: \
                        list, mark_reviewed. The list carries each body as a 400-byte \
                        preview marked `content_truncated`, read one in full with \
-                       mem_get_observation; marking one answers with its id, type, \
-                       title, state and caveats, not its body.",
+                       mem_get_observation; marking one answers with its id, type, title, \
+                       state and caveats.",
         annotations(
             title = "Review Memories",
             read_only_hint = false,
@@ -448,12 +447,11 @@ impl LeteoMcpServer {
     #[tool(
         name = "mem_consolidate",
         description = "Replace several memories with one, recording a judged \
-                       `supersedes` relation from the new memory to each source so the \
+                       `supersedes` relation from the new memory to each source, so the \
                        merge is traceable and reversible. Superseded sources stop \
-                       appearing in search and context; a source is still readable by id \
-                       with mem_get_observation. Answers with the replacement's id, type, \
-                       title and state, and a body or title the storage bound cut; the \
-                       request is not echoed.",
+                       appearing in search and context but stay readable by id with \
+                       mem_get_observation. Answers with the replacement's id, type, \
+                       title and state.",
         annotations(
             title = "Consolidate Memories",
             read_only_hint = false,
@@ -515,14 +513,13 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_search",
-        description = "Search persistent observations by full-text query and optional \
-                       filters. When the words find little or nothing it also matches \
-                       by meaning, in 13 languages, and marks those results `semantic`. \
-                       Answers about the current project unless you pass a project or \
-                       all_projects. The first 3 rows carry their body, a 400-byte \
-                       preview marked `content_truncated` when longer; the rest carry \
-                       title, type and id only, with `content` absent. Read any row in \
-                       full with mem_get_observation.",
+        description = "Search persistent observations by full-text query and filters. \
+                       When the words find little it also matches by meaning, in 13 \
+                       languages, and marks those `semantic`. Answers about the current \
+                       project unless you pass project or all_projects. The first 3 rows \
+                       carry a body as a 400-byte preview marked `content_truncated`; the \
+                       rest carry title, type and id only. Read any row in full with \
+                       mem_get_observation.",
         annotations(
             title = "Search Memory",
             read_only_hint = true,
@@ -616,11 +613,11 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_get_observation",
-        description = "Get one complete observation by its numeric identifier, with its \
-                       full body — unlike mem_search and mem_context, which preview it. \
-                       Reads `state`: a memory that has been deleted is still returned \
-                       here and says so. Set include_history for the titles and bodies \
-                       earlier writes replaced, newest first.",
+        description = "Get one complete observation by its numeric id, full body \
+                       included, unlike the previews in mem_search and mem_context. A \
+                       deleted memory is still returned here and says so in `state`. Set \
+                       include_history for the titles and bodies earlier writes replaced, \
+                       newest first.",
         annotations(
             title = "Get Observation",
             read_only_hint = true,
@@ -663,11 +660,11 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_context",
-        description = "Get pinned and recent observations plus the recent sessions and \
-                       user prompts of a project. Answers about the current project \
-                       unless you pass a project or all_projects. Long bodies come back \
-                       as a 400-byte preview marked `content_truncated`; read one \
-                       in full with mem_get_observation.",
+        description = "Get pinned and recent observations plus recent sessions and user \
+                       prompts of a project. Answers about the current project unless you \
+                       pass project or all_projects. Long bodies come back as a 400-byte \
+                       preview marked `content_truncated`; read one in full with \
+                       mem_get_observation.",
         annotations(
             title = "Get Memory Context",
             read_only_hint = true,
@@ -809,7 +806,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_save_prompt",
-        description = "Save a user prompt in an existing session. Answers with the prompt's id, session and project, and a storage cut when the text was shortened; the text is not echoed, and a later mem_save in the same session links to it without being given an id.",
+        description = "Save a user prompt in an existing session. Answers with the prompt's id, session and project, and a storage cut when shortened; the text is not echoed, and a later mem_save links to it without an id.",
         annotations(
             title = "Save User Prompt",
             read_only_hint = false,
@@ -963,7 +960,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_session_end",
-        description = "End an existing memory session and optionally attach a summary. Answers with the session's id and end time, and a storage cut when the summary was shortened; the summary is not echoed. A session filed under another project is refused with project_mismatch when expected_project is given.",
+        description = "End a memory session and optionally attach a summary. Answers with the session's id and end time, and a storage cut when the summary was shortened; the summary is not echoed. A session under another project is refused with project_mismatch when expected_project is given.",
         annotations(
             title = "End Session",
             read_only_hint = false,
@@ -1048,9 +1045,9 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_timeline",
-        description = "Show chronological context around a specific observation. Bodies \
-                       come back as a 400-byte preview marked `content_truncated`; \
-                       read one in full with mem_get_observation.",
+        description = "Show chronological context around one observation. Bodies come \
+                       back as a 400-byte preview marked `content_truncated`; read one in \
+                       full with mem_get_observation.",
         annotations(
             title = "Memory Timeline",
             read_only_hint = true,
@@ -1364,7 +1361,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_judge",
-        description = "Record a manual verdict on a pending relation surfaced by mem_save. Manual not_conflict verdicts are persisted. A verdict that one memory replaces the other also needs superseding_id, the id of the newer one, and answers with `superseding_id` and `superseded_id` as integer ids. A reason or evidence cut before storing is reported as `reason_storage_truncation` or `evidence_storage_truncation`.",
+        description = "Record a manual verdict on a pending relation surfaced by mem_save; a manual not_conflict verdict is persisted. A verdict where one memory replaces the other also needs superseding_id, the newer memory's id, and names both integer ids in its reply. A reason or evidence cut before storing is reported as `reason_storage_truncation` or `evidence_storage_truncation`.",
         annotations(
             title = "Judge Conflict",
             read_only_hint = false,
@@ -1448,7 +1445,7 @@ impl LeteoMcpServer {
 
     #[tool(
         name = "mem_compare",
-        description = "Persist a semantic verdict between two observation IDs. A replacement verdict means memory_id_a takes over from memory_id_b, which is then hidden from search and from context, and the reply names both integer ids. Both memories must be live and distinct. A no-conflict verdict is a successful no-op that stores nothing, so its reply carries no sync_id.",
+        description = "Persist a semantic verdict between two observation ids. A replacement verdict makes memory_id_a take over from memory_id_b, hiding b from search and context, and the reply names both ids. Both memories must be live and distinct. A no-conflict verdict stores nothing and carries no sync_id.",
         annotations(
             title = "Compare Memories",
             read_only_hint = false,

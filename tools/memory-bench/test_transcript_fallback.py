@@ -2,13 +2,17 @@
 
     cd tools/memory-bench && python3 -m unittest test_transcript_fallback
 
-Fixtures only. Nothing here opens a store, reads `~/.claude`, or starts a
-binary: the experiment itself is measured against copies by the script, and a
-scheduled test against the user's own data is what AGENTS.md rule 1 forbids.
+Fixtures only. Nothing here opens a store, reads `~/.claude`, or starts the
+Leteo binary: the experiment itself is measured against copies by the script,
+and a scheduled test against the user's own data is what AGENTS.md rule 1
+forbids. The version tests start this Python interpreter, not a Leteo server.
 """
 
+import json
 import pathlib
 import re
+import sys
+import tempfile
 import unittest
 
 import transcript_fallback as tf
@@ -107,6 +111,12 @@ class Weak(unittest.TestCase):
     def test_a_reply_that_says_do_not_rely_on_it_is_weak(self):
         self.assertTrue(tf.weak(5, True))
 
+    def test_an_unreadable_caveat_is_weak(self):
+        # None means the reply could not be read, which is not evidence that
+        # memory had a good answer; the fallback is consulted rather than the
+        # question vanishing from the weak set.
+        self.assertTrue(tf.weak(5, None))
+
     def test_results_without_a_caveat_are_not_weak(self):
         self.assertFalse(tf.weak(5, False))
 
@@ -164,12 +174,155 @@ class Identifying(unittest.TestCase):
         self.assertTrue(capped.endswith("…"))
 
 
+class Index(unittest.TestCase):
+    """The FTS5 path, over a temp tree of fixture transcripts and never a real one."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name) / "transcripts"
+        (self.root / "alpha-api").mkdir(parents=True)
+        (self.root / "beta-web").mkdir()
+        alpha = [
+            json.dumps(record(content="the pool exhausted at four hundred rps", sessionId="s-a",
+                              cwd="/home/dev/repo/alpha-api")),
+            json.dumps(record(kind="assistant",
+                              content=[{"type": "text", "text": "one shared pool"},
+                                       {"type": "tool_result", "content": "never indexed"}],
+                              sessionId="s-a", cwd="/home/dev/repo/alpha-api")),
+            "{ not json",
+            json.dumps(["not", "a", "record"]),
+            json.dumps({"type": "summary", "summary": "ignored"}),
+        ]
+        (self.root / "alpha-api" / "a.jsonl").write_text("\n".join(alpha), encoding="utf-8")
+        beta = [json.dumps(record(content="unrelated billing text", sessionId="s-b",
+                                  cwd="/home/dev/repo/beta-web"))]
+        (self.root / "beta-web" / "b.jsonl").write_text("\n".join(beta), encoding="utf-8")
+        self.db = pathlib.Path(self.tmp.name) / "index.db"
+        self.con, self.stats = tf.build_index(self.root, self.db)
+
+    def tearDown(self):
+        self.con.close()
+        self.tmp.cleanup()
+
+    def test_the_index_counts_only_messages_and_names_skipped_lines(self):
+        self.assertEqual(self.stats["transcripts"], 2)
+        self.assertEqual(self.stats["transcripts_with_messages"], 2)
+        self.assertEqual(self.stats["messages"], 3)
+        self.assertEqual(self.stats["sessions"], 2)
+        self.assertEqual(self.stats["skipped_lines"], 2)
+        self.assertEqual(self.stats["projects"], 2)
+
+    def test_tool_traffic_is_not_searchable(self):
+        self.assertEqual(tf.search_transcripts(self.con, "never indexed"), [])
+
+    def test_scoping_returns_only_the_named_working_directory(self):
+        hits = tf.search_transcripts(self.con, "pool", ["/home/dev/repo/alpha-api"])
+        self.assertTrue(hits)
+        self.assertTrue(all(hit["project"] == "alpha-api" for hit in hits))
+        self.assertEqual(tf.search_transcripts(self.con, "pool", ["/home/dev/repo/beta-web"]), [])
+
+    def test_an_empty_scope_is_an_empty_answer(self):
+        self.assertEqual(tf.search_transcripts(self.con, "pool", []), [])
+
+    def test_only_limits_which_project_directories_are_indexed(self):
+        database = pathlib.Path(self.tmp.name) / "only-beta.db"
+        con, stats = tf.build_index(self.root, database, only={"beta-web"})
+        try:
+            self.assertEqual(stats["transcripts"], 1)
+            self.assertEqual(stats["messages"], 1)
+            self.assertEqual(tf.search_transcripts(con, "pool"), [])
+            self.assertTrue(tf.search_transcripts(con, "billing"))
+        finally:
+            con.close()
+
+    def test_a_record_without_a_session_id_falls_back_to_the_file_stem(self):
+        root = pathlib.Path(self.tmp.name) / "solo"
+        (root / "alpha-api").mkdir(parents=True)
+        line = json.dumps({
+            "type": "user",
+            "message": {"role": "user", "content": "the fallback session"},
+            "cwd": "/home/dev/repo/alpha-api",
+            "timestamp": "2026-01-01T00:00:00Z",
+        })
+        (root / "alpha-api" / "stem.jsonl").write_text(line, encoding="utf-8")
+        con, stats = tf.build_index(root, pathlib.Path(self.tmp.name) / "stem.db")
+        try:
+            self.assertEqual(stats["sessions"], 1)
+            self.assertEqual(tf.search_transcripts(con, "fallback session")[0]["session"], "stem")
+        finally:
+            con.close()
+
+    def test_the_batch_boundary_inserts_every_message_exactly_once(self):
+        # A flush that forgets to clear the batch re-inserts the tail; the stats
+        # count appends, so only the table's own row count can see it.
+        root = pathlib.Path(self.tmp.name) / "many"
+        (root / "alpha-api").mkdir(parents=True)
+        lines = [
+            json.dumps(record(content=f"message {i} about pools", sessionId="s",
+                              cwd="/home/dev/repo/alpha-api"))
+            for i in range(tf.BATCH_ROWS + 1)
+        ]
+        (root / "alpha-api" / "many.jsonl").write_text("\n".join(lines), encoding="utf-8")
+        con, stats = tf.build_index(root, pathlib.Path(self.tmp.name) / "many.db")
+        try:
+            self.assertEqual(stats["messages"], tf.BATCH_ROWS + 1)
+            self.assertEqual(
+                con.execute("SELECT count(*) FROM transcript").fetchone()[0], tf.BATCH_ROWS + 1
+            )
+        finally:
+            con.close()
+
+
+class Domain(unittest.TestCase):
+    """The note and the transferability flag, over the measured inputs."""
+
+    def test_no_matching_directory_is_structurally_zero(self):
+        state = tf.domain_state(["alpha-api"], ["/home/dev/repo/leteo"], 1234, 12, 16)
+        self.assertTrue(state["structurally_zero"])
+        self.assertFalse(state["recall_transfers"])
+        self.assertEqual(state["scoped_matched_projects"], [])
+        self.assertIn("None of the corpus's projects (alpha-api)", state["note"])
+        self.assertIn("1,234 bytes", state["note"])
+        self.assertIn("12 of 16", state["note"])
+
+    def test_a_matching_directory_is_measured_but_recall_still_does_not_transfer(self):
+        # A directory name matching a corpus project makes the scoped half
+        # measurable; it does not make the synthetic questions that project's
+        # labelled set, so the flag stays false and the note says why.
+        state = tf.domain_state(["alpha-api"], ["/home/dev/repo/alpha-api"], 99, 3, 16)
+        self.assertFalse(state["structurally_zero"])
+        self.assertFalse(state["recall_transfers"])
+        self.assertEqual(state["scoped_matched_projects"], ["/home/dev/repo/alpha-api"])
+        self.assertIn("was measured", state["note"])
+        self.assertNotIn("zero by construction", state["note"])
+
+
+class Caveats(unittest.TestCase):
+    def test_unreadable_replies_are_counted(self):
+        rows = [{"caveat": None}, {"caveat": None}, {"caveat": None}, {"caveat": False}, {"caveat": True}]
+        self.assertEqual(tf.unreadable_caveats(rows), 3)
+
+
+class Version(unittest.TestCase):
+    def test_a_working_binary_reports_its_version(self):
+        version, error = tf.read_version(sys.executable)
+        self.assertTrue(version and version.startswith("Python"))
+        self.assertIsNone(error)
+
+    def test_a_missing_binary_is_unreadable_not_empty(self):
+        version, error = tf.read_version(pathlib.Path(tempfile.gettempdir()) / "leteo-no-such-binary")
+        self.assertIsNone(version)
+        self.assertTrue(error)
+        self.assertLessEqual(len(error), tf.VERSION_ERROR_BYTES)
+
+
 class Verdict(unittest.TestCase):
     """The build-or-drop call, which is the deliverable the issue records."""
 
     def report(self, newly_correct=0, newly_answered=0, answered_any=0,
-               structurally_zero=True, recall_transfers=False):
+               structurally_zero=True, recall_transfers=False, version="leteo 0.6.1 (schema 30)"):
         return {
+            "binary": {"version": version, "version_error": None if version else "exit 1"},
             "fallback": {"unscoped": {
                 "newly_correct": newly_correct,
                 "no_answer_newly_answered": newly_answered,
@@ -186,6 +339,13 @@ class Verdict(unittest.TestCase):
         verdict = tf.verdict(self.report(newly_correct=3, newly_answered=1, answered_any=12))
         self.assertEqual(verdict["call"], "drop")
 
+    def test_a_pure_false_answer_is_a_drop_that_names_the_precision_loss(self):
+        # Zero gains and one false answer must not fall through to the
+        # uninformative branch: the call is the same drop, the reason is not.
+        verdict = tf.verdict(self.report(newly_correct=0, newly_answered=1, answered_any=1))
+        self.assertEqual(verdict["call"], "drop")
+        self.assertIn("answers 1 unanswerable", " ".join(verdict["reasons"]))
+
     def test_nothing_gained_and_nothing_answered_is_an_uninformative_drop(self):
         verdict = tf.verdict(self.report())
         self.assertEqual(verdict["call"], "drop (uninformative)")
@@ -195,15 +355,33 @@ class Verdict(unittest.TestCase):
                                           recall_transfers=True))
         self.assertEqual(verdict["call"], "build candidate")
 
-    def test_an_unmeasured_scoped_half_is_named(self):
-        reasons = " ".join(tf.verdict(self.report(structurally_zero=True))["reasons"])
-        self.assertIn("structurally zero", reasons)
+    def test_a_gain_stays_a_build_candidate_when_the_recall_does_not_transfer(self):
+        # The shape the script produces when it finds a gain on a record whose
+        # corpus and transcripts are different projects: the call stands, the
+        # non-transferable reason qualifies it.
+        verdict = tf.verdict(self.report(newly_correct=2, newly_answered=0, structurally_zero=False,
+                                          recall_transfers=False))
+        self.assertEqual(verdict["call"], "build candidate")
+        self.assertIn("not transferable", " ".join(verdict["reasons"]))
+
+    def test_an_unmeasured_scoped_half_is_named_only_when_it_is(self):
+        absent = " ".join(tf.verdict(self.report(structurally_zero=True))["reasons"])
+        present = " ".join(tf.verdict(self.report(structurally_zero=False))["reasons"])
+        self.assertIn("structurally zero", absent)
+        self.assertNotIn("structurally zero", present)
 
     def test_a_non_transferable_recall_is_named_only_when_it_is(self):
         absent = " ".join(tf.verdict(self.report(recall_transfers=False))["reasons"])
         present = " ".join(tf.verdict(self.report(recall_transfers=True))["reasons"])
         self.assertIn("not transferable", absent)
         self.assertNotIn("not transferable", present)
+
+    def test_an_unreadable_binary_version_is_named(self):
+        reasons = " ".join(tf.verdict(self.report(version=None))["reasons"])
+        self.assertIn("not attributable to 0.6.1", reasons)
+        readable = " ".join(tf.verdict(self.report(version="leteo 0.6.1 (schema 30)"))["reasons"])
+        self.assertNotIn("not attributable to 0.6.1", readable)
+
 
 if __name__ == "__main__":
     unittest.main()

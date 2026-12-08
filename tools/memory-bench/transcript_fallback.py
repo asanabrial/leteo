@@ -57,6 +57,17 @@ TRANSCRIPTS = pathlib.Path(os.path.expanduser("~/.claude/projects"))
 REAL_STORE = pathlib.Path(os.path.expanduser("~/.leteo/leteo.db"))
 EXCERPT_BYTES = 400
 TOP_EXCERPTS = 3
+# The column `text` in the virtual table, and the window `snippet()` returns.
+SNIPPET_TOKENS = 64
+SNIPPET_COLUMN = 4
+# Rows per insert before a commit. A transcript can hold tens of thousands of
+# messages and one executemany per row is the difference between a minute and an
+# hour; the tail is flushed by the same statement.
+BATCH_ROWS = 500
+# The binary's stderr is quoted into the report as the reason its version could
+# not be read; a crash can print a stack, and the report carries a reason, not
+# the log.
+VERSION_ERROR_BYTES = 200
 # A question pasted into a search can carry hundreds of words. The cap is well
 # above every question in the corpus (the longest is 20 words) and exists only
 # so a paragraph cannot make one FTS5 query expensive.
@@ -180,8 +191,15 @@ def cap_bytes(text, limit=EXCERPT_BYTES):
 
 
 def weak(result_count, caveat_verdict):
-    """Memory abstained or came back weak: nothing, or the reply says do not rely on it."""
-    return result_count == 0 or caveat_verdict is True
+    """Memory abstained or came back weak: nothing, or it could not say its rows are sound.
+
+    `caveat_verdict` is `True` when the hint says the rows are not to be relied
+    on, `False` when the reply carries no such hint, and `None` when the reply
+    could not be read at all. `None` counts as weak: an unreadable reply is not
+    evidence that memory had a good answer, and the fallback should be consulted
+    rather than the question silently dropped from the weak set.
+    """
+    return result_count == 0 or caveat_verdict is not False
 
 
 # --- index ------------------------------------------------------------------
@@ -194,8 +212,18 @@ def build_index(root, database, only=None):
         "CREATE VIRTUAL TABLE transcript USING fts5("
         "session UNINDEXED, project UNINDEXED, cwd UNINDEXED, ts UNINDEXED, text, tokenize = 'unicode61')"
     )
-    stats = dict(transcripts=0, transcripts_with_messages=0, sessions=set(), messages=0, text_bytes=0, cwds=set())
+    stats = dict(
+        transcripts=0, transcripts_with_messages=0, sessions=set(), messages=0,
+        text_bytes=0, cwds=set(), skipped_lines=0,
+    )
     batch = []
+    insert = "INSERT INTO transcript(session, project, cwd, ts, text) VALUES (?,?,?,?,?)"
+
+    def flush():
+        con.executemany(insert, batch)
+        con.commit()
+        batch.clear()
+
     for path in sorted(root.rglob("*.jsonl")):
         project = path.relative_to(root).parts[0]
         if only is not None and project not in only:
@@ -208,8 +236,14 @@ def build_index(root, database, only=None):
                 try:
                     record = json.loads(line)
                 except ValueError:
+                    # A session still being written ends in a partial line, and
+                    # a line that is not a JSON object is not a message. Both are
+                    # counted: a large number would mean the index is smaller
+                    # than the source tree and the size figures say why.
+                    stats["skipped_lines"] += 1
                     continue
                 if not isinstance(record, dict):
+                    stats["skipped_lines"] += 1
                     continue
                 text = message_text(record)
                 if text is None:
@@ -223,17 +257,12 @@ def build_index(root, database, only=None):
                 stats["messages"] += 1
                 stats["text_bytes"] += len(text.encode("utf-8"))
                 wrote = True
-                if len(batch) >= 500:
-                    con.executemany(
-                        "INSERT INTO transcript(session, project, cwd, ts, text) VALUES (?,?,?,?,?)", batch
-                    )
-                    con.commit()
-                    batch.clear()
+                if len(batch) >= BATCH_ROWS:
+                    flush()
         if wrote:
             stats["transcripts_with_messages"] += 1
     if batch:
-        con.executemany("INSERT INTO transcript(session, project, cwd, ts, text) VALUES (?,?,?,?,?)", batch)
-        con.commit()
+        flush()
     # Merges the b-tree segments the batch inserts left behind, so the size
     # reported is the one the index settles at rather than the peak of a load.
     con.execute("INSERT INTO transcript(transcript) VALUES('optimize')")
@@ -241,9 +270,6 @@ def build_index(root, database, only=None):
     stats["sessions"] = len(stats["sessions"])
     stats["cwds"] = sorted(stats["cwds"])
     stats["projects"] = con.execute("SELECT count(DISTINCT project) FROM transcript").fetchone()[0]
-    stats["project_dirs"] = sorted(
-        row[0] for row in con.execute("SELECT DISTINCT project FROM transcript")
-    )
     return con, stats
 
 
@@ -256,7 +282,7 @@ def search_transcripts(con, query, cwds=None, limit=TOP_EXCERPTS):
         return []
     sql = (
         "SELECT session, project, ts, bm25(transcript),"
-        " snippet(transcript, 4, '', '', ' … ', 64)"
+        f" snippet(transcript, {SNIPPET_COLUMN}, '', '', ' … ', {SNIPPET_TOKENS})"
         " FROM transcript WHERE transcript MATCH ?"
     )
     params = [match]
@@ -423,6 +449,71 @@ def directory_bytes(root):
     return total
 
 
+def read_version(binary):
+    """The binary's version and, when it cannot be read, the reason it could not.
+
+    A failed read must not come back as an empty string: the report is attributed
+    to 0.6.1 or to nothing, and `verdict()` names the difference.
+    """
+    try:
+        result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    except OSError as error:
+        return None, str(error)[:VERSION_ERROR_BYTES]
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip(), None
+    return None, (result.stderr.strip() or f"exit {result.returncode}")[:VERSION_ERROR_BYTES]
+
+
+def unreadable_caveats(rows):
+    """How many replies carried a caveat the script could not read."""
+    return sum(1 for row in rows if row["caveat"] is None)
+
+
+def domain_state(corpus_projects, cwds, text_bytes, no_answer_answered, weak_no_answer):
+    """What matched, what that leaves measurable, and the note that says both.
+
+    `recall_transfers` stays false on every branch. The question sets were
+    written for a fictional company, so a working directory whose name happens to
+    match a corpus project does not make them that project's labelled questions.
+    The scoped half can still be measured there, and `structurally_zero` records
+    only that it was not.
+    """
+    matched = [
+        cwd for cwd in cwds if any(project_matches(cwd, project) for project in corpus_projects)
+    ]
+    if matched:
+        scope = (
+            f"{len(matched)} working director{'y' if len(matched) == 1 else 'ies'} match a corpus "
+            "project, so the scoped half was measured; it still cannot stand in for a labelled "
+            "question set of that project's own questions."
+        )
+    else:
+        projects = ", ".join(corpus_projects)
+        scope = (
+            f"None of the corpus's projects ({projects}) matches a working directory in the indexed "
+            "transcripts, so the scoped half is zero by construction."
+        )
+    note = (
+        scope
+        + f" The unscoped half searches {text_bytes:,} bytes of indexed prose for questions about a "
+        "fictional company, so its recall says nothing about a deployment whose store and transcripts "
+        "share projects; the no-answer count is inflated the same way, because a real transcript may "
+        "legitimately discuss vacation or expenses. What does transfer is the cost (index bytes, tokens "
+        "per reply) and the keyword fallback's behaviour on a question it cannot answer: it returned a "
+        f"row for {no_answer_answered} of {weak_no_answer} weak unanswerable questions. Knowing whether a "
+        "real deployment recalls differently needs a labelled question set of that project's own "
+        "questions, with the answers known to be present in its transcripts and absent from its memory, "
+        "run through this same script."
+    )
+    return dict(
+        corpus_projects=list(corpus_projects),
+        scoped_matched_projects=matched,
+        structurally_zero=not matched,
+        recall_transfers=False,
+        note=note,
+    )
+
+
 def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
     started = time.time()
     work = pathlib.Path(tempfile.mkdtemp(prefix="leteo-transcript-fallback-"))
@@ -434,7 +525,9 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
         shutil.copytree(transcripts, transcript_copy, symlinks=True)
         available = sorted(
             (path for path in transcript_copy.iterdir() if path.is_dir()),
-            key=lambda path: -directory_bytes(path),
+            # The name breaks ties: two runs with --sample-projects must index
+            # the same directories, and directory sizes are not unique.
+            key=lambda path: (-directory_bytes(path), path.name),
         )
         if sample_projects:
             chosen = available[:sample_projects]
@@ -454,7 +547,8 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
         count, unit = make_counter()
         fallback = {}
         for mode in ("scoped", "unscoped"):
-            correct = loose = answered = newly = rows_returned = empty_replies = 0
+            correct = loose = answered = newly = rows_returned = 0
+            empty_answerable = empty_no_answer = 0
             tokens, scoped_matched_queries, matches = [], 0, []
 
             def directories_for(project):
@@ -469,7 +563,7 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 hits = search_transcripts(con, row["q"], directories)
                 rows_returned += len(hits)
                 if not hits:
-                    empty_replies += 1
+                    empty_answerable += 1
                     continue
                 tokens.append(count(fallback_reply(hits)))
                 if row["rank"] is None:
@@ -482,7 +576,9 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
             for row in weak_no_answer:
                 hits = search_transcripts(con, row["q"], directories_for(row["project"]))
                 if not hits:
-                    empty_replies += 1
+                    # An empty reply to a question nothing can answer is the
+                    # desired outcome, so it is counted apart from a miss.
+                    empty_no_answer += 1
                     continue
                 answered += 1
                 if row["results"] == 0:
@@ -493,16 +589,22 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 no_answer_newly_answered=newly, weak_queries=len(weak_queries),
                 candidates=sum(1 for row in weak_queries if row["rank"] is None),
                 scoped_matched_queries=scoped_matched_queries, rows_returned=rows_returned,
-                empty_replies=empty_replies, reply_tokens_mean=round(statistics.mean(tokens), 1) if tokens else 0,
+                empty_answerable=empty_answerable, empty_no_answer=empty_no_answer,
+                reply_tokens_mean=round(statistics.mean(tokens), 1) if tokens else 0,
                 reply_tokens_max=max(tokens) if tokens else 0, replies=tokens, correct_matches=matches,
             )
         index_size = index_path.stat().st_size
         source_size = source_store.stat().st_size
         con.close()
+        # The acceptance is a measurement against 0.6.1, so a binary whose
+        # version cannot be read is reported as unattributed rather than given an
+        # empty version that reads like a successful identification.
+        version_text, version_error = read_version(binary)
         report = dict(
             binary=dict(
                 path=str(binary),
-                version=subprocess.run([str(binary), "--version"], capture_output=True, text=True).stdout.strip(),
+                version=version_text,
+                version_error=version_error,
             ),
             corpus=baseline["corpus"],
             search=baseline["search"],
@@ -518,6 +620,8 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 missing_kinds=dict(sorted(Counter(row["kind"] for row in weak_queries if row["rank"] is None).items())),
                 missing_queries=sum(1 for row in weak_queries if row["rank"] is None),
                 query_kinds=sorted({row["kind"] for row in baseline["rows"]}),
+                caveat_unreadable_queries=unreadable_caveats(baseline["rows"]),
+                caveat_unreadable_no_answer=unreadable_caveats(baseline["no_answer"]),
             ),
             fallback=fallback,
             tokens=dict(unit=unit, excerpts_per_reply=TOP_EXCERPTS, excerpt_bytes=EXCERPT_BYTES),
@@ -527,7 +631,7 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 indexed="user and assistant `text` blocks only; tool_use, tool_result, thinking and image blocks are not",
                 privacy="<private> spans and the invisible/bidirectional ranges are stripped; credential redaction does not "
                         "exist in the product (#735 measured pattern detection as too false-positive-heavy to ship)",
-                excerpts="snippet() of 64 tokens, then capped at 400 bytes",
+                excerpts=f"snippet() of {SNIPPET_TOKENS} tokens, then capped at {EXCERPT_BYTES} bytes",
             ),
             index=dict(
                 db_bytes=index_size, text_bytes=index_stats["text_bytes"],
@@ -535,6 +639,7 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 transcripts_with_messages=index_stats["transcripts_with_messages"],
                 sessions=index_stats["sessions"], messages=index_stats["messages"],
                 project_dirs=index_stats["projects"], cwds=len(index_stats["cwds"]),
+                skipped_lines=index_stats["skipped_lines"],
                 leteo_store_bytes=source_size, leteo_store_wal_pending=os.path.exists(str(store) + "-wal"),
                 transcripts_source_bytes=directory_bytes(transcripts),
             ),
@@ -542,28 +647,14 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 projects_indexed=len(chosen), projects_available=len(available),
                 sampled=len(chosen) < len(available), bytes_indexed=sum(directory_bytes(path) for path in chosen),
             ),
-            domain=dict(corpus_projects=baseline["projects"], scoped_matched_projects=None, structurally_zero=None),
             elapsed_seconds=round(time.time() - started, 1),
         )
-        matched_projects = [
-            cwd
-            for cwd in index_stats["cwds"]
-            if any(project_matches(cwd, project) for project in baseline["projects"])
-        ]
-        report["domain"]["scoped_matched_projects"] = matched_projects
-        report["domain"]["structurally_zero"] = not matched_projects and fallback["scoped"]["newly_correct"] == 0
-        report["domain"]["recall_transfers"] = False
-        report["domain"]["note"] = (
-            "The corpus's projects (alpha-api, beta-web) match no working directory on this machine, so the "
-            "scoped recall is zero by construction. The unscoped half searches 24 MB of a real person's sessions "
-            "for questions about a fictional company, so its recall says nothing about a deployment whose "
-            "store and transcripts share projects; the no-answer count is inflated the same way, because a real "
-            "transcript may legitimately discuss vacation or expenses. What does transfer is the cost (index "
-            "bytes, tokens per reply) and the keyword fallback's behaviour on a question it cannot answer: it "
-            f"returned a row for {fallback['unscoped']['no_answer_answered_any_row']} of "
-            f"{len(weak_no_answer)} weak unanswerable questions. Knowing whether a real deployment "
-            "recalls differently needs a labelled question set of that project's own questions, with the answers "
-            "known to be present in its transcripts and absent from its memory, run through this same script."
+        report["domain"] = domain_state(
+            baseline["projects"],
+            index_stats["cwds"],
+            index_stats["text_bytes"],
+            fallback["unscoped"]["no_answer_answered_any_row"],
+            len(weak_no_answer),
         )
         report["verdict"] = verdict(report)
         print_table(report)
@@ -617,13 +708,19 @@ def verdict(report):
             "the recall half is not transferable: the question set and the transcripts are from different projects, "
             "so this measures cost and keyword-matching precision, not how much a same-project deployment would recall"
         )
+    if report["binary"].get("version") is None:
+        reasons.append(
+            "the binary's version could not be read "
+            f"({report['binary'].get('version_error')}), so this run is not attributable to 0.6.1"
+        )
     reasons.append(cost)
     return dict(call=call, reasons=reasons)
 
 
 def print_table(report):
     base, fallback, index = report["baseline"], report["fallback"], report["index"]
-    print(f"binary: {report['binary']['version']}  ({report['binary']['path']})")
+    version = report["binary"]["version"] or f"unreadable version ({report['binary']['version_error']})"
+    print(f"binary: {version}  ({report['binary']['path']})")
     print(f"search measured: {search_config.describe(report['search'])}")
     print(
         f"corpus ({report['corpus']}): {base['queries']} queries, {base['no_answer']} no-answer questions; "
@@ -634,7 +731,8 @@ def print_table(report):
         f"baseline: {base['empty_queries']} empty queries, "
         f"{base['answered_no_answer']}/{base['no_answer']} no-answer answered "
         f"({base['confident_no_answer']} with no caveat); "
-        f"{base['missing_queries']} weak queries had no target at all {base['missing_kinds']}"
+        f"{base['missing_queries']} weak queries had no target at all {base['missing_kinds']}; "
+        f"{base['caveat_unreadable_queries'] + base['caveat_unreadable_no_answer']} replies with an unreadable caveat"
     )
     print(f"\n{'':28}{'scoped':>10}{'unscoped':>10}")
     for label, key in (
@@ -643,7 +741,8 @@ def print_table(report):
         ("no-answer answered", "no_answer_answered_any_row"),
         ("no-answer newly answered", "no_answer_newly_answered"),
         ("fallback rows returned", "rows_returned"),
-        ("fallback empty replies", "empty_replies"),
+        ("empty, answerable", "empty_answerable"),
+        ("empty, unanswerable", "empty_no_answer"),
         ("reply tokens, mean", "reply_tokens_mean"),
         ("reply tokens, max", "reply_tokens_max"),
     ):
@@ -653,7 +752,8 @@ def print_table(report):
     print(
         f"index: {index['db_bytes']:,} bytes for {index['text_bytes']:,} text bytes; "
         f"{index['transcripts_with_messages']}/{index['transcripts_scanned']} transcripts, "
-        f"{index['sessions']} sessions, {index['messages']:,} messages, {index['project_dirs']} projects"
+        f"{index['sessions']} sessions, {index['messages']:,} messages, {index['project_dirs']} projects, "
+        f"{index['skipped_lines']} unreadable lines skipped"
     )
     print(
         f"Leteo store copy: {index['leteo_store_bytes']:,} bytes"
@@ -690,7 +790,7 @@ def main(argv=None):
     try:
         run(binary, pathlib.Path(args.transcripts), pathlib.Path(args.store),
             args.sample_projects, args.keep_work, args.corpus)
-    except (CannotRun, search_config.CannotRead, OSError, RuntimeError, KeyError, ValueError) as error:
+    except (CannotRun, search_config.CannotRead, OSError, RuntimeError, KeyError, ValueError, sqlite3.Error) as error:
         print(f"transcript_fallback could not run: {type(error).__name__}: {error}")
         return 2
     return 0

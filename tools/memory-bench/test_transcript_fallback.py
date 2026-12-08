@@ -2,14 +2,16 @@
 
     cd tools/memory-bench && python3 -m unittest test_transcript_fallback
 
-Fixtures only. Nothing here opens a store, reads `~/.claude`, or starts a
-binary: the experiment itself is measured against copies by the script, and a
-scheduled test against the user's own data is what AGENTS.md rule 1 forbids.
+Fixtures only. Nothing here opens a store, reads `~/.claude`, or starts the
+Leteo binary: the experiment itself is measured against copies by the script,
+and a scheduled test against the user's own data is what AGENTS.md rule 1
+forbids. The version tests start this Python interpreter, not a Leteo server.
 """
 
 import json
 import pathlib
 import re
+import sys
 import tempfile
 import unittest
 
@@ -249,6 +251,69 @@ class Index(unittest.TestCase):
             self.assertEqual(tf.search_transcripts(con, "fallback session")[0]["session"], "stem")
         finally:
             con.close()
+
+    def test_the_batch_boundary_inserts_every_message_exactly_once(self):
+        # A flush that forgets to clear the batch re-inserts the tail; the stats
+        # count appends, so only the table's own row count can see it.
+        root = pathlib.Path(self.tmp.name) / "many"
+        (root / "alpha-api").mkdir(parents=True)
+        lines = [
+            json.dumps(record(content=f"message {i} about pools", sessionId="s",
+                              cwd="/home/dev/repo/alpha-api"))
+            for i in range(tf.BATCH_ROWS + 1)
+        ]
+        (root / "alpha-api" / "many.jsonl").write_text("\n".join(lines), encoding="utf-8")
+        con, stats = tf.build_index(root, pathlib.Path(self.tmp.name) / "many.db")
+        try:
+            self.assertEqual(stats["messages"], tf.BATCH_ROWS + 1)
+            self.assertEqual(
+                con.execute("SELECT count(*) FROM transcript").fetchone()[0], tf.BATCH_ROWS + 1
+            )
+        finally:
+            con.close()
+
+
+class Domain(unittest.TestCase):
+    """The note and the transferability flag, over the measured inputs."""
+
+    def test_no_matching_directory_is_structurally_zero(self):
+        state = tf.domain_state(["alpha-api"], ["/home/dev/repo/leteo"], 1234, 12, 16)
+        self.assertTrue(state["structurally_zero"])
+        self.assertFalse(state["recall_transfers"])
+        self.assertEqual(state["scoped_matched_projects"], [])
+        self.assertIn("None of the corpus's projects (alpha-api)", state["note"])
+        self.assertIn("1,234 bytes", state["note"])
+        self.assertIn("12 of 16", state["note"])
+
+    def test_a_matching_directory_is_measured_but_recall_still_does_not_transfer(self):
+        # A directory name matching a corpus project makes the scoped half
+        # measurable; it does not make the synthetic questions that project's
+        # labelled set, so the flag stays false and the note says why.
+        state = tf.domain_state(["alpha-api"], ["/home/dev/repo/alpha-api"], 99, 3, 16)
+        self.assertFalse(state["structurally_zero"])
+        self.assertFalse(state["recall_transfers"])
+        self.assertEqual(state["scoped_matched_projects"], ["/home/dev/repo/alpha-api"])
+        self.assertIn("was measured", state["note"])
+        self.assertNotIn("zero by construction", state["note"])
+
+
+class Caveats(unittest.TestCase):
+    def test_unreadable_replies_are_counted(self):
+        rows = [{"caveat": None}, {"caveat": None}, {"caveat": None}, {"caveat": False}, {"caveat": True}]
+        self.assertEqual(tf.unreadable_caveats(rows), 3)
+
+
+class Version(unittest.TestCase):
+    def test_a_working_binary_reports_its_version(self):
+        version, error = tf.read_version(sys.executable)
+        self.assertTrue(version and version.startswith("Python"))
+        self.assertIsNone(error)
+
+    def test_a_missing_binary_is_unreadable_not_empty(self):
+        version, error = tf.read_version(pathlib.Path(tempfile.gettempdir()) / "leteo-no-such-binary")
+        self.assertIsNone(version)
+        self.assertTrue(error)
+        self.assertLessEqual(len(error), tf.VERSION_ERROR_BYTES)
 
 
 class Verdict(unittest.TestCase):

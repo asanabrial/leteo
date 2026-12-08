@@ -64,6 +64,10 @@ SNIPPET_COLUMN = 4
 # messages and one executemany per row is the difference between a minute and an
 # hour; the tail is flushed by the same statement.
 BATCH_ROWS = 500
+# The binary's stderr is quoted into the report as the reason its version could
+# not be read; a crash can print a stack, and the report carries a reason, not
+# the log.
+VERSION_ERROR_BYTES = 200
 # A question pasted into a search can carry hundreds of words. The cap is well
 # above every question in the corpus (the longest is 20 words) and exists only
 # so a paragraph cannot make one FTS5 query expensive.
@@ -445,6 +449,71 @@ def directory_bytes(root):
     return total
 
 
+def read_version(binary):
+    """The binary's version and, when it cannot be read, the reason it could not.
+
+    A failed read must not come back as an empty string: the report is attributed
+    to 0.6.1 or to nothing, and `verdict()` names the difference.
+    """
+    try:
+        result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+    except OSError as error:
+        return None, str(error)[:VERSION_ERROR_BYTES]
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip(), None
+    return None, (result.stderr.strip() or f"exit {result.returncode}")[:VERSION_ERROR_BYTES]
+
+
+def unreadable_caveats(rows):
+    """How many replies carried a caveat the script could not read."""
+    return sum(1 for row in rows if row["caveat"] is None)
+
+
+def domain_state(corpus_projects, cwds, text_bytes, no_answer_answered, weak_no_answer):
+    """What matched, what that leaves measurable, and the note that says both.
+
+    `recall_transfers` stays false on every branch. The question sets were
+    written for a fictional company, so a working directory whose name happens to
+    match a corpus project does not make them that project's labelled questions.
+    The scoped half can still be measured there, and `structurally_zero` records
+    only that it was not.
+    """
+    matched = [
+        cwd for cwd in cwds if any(project_matches(cwd, project) for project in corpus_projects)
+    ]
+    if matched:
+        scope = (
+            f"{len(matched)} working director{'y' if len(matched) == 1 else 'ies'} match a corpus "
+            "project, so the scoped half was measured; it still cannot stand in for a labelled "
+            "question set of that project's own questions."
+        )
+    else:
+        projects = ", ".join(corpus_projects)
+        scope = (
+            f"None of the corpus's projects ({projects}) matches a working directory in the indexed "
+            "transcripts, so the scoped half is zero by construction."
+        )
+    note = (
+        scope
+        + f" The unscoped half searches {text_bytes:,} bytes of indexed prose for questions about a "
+        "fictional company, so its recall says nothing about a deployment whose store and transcripts "
+        "share projects; the no-answer count is inflated the same way, because a real transcript may "
+        "legitimately discuss vacation or expenses. What does transfer is the cost (index bytes, tokens "
+        "per reply) and the keyword fallback's behaviour on a question it cannot answer: it returned a "
+        f"row for {no_answer_answered} of {weak_no_answer} weak unanswerable questions. Knowing whether a "
+        "real deployment recalls differently needs a labelled question set of that project's own "
+        "questions, with the answers known to be present in its transcripts and absent from its memory, "
+        "run through this same script."
+    )
+    return dict(
+        corpus_projects=list(corpus_projects),
+        scoped_matched_projects=matched,
+        structurally_zero=not matched,
+        recall_transfers=False,
+        note=note,
+    )
+
+
 def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
     started = time.time()
     work = pathlib.Path(tempfile.mkdtemp(prefix="leteo-transcript-fallback-"))
@@ -530,13 +599,12 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
         # The acceptance is a measurement against 0.6.1, so a binary whose
         # version cannot be read is reported as unattributed rather than given an
         # empty version that reads like a successful identification.
-        version = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
-        version_text = version.stdout.strip() if version.returncode == 0 else ""
+        version_text, version_error = read_version(binary)
         report = dict(
             binary=dict(
                 path=str(binary),
-                version=version_text or None,
-                version_error=None if version_text else (version.stderr.strip()[:200] or f"exit {version.returncode}"),
+                version=version_text,
+                version_error=version_error,
             ),
             corpus=baseline["corpus"],
             search=baseline["search"],
@@ -552,8 +620,8 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 missing_kinds=dict(sorted(Counter(row["kind"] for row in weak_queries if row["rank"] is None).items())),
                 missing_queries=sum(1 for row in weak_queries if row["rank"] is None),
                 query_kinds=sorted({row["kind"] for row in baseline["rows"]}),
-                caveat_unreadable_queries=sum(1 for row in baseline["rows"] if row["caveat"] is None),
-                caveat_unreadable_no_answer=sum(1 for row in baseline["no_answer"] if row["caveat"] is None),
+                caveat_unreadable_queries=unreadable_caveats(baseline["rows"]),
+                caveat_unreadable_no_answer=unreadable_caveats(baseline["no_answer"]),
             ),
             fallback=fallback,
             tokens=dict(unit=unit, excerpts_per_reply=TOP_EXCERPTS, excerpt_bytes=EXCERPT_BYTES),
@@ -579,40 +647,14 @@ def run(binary, transcripts, store, sample_projects, keep_work, corpus_name):
                 projects_indexed=len(chosen), projects_available=len(available),
                 sampled=len(chosen) < len(available), bytes_indexed=sum(directory_bytes(path) for path in chosen),
             ),
-            domain=dict(corpus_projects=baseline["projects"], scoped_matched_projects=None, structurally_zero=None),
             elapsed_seconds=round(time.time() - started, 1),
         )
-        matched_projects = [
-            cwd
-            for cwd in index_stats["cwds"]
-            if any(project_matches(cwd, project) for project in baseline["projects"])
-        ]
-        report["domain"]["scoped_matched_projects"] = matched_projects
-        report["domain"]["structurally_zero"] = not matched_projects
-        report["domain"]["recall_transfers"] = bool(matched_projects)
-        if matched_projects:
-            scope = (
-                f"{len(matched_projects)} working director{'y' if len(matched_projects) == 1 else 'ies'} "
-                f"match a corpus project, so the scoped half was measured ({fallback['scoped']['rows_returned']} rows); "
-                "it still cannot stand in for a labelled question set of that project's own questions."
-            )
-        else:
-            projects = ", ".join(baseline["projects"])
-            scope = (
-                f"None of the corpus's projects ({projects}) matches a working directory in the indexed "
-                "transcripts, so the scoped half is zero by construction."
-            )
-        report["domain"]["note"] = (
-            scope
-            + f" The unscoped half searches {index_stats['text_bytes']:,} bytes of indexed prose for questions "
-            "about a fictional company, so its recall says nothing about a deployment whose store and transcripts "
-            "share projects; the no-answer count is inflated the same way, because a real transcript may "
-            "legitimately discuss vacation or expenses. What does transfer is the cost (index bytes, tokens per "
-            "reply) and the keyword fallback's behaviour on a question it cannot answer: it returned a row for "
-            f"{fallback['unscoped']['no_answer_answered_any_row']} of {len(weak_no_answer)} weak unanswerable "
-            "questions. Knowing whether a real deployment recalls differently needs a labelled question set of "
-            "that project's own questions, with the answers known to be present in its transcripts and absent "
-            "from its memory, run through this same script."
+        report["domain"] = domain_state(
+            baseline["projects"],
+            index_stats["cwds"],
+            index_stats["text_bytes"],
+            fallback["unscoped"]["no_answer_answered_any_row"],
+            len(weak_no_answer),
         )
         report["verdict"] = verdict(report)
         print_table(report)

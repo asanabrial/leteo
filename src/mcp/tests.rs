@@ -247,6 +247,71 @@ fn no_input_schema_carries_the_dialect_uri() {
     assert!(carrying.is_empty(), "{carrying:?}");
 }
 
+/// The three fields a model is sent for each tool, in the unit
+/// `session_cost.py` falls back to when `tiktoken` is absent.
+///
+/// `outputSchema` is left out for the reason `model_visible_tool()` leaves it
+/// out: a client hands the model a tool's name, description and input schema,
+/// and the reply's structure is not described to it.
+fn model_visible_tokens(server: &LeteoMcpServer) -> usize {
+    server
+        .router
+        .list_all()
+        .iter()
+        .map(|tool| {
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "name": tool.name,
+                "description": tool.description.as_deref().unwrap_or(""),
+                "inputSchema": &*tool.input_schema,
+            }))
+            .expect("a published tool serialises")
+            .len();
+            bytes.div_ceil(4)
+        })
+        .sum()
+}
+
+/// The agent profile's `tools/list` may not grow past what it costs today.
+///
+/// The list is paid on every session of every user before any memory is used, so
+/// a `///` sentence added for one caller is a permanent tax on every other. The
+/// ceiling is this guard's own measurement of the same three fields in compact
+/// wire bytes rounded up per tool, which is what a client actually receives; on
+/// the tree that set it, `session_cost.py`'s spaced-JSON count read 5,332 for
+/// the same tools, against 6,008 on 0.6.1. Raising the ceiling is a deliberate
+/// edit beside the change that needs it, never an accident of prose.
+const MODEL_VISIBLE_TOOLS_CEILING: usize = 5_125;
+
+#[test]
+fn the_model_visible_tool_list_stays_under_its_recorded_ceiling() {
+    let server = LeteoMcpServer::with_options(
+        Arc::new(Mutex::new(
+            Store::open(crate::store::StoreConfig::new(
+                tempfile::tempdir().unwrap().path().join("mcp.db"),
+            ))
+            .unwrap(),
+        )),
+        McpOptions {
+            tools: Some("agent".to_owned()),
+            ..McpOptions::default()
+        },
+    );
+    // A sum over an empty list is 0, and `0 <= ceiling` passes: a profile name
+    // that stopped resolving would make this guard green having measured
+    // nothing. The count it must be measuring is the profile's own length.
+    assert_eq!(
+        server.router.list_all().len(),
+        PROFILE_AGENT.len(),
+        "the guard measures the agent profile, not an empty or other list"
+    );
+    let measured = model_visible_tokens(&server);
+    assert!(
+        measured <= MODEL_VISIBLE_TOOLS_CEILING,
+        "the model-visible tools/list is {measured} bytes/4-tokens, past the recorded ceiling of \
+         {MODEL_VISIBLE_TOOLS_CEILING}; cut a description or raise the ceiling in the same commit"
+    );
+}
+
 #[test]
 fn tool_schemas_carry_no_format_json_schema_has_never_defined() {
     let server = LeteoMcpServer::with_options(

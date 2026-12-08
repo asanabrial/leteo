@@ -185,10 +185,12 @@ class Sample(unittest.TestCase):
             {"id": 1, "session_id": "a1", "project": "alpha", "content": "first", "created_at": "2026-01-02 10:00:00"},
             {"id": 2, "session_id": "a1", "project": "alpha", "content": "second", "created_at": "2026-01-02 11:00:00"},
             {"id": 3, "session_id": "a2", "project": "alpha", "content": "third", "created_at": "2026-01-04 10:00:00"},
-            # a3 has no memory before its first prompt and cannot be sampled.
+            # a3's own session saved nothing before this prompt, but alpha had:
+            # the rule is project-wide, so a3 is sampled.
             {"id": 4, "session_id": "a3", "project": "alpha", "content": "fourth", "created_at": "2026-01-03 10:00:00"},
             {"id": 5, "session_id": "b1", "project": "beta", "content": "fifth", "created_at": "2026-01-02 10:00:00"},
-            # gamma's only memory is written after this prompt, so g1 is eligible nowhere.
+            # gamma's only memory is written after this prompt, so gamma had
+            # nothing to find and g1 is not sampled.
             {"id": 6, "session_id": "g1", "project": "gamma", "content": "sixth", "created_at": "2026-01-01 10:00:00"},
         ]
         rows = [
@@ -212,11 +214,16 @@ class Sample(unittest.TestCase):
                                  min(p["created_at"][:10] for p in one["prompts"]
                                      if p["session_id"] == prompt["session_id"]))
 
-    def test_a_session_without_a_memory_before_its_first_prompt_is_not_sampled(self):
+    def test_a_session_is_sampled_when_its_project_had_a_memory_before_its_first_prompt(self):
         prompts, _, rows = self.fixture()
         picked = oc.sample_prompts(prompts, rows, 10, 1, 3, 5)
         self.assertNotIn("g1", {prompt["session_id"] for prompt in picked["prompts"]})
         self.assertIn("a3", {prompt["session_id"] for prompt in picked["prompts"]})
+        self.assertEqual(
+            [o for o in rows if o["session_id"] == "a3" and o["created_at"] < "2026-01-03 10:00:00"],
+            [],
+            "a3's own session saved nothing before its first prompt; alpha did, and that is the rule",
+        )
         small = oc.sample_prompts(prompts, rows, 2, 7, 2, 1)
         self.assertEqual(small["projects"], ["alpha", "beta"])
         self.assertEqual(len(small["prompts"]), 2)
@@ -256,8 +263,8 @@ class Scoring(unittest.TestCase):
         return {
             "project": "alpha", "target": target, "search_error": error, "is_first": first,
             "v1": list(v1), "v2": list(v2), "v3": list(v3), "v4": list(v4),
-            "v1_whole": 100, "v1_titles_bytes": 50, "block_bytes": 60, "also_bytes": 30, "verdict_bytes": 30,
-            "directive_bytes": 40, "v2_bytes": 10, "v3_bytes": 20, "v4_bytes": 30,
+            "v1_whole": 100, "v1_titles_bytes": 50, "also_bytes": 30, "verdict_bytes": 30,
+            "directive_bytes": 40, "v2_bytes": 10, "v3_bytes": 20, "v4_bytes": 30, "v4_unknown": False,
             "recency": {str(count): {"ids": list(v2), "bytes": 10} for count in oc.RECENCY},
         }
 
@@ -309,6 +316,11 @@ class Invariants(unittest.TestCase):
         wrong_bytes[0]["v2_bytes"] += 1
         with self.assertRaises(SystemExit):
             oc.check_invariants(wrong_bytes)
+        unmeasured = [dict(rows[0])]
+        unmeasured[0]["v4_unknown"] = True
+        unmeasured[0]["v4"] = [1]
+        with self.assertRaises(SystemExit):
+            oc.check_invariants(unmeasured)
 
 
 class Wiring(unittest.TestCase):
@@ -339,6 +351,49 @@ class Wiring(unittest.TestCase):
         self.assertEqual(rows[0]["v4_bytes"], oc.bytes_of("- #20 [decision] chosen\n"))
         self.assertEqual([row["target"] for row in rows], [8, 7])
         self.assertEqual([row["prompt_id"] for row in rows], [2, 1], "newest first, then the first prompt")
+
+    def test_a_failed_first_prompt_search_makes_the_later_prompt_unknown(self):
+        def search(prompt, limit):
+            if limit == oc.FIRST_PROMPT_LIMIT:
+                return {"results": [], "error": "query too long"}
+            return {"results": [{"id": 7, "kind": "decision", "title": "hit"}], "error": None}
+
+        rows = oc.measure(self.sample(), {}, [], lambda prompt: block(also=(7,)), search)
+        by_id = {row["prompt_id"]: row for row in rows}
+        self.assertTrue(by_id[2]["v4_unknown"])
+        self.assertEqual(by_id[2]["v4"], [])
+        self.assertEqual(by_id[2]["v4_bytes"], 0)
+        summary = oc.summarise(rows)
+        self.assertEqual(summary["first_prompt_unknown"], 2)
+        self.assertEqual(summary["first_prompt_known"], 0)
+        self.assertIsNone(summary["coverage"]["first_prompt"])
+        self.assertEqual(summary["bytes"]["first_prompt"], 0.0)
+
+    def test_the_first_prompt_byte_mean_excludes_unknown_sessions(self):
+        sample = {
+            "projects": ["alpha"],
+            "prompts": [
+                {"id": 1, "session_id": "s1", "project": "alpha", "content": "first",
+                 "created_at": "2026-01-02 10:00:00", "is_first": True},
+                {"id": 2, "session_id": "s1", "project": "alpha", "content": "second",
+                 "created_at": "2026-01-02 11:00:00", "is_first": False},
+                {"id": 3, "session_id": "s2", "project": "alpha", "content": "third",
+                 "created_at": "2026-01-03 10:00:00", "is_first": True},
+            ],
+        }
+
+        def search(prompt, limit):
+            if limit == oc.FIRST_PROMPT_LIMIT:
+                if prompt["session_id"] == "s1":
+                    return {"results": [], "error": "query too long"}
+                return {"results": [{"id": 20, "kind": "decision", "title": "chosen"}], "error": None}
+            return {"results": [{"id": 7, "kind": "decision", "title": "hit"}], "error": None}
+
+        rows = oc.measure(sample, {}, [], lambda prompt: block(also=(7,)), search)
+        summary = oc.summarise(rows)
+        self.assertEqual(summary["first_prompt_known"], 1)
+        self.assertEqual(summary["first_prompt_unknown"], 2)
+        self.assertEqual(summary["bytes"]["first_prompt"], oc.bytes_of("- #20 [decision] chosen\n"))
 
 
 if __name__ == "__main__":

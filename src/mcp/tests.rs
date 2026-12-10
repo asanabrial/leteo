@@ -385,11 +385,11 @@ fn collect_formats(value: &serde_json::Value, found: &mut Vec<String>) {
 }
 
 #[test]
-fn exposes_exactly_twenty_three_tools_with_output_schemas() {
+fn exposes_exactly_twenty_seven_tools_with_output_schemas() {
     let tools = LeteoMcpServer::router().list_all();
     let names: BTreeSet<_> = tools.iter().map(|tool| tool.name.as_ref()).collect();
 
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 27);
     assert_eq!(
         names,
         BTreeSet::from([
@@ -404,6 +404,8 @@ fn exposes_exactly_twenty_three_tools_with_output_schemas() {
             "mem_judge",
             "mem_merge_projects",
             "mem_pin",
+            "mem_projects",
+            "mem_recent",
             "mem_review",
             "mem_save",
             "mem_save_prompt",
@@ -416,6 +418,8 @@ fn exposes_exactly_twenty_three_tools_with_output_schemas() {
             "mem_timeline",
             "mem_unpin",
             "mem_update",
+            "settings_get",
+            "settings_set",
         ])
     );
     assert!(tools.iter().all(|tool| tool.output_schema.is_some()));
@@ -1224,10 +1228,13 @@ fn every_tool_declares_behavior_annotations() {
         "mem_current_project",
         "mem_doctor",
         "mem_get_observation",
+        "mem_projects",
+        "mem_recent",
         "mem_search",
         "mem_stats",
         "mem_suggest_topic_key",
         "mem_timeline",
+        "settings_get",
     ]);
     let destructive = BTreeSet::from([
         "mem_consolidate",
@@ -8121,7 +8128,7 @@ fn zero_leaves_a_section_out_and_the_schema_says_which_zero_it_is() {
     assert!(floors.len() >= 5, "{floors:?}");
     for (field, minimum) in &floors {
         let expected = match field.as_str() {
-            "mem_search.limit" | "mem_review.limit" => 1,
+            "mem_search.limit" | "mem_review.limit" | "mem_recent.limit" => 1,
             // The floor a `mem_context` answer cannot shrink past, published so
             // a caller can see why a smaller `byte_limit` would not be met.
             "mem_context.byte_limit" => CONTEXT_ENVELOPE_FLOOR as i64,
@@ -8313,7 +8320,7 @@ fn every_budget_publishes_the_ceiling_it_applies() {
     assert!(naked.is_empty(), "no ceiling published: {naked:?}");
     assert_eq!(
         examined.len(),
-        8,
+        9,
         "budgets changed; check they all still publish a ceiling: {examined:?}"
     );
 }
@@ -8477,7 +8484,7 @@ fn every_tool_refuses_a_field_it_does_not_take() {
         lenient.is_empty(),
         "these publish a schema that welcomes fields they ignore: {lenient:?}"
     );
-    assert_eq!(examined, 23, "the whole surface was examined");
+    assert_eq!(examined, 27, "the whole surface was examined");
 }
 
 #[test]

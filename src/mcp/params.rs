@@ -420,6 +420,41 @@ pub(super) struct NoParams {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct SettingsSetParams {
+    /// One of interface, voice_language, language, voice, context_size,
+    /// semantic_search.
+    pub(super) key: String,
+    /// The new value, checked as the Setup screen checks it; `null` puts the
+    /// setting back to its default. `language` is free text, `semantic_search`
+    /// a boolean, the rest one of the values `settings_get` lists.
+    pub(super) value: serde_json::Value,
+    /// Required to apply a change of `language`, which does not touch the
+    /// memories already written. Without it the call answers the count and
+    /// writes nothing.
+    #[serde(default)]
+    pub(super) confirm: bool,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RecentParams {
+    /// Only this project. Absent: every project, because a caller that is not in
+    /// a repository has no directory to detect one from.
+    pub(super) project: Option<String>,
+    /// Only this type: bugfix, decision, policy, architecture, discovery,
+    /// pattern, config, preference, or session_summary, which is left out unless
+    /// named.
+    #[serde(rename = "type")]
+    pub(super) kind: Option<String>,
+    /// How many to answer, at most the store's list ceiling of twenty.
+    #[schemars(range(min = 1, max = 20))]
+    pub(super) limit: Option<usize>,
+    /// The `next_cursor` of the previous page.
+    pub(super) cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct DoctorParams {
     /// Project context to report; diagnostics remain store-wide.
     pub(super) project: Option<String>,

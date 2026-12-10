@@ -20,8 +20,8 @@ hooks already call for you, so these are present from the first message:
 - `mem_current_project`, `mem_pin`, `mem_unpin`, `mem_review`
 - `mem_judge`, `mem_consolidate`, `mem_compare`, `mem_doctor`
 
-The tools that change or count the whole store — `mem_stats`, `mem_delete`,
-`mem_merge_projects` — are not installed under this profile: no tool this client
+The tools that change, count or list the whole store or its settings — `mem_stats`, `mem_delete`,
+`mem_merge_projects`, `mem_recent`, `mem_projects`, `settings_get`, `settings_set` — are not installed under this profile: no tool this client
 offers can call them. Install them beside the everyday set when you need one: `leteo setup claude-code --tools=agent,admin`.
 
 **If the tools are missing**, run `leteo setup claude-code` and restart the

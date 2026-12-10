@@ -4,6 +4,16 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **The tool table reads and writes settings and lists recent memories and
+  projects.** `settings_get`, `settings_set`, `mem_recent` and `mem_projects`
+  are served over MCP and `POST /tools/<name>`, in the `admin` profile, so the
+  tool count is 27. `settings_set` checks a value as the Setup screen does,
+  changes only the one value in `settings.json` and leaves every other byte
+  where it was, and asks for `confirm` before a `language` change, answering
+  how many memories it will not reach (#746).
+
 ## [0.6.1] - 2026-12-05
 
 The binary is the same as 0.6.0's. This release exists so that the version

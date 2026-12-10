@@ -2283,3 +2283,66 @@ impl From<crate::memory::model::ProjectStats> for ProjectStatOutput {
         }
     }
 }
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct SettingOutput {
+    pub(super) key: String,
+    /// What is in force: the stored answer, or what the default resolves to.
+    /// `null` for a `language` that follows the conversation.
+    pub(super) value: serde_json::Value,
+    /// `set` when somebody chose it, `default` otherwise.
+    pub(super) source: String,
+    /// The values the setting takes. Absent for `language`, which is free text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) allowed: Option<Vec<String>>,
+}
+
+impl From<crate::settings_edit::SettingView> for SettingOutput {
+    fn from(view: crate::settings_edit::SettingView) -> Self {
+        Self {
+            key: view.key,
+            value: view.value,
+            source: if view.set { "set" } else { "default" }.to_owned(),
+            allowed: view.allowed,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct SettingsOutput {
+    pub(super) settings: Vec<SettingOutput>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct SettingsSetOutput {
+    #[serde(flatten)]
+    pub(super) setting: SettingOutput,
+    /// Whether the file was written. False only for a `language` change sent
+    /// without `confirm`.
+    pub(super) applied: bool,
+    /// The value asked for, as it would be written; `null` is the default.
+    pub(super) requested: serde_json::Value,
+    /// For `language`: the memories already written in another language than
+    /// the one asked for. Absent when the store could not be counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) memories_in_other_language: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) note: Option<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct RecentOutput {
+    /// Newest first, bodies cut to a preview.
+    pub(super) memories: Vec<ObservationOutput>,
+    /// How many were asked for, after the ceiling.
+    pub(super) limit: usize,
+    /// Pass it back as `cursor` for the next page. Absent on the last page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(super) struct ProjectsOutput {
+    /// Largest first, then by name.
+    pub(super) projects: Vec<ProjectStatsOutput>,
+}

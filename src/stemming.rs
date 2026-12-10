@@ -109,6 +109,19 @@ pub fn memory_language(setting: Option<&str>) -> Interface {
     named_language(setting).unwrap_or_default()
 }
 
+/// How many of the memories counted by [`crate::store::Store::stem_language_counts`] a change
+/// to this memory-writing language leaves behind in another one.
+///
+/// The Setup screen and `settings_set` warn with this one number.
+pub fn memories_outside(counts: &[(String, i64)], setting: Option<&str>) -> i64 {
+    let chosen = memory_language(setting);
+    counts
+        .iter()
+        .filter(|(code, _)| code != chosen.code())
+        .map(|(_, count)| count)
+        .sum()
+}
+
 /// The function words each candidate language is recognised by.
 ///
 /// The one table detection, `doctor` and the tests all read. A word that appears

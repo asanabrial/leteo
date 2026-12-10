@@ -1389,6 +1389,168 @@ impl LeteoMcpServer {
     }
 
     #[tool(
+        name = "settings_get",
+        description = "Read every Leteo setting from settings.json: interface, voice_language, language, voice, context_size and semantic_search, each with the value in force, its source (`set` or `default`) and the values it allows. `language` is free text and lists none.",
+        annotations(
+            title = "Read Settings",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) fn settings_get(
+        &self,
+        _: Parameters<NoParams>,
+    ) -> Result<Json<SettingsOutput>, CallToolResult> {
+        let store = self.lock_store()?;
+        Ok(Json(SettingsOutput {
+            settings: crate::settings_edit::describe(store.data_dir())
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        }))
+    }
+
+    #[tool(
+        name = "settings_set",
+        description = "Change one setting, checked as the Setup screen checks it, and read it back; every other byte of settings.json stays as it was. A value the setting does not take is refused and nothing changes; `null` puts it back to its default. Changing `language` is not retroactive: memories already saved keep their language, the reply counts them in `memories_in_other_language`, and the change is written only when `confirm` is true.",
+        annotations(
+            title = "Change a Setting",
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) fn settings_set(
+        &self,
+        Parameters(params): Parameters<SettingsSetParams>,
+    ) -> Result<Json<SettingsSetOutput>, CallToolResult> {
+        let store = self.lock_store()?;
+        let data_dir = store.data_dir();
+        let requested =
+            crate::settings_edit::validate(&params.key, &params.value).map_err(settings_error)?;
+        let is_language = params.key == "language";
+        let counted = if is_language {
+            store
+                .stem_language_counts()
+                .ok()
+                .map(|counts| crate::stemming::memories_outside(&counts, requested.as_str()))
+        } else {
+            None
+        };
+        let applied = !is_language || params.confirm;
+        let view = if applied {
+            crate::settings_edit::set(data_dir, &params.key, &requested).map_err(settings_error)?
+        } else {
+            crate::settings_edit::describe(data_dir)
+                .into_iter()
+                .find(|setting| setting.key == params.key)
+                .ok_or_else(|| {
+                    structured_error(error_code::INVALID_PARAMS, "the setting is not listed")
+                })?
+        };
+        let note = is_language.then(|| {
+            let kept = match counted {
+                Some(count) => format!("{count} memories are written in another language"),
+                None => "the memories written in another language could not be counted".to_owned(),
+            };
+            if applied {
+                format!(
+                    "Applied. Not retroactive: {kept} and keep the language they were written in."
+                )
+            } else {
+                format!(
+                    "Not applied: {kept} and would keep the language they were written in, because a change of language is not retroactive. Send the same call with confirm: true to write it."
+                )
+            }
+        });
+        Ok(Json(SettingsSetOutput {
+            setting: view.into(),
+            applied,
+            requested,
+            memories_in_other_language: counted,
+            note,
+        }))
+    }
+
+    #[tool(
+        name = "mem_recent",
+        description = "List memories newest first, as `leteo recent` does, across every project unless `project` is given. Optional `type`, `limit` (at most the store's list ceiling) and `cursor`: pass the reply's `next_cursor` for the next page. Bodies are a 400-byte preview; read one whole with mem_get_observation. Session summaries are left out unless type is session_summary.",
+        annotations(
+            title = "Recent Memories",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) fn mem_recent(
+        &self,
+        Parameters(params): Parameters<RecentParams>,
+    ) -> Result<Json<RecentOutput>, CallToolResult> {
+        let offset = match params.cursor.as_deref().map(str::trim) {
+            None | Some("") => 0,
+            Some(cursor) => cursor.parse::<usize>().map_err(|_| {
+                structured_error(
+                    error_code::INVALID_PARAMS,
+                    format!("cursor {cursor:?} is not one a previous reply gave"),
+                )
+            })?,
+        };
+        let store = self.lock_store()?;
+        let project = requested_project(params.project.as_deref());
+        if project.is_some() {
+            read_envelope(&store, params.project.as_deref(), None)?;
+        }
+        let ceiling = store.max_context_results();
+        let limit = params.limit.unwrap_or(ceiling).clamp(1, ceiling);
+        let kind = nonempty(params.kind);
+        let mut found = store
+            .recent_observations_page(
+                project.as_deref(),
+                kind.as_deref(),
+                Some(limit + 1),
+                offset,
+                false,
+            )
+            .map_err(store_error)?;
+        let next_cursor = (found.len() > limit).then(|| (offset + limit).to_string());
+        found.truncate(limit);
+        Ok(Json(RecentOutput {
+            memories: found
+                .into_iter()
+                .map(|observation| ObservationOutput::from(observation).preview())
+                .collect(),
+            limit,
+            next_cursor,
+        }))
+    }
+
+    #[tool(
+        name = "mem_projects",
+        description = "List every project with its live-memory, session and prompt counts, the directories it has been used from and its last activity, largest first, as `leteo projects list` does. Counts are the ones mem_stats reports.",
+        annotations(
+            title = "List Projects",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    pub(super) fn mem_projects(
+        &self,
+        _: Parameters<NoParams>,
+    ) -> Result<Json<ProjectsOutput>, CallToolResult> {
+        let store = self.lock_store()?;
+        let projects = store.list_projects_with_stats().map_err(store_error)?;
+        Ok(Json(ProjectsOutput {
+            projects: projects.into_iter().map(Into::into).collect(),
+        }))
+    }
+
+    #[tool(
         name = "mem_judge",
         description = "Record a manual verdict on a pending relation surfaced by mem_save; a manual not_conflict verdict is persisted. A verdict where one memory replaces the other also needs superseding_id, the newer memory's id, and names both integer ids in its reply. A reason or evidence cut before storing is reported as `reason_storage_truncation` or `evidence_storage_truncation`.",
         annotations(

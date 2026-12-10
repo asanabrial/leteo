@@ -55,7 +55,15 @@ pub const PROFILE_AGENT: &[&str] = &[
     "mem_update",
 ];
 
-pub const PROFILE_ADMIN: &[&str] = &["mem_delete", "mem_merge_projects", "mem_stats"];
+pub const PROFILE_ADMIN: &[&str] = &[
+    "mem_delete",
+    "mem_merge_projects",
+    "mem_projects",
+    "mem_recent",
+    "mem_stats",
+    "settings_get",
+    "settings_set",
+];
 
 #[derive(Debug, Clone, Default)]
 pub struct McpOptions {
@@ -1364,7 +1372,16 @@ fn store_error(error: StoreError) -> CallToolResult {
     structured_error(code, error.to_string())
 }
 
+fn settings_error(error: crate::settings_edit::SetError) -> CallToolResult {
+    let code = match error {
+        crate::settings_edit::SetError::File(_) => error_code::SETTINGS_FILE,
+        _ => error_code::INVALID_PARAMS,
+    };
+    structured_error(code, error.to_string())
+}
+
 mod error_code {
+    pub const SETTINGS_FILE: &str = "settings_file";
     pub const INVALID_PARAMS: &str = "invalid_params";
     pub const STORE_BUSY: &str = "store_busy";
     pub const INVALID_PROJECT: &str = "invalid_project";

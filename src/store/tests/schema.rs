@@ -650,7 +650,10 @@ fn a_project_that_arrived_with_capitals_stops_hiding_from_every_query() {
 fn the_project_listings_narrow_rather_than_scan() {
     let listings = [
         ("count_observations", include_str!("../observations.rs")),
-        ("recent_observations", include_str!("../observations.rs")),
+        (
+            "recent_observations_page",
+            include_str!("../observations.rs"),
+        ),
         ("pinned_observations", include_str!("../observations.rs")),
         ("review_due", include_str!("../observations.rs")),
         ("recent_prompts", include_str!("../prompts.rs")),

@@ -70,6 +70,7 @@ pub mod recall;
 pub mod sardi;
 pub mod semantic;
 pub mod settings;
+pub mod settings_edit;
 pub mod setup;
 pub mod stemming;
 pub mod store;

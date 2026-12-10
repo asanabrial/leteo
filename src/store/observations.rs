@@ -1358,11 +1358,32 @@ impl Store {
         limit: Option<usize>,
         summaries: bool,
     ) -> Result<Vec<Observation>, StoreError> {
+        self.recent_observations_page(project, None, limit, 0, summaries)
+    }
+
+    /// [`recent_observations`](Self::recent_observations) starting `offset`
+    /// memories in, and narrowed to one type when `kind` names one.
+    ///
+    /// The same query, so a page read here is the page `leteo recent` would
+    /// print at that depth. A `kind` of `session_summary` asks for the
+    /// summaries by name, whatever `summaries` says.
+    pub fn recent_observations_page(
+        &self,
+        project: Option<&str>,
+        kind: Option<&str>,
+        limit: Option<usize>,
+        offset: usize,
+        summaries: bool,
+    ) -> Result<Vec<Observation>, StoreError> {
         let project = project.map(normalize::project);
         let limit = limit.unwrap_or(self.config.max_context_results).max(1) as i64;
+        let offset = offset as i64;
         let mut narrowing = Narrowing::new();
         narrowing.equals("project", project.as_ref());
+        narrowing.equals("type", kind.as_ref());
         let limit = narrowing.bind(&limit);
+        let offset = narrowing.bind(&offset);
+        let summaries = summaries || kind == Some(crate::memory::model::SESSION_SUMMARY);
         let summary = crate::memory::model::SESSION_SUMMARY;
         let without = if summaries {
             String::new()
@@ -1377,7 +1398,7 @@ impl Store {
         let mut statement = self.connection.prepare(&format!(
             "SELECT {OBSERVATION_COLUMNS} FROM observations o
              WHERE o.deleted_at IS NULL AND {not_superseded}{without}{}
-             ORDER BY datetime(o.created_at) DESC, o.id DESC LIMIT ?{limit}",
+             ORDER BY datetime(o.created_at) DESC, o.id DESC LIMIT ?{limit} OFFSET ?{offset}",
             narrowing.clauses()
         ))?;
         let rows = statement.query_map(

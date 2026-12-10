@@ -14,7 +14,7 @@
   <a href="https://github.com/asanabrial/leteo/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/asanabrial/leteo/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-blue.svg" /></a>
   <a href="https://www.rust-lang.org"><img alt="Rust 1.97+" src="https://img.shields.io/badge/rust-1.97%2B-orange.svg" /></a>
-  <a href="#mcp"><img alt="MCP: 23 tools" src="https://img.shields.io/badge/MCP-23%20tools-purple.svg" /></a>
+  <a href="#mcp"><img alt="MCP: 27 tools" src="https://img.shields.io/badge/MCP-27%20tools-purple.svg" /></a>
   <a href="#install"><img alt="Linux, macOS, Windows" src="https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey.svg" /></a>
 </p>
 
@@ -352,16 +352,17 @@ they are.
 
 ## MCP
 
-A 23-tool MCP server over standard input/output, run directly or written into a
+A 27-tool MCP server over standard input/output, run directly or written into a
 client by `leteo setup`:
 
 ```powershell
 leteo mcp
 ```
 
-Run like that it offers all of them. Three of the twenty-three change or count
-the whole store, and `leteo setup` leaves those out: what it writes into an
-agent is `--tools=agent`, the twenty an agent reaches for while it works.
+Run like that it offers all of them. Seven of the twenty-seven change, count or
+list the whole store or its settings, and `leteo setup` leaves those out: what it
+writes into an agent is `--tools=agent`, the twenty an agent reaches for while it
+works.
 `--tools` picks a profile or a single tool, and `--project` fixes the project
 for the process.
 
@@ -398,6 +399,30 @@ client that does not read its response within ten seconds is dropped. At most
 
 ```powershell
 curl -s http://127.0.0.1:7437/tools/mem_save -d '{"title":"A decision","content":"what and why","type":"decision"}'
+```
+
+Four of the tools exist so another application can show and change what the
+terminal UI does, and they sit in the `admin` profile with the other tools that
+reach the whole store:
+
+| Tool | What it does |
+| --- | --- |
+| `settings_get` | every key of `settings.json` with its value, whether it is `set` or the `default`, and the values it allows |
+| `settings_set` | one `key` and `value`, checked as the Setup screen checks it; refused with `400` and nothing written if it is not one the key takes |
+| `mem_recent` | memories newest first, as `leteo recent`; optional `project`, `type`, `limit` (at most twenty) and `cursor`, which is the previous page's `next_cursor` |
+| `mem_projects` | every project with its memory, session and prompt counts and last activity, as `leteo projects list` |
+
+`settings_set` changes the one value and leaves every other byte of the file
+where it was, then reads the file back, so a hand-edited file keeps its layout
+and its unknown keys. `null` puts a key back to its default. Changing `language`
+is not retroactive — memories already saved keep the language they were written
+in — so the call without `"confirm": true` answers how many that is
+(`memories_in_other_language`) and writes nothing; with it, the change is
+written. No authentication is added: the server is the loopback unless you bind
+elsewhere, and whatever calls it holds its own login.
+
+```powershell
+curl -s http://127.0.0.1:7437/tools/settings_set -d '{"key":"language","value":"español","confirm":true}'
 ```
 
 It is the same store and the same rules as the MCP and CLI paths, because it is
@@ -590,6 +615,9 @@ reconfiguring an agent. Either one on its own is a whole command:
 leteo setup --language "español"
 leteo setup --context slim
 ```
+
+All six can also be read and changed through the [HTTP](#http) API with
+`settings_get` and `settings_set`.
 
 ## Cloud
 

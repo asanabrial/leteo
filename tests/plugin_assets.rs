@@ -449,7 +449,10 @@ fn the_memory_skills_describe_the_hooks_their_bundle_registers() {
 fn tools_named_in(text: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     let bytes = text.as_bytes();
-    for (start, _) in text.match_indices("mem_") {
+    for (start, _) in text
+        .match_indices("mem_")
+        .chain(text.match_indices("settings_"))
+    {
         // A name preceded by a word character is part of something else.
         if start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
             continue;

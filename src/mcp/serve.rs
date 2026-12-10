@@ -498,6 +498,10 @@ fn call_tool(server: &LeteoMcpServer, name: &str, body: &[u8]) -> Reply {
         }),
         "mem_doctor" => invoke(arguments, |params| server.mem_doctor(Parameters(params))),
         "mem_stats" => invoke(arguments, |params| server.mem_stats(Parameters(params))),
+        "mem_recent" => invoke(arguments, |params| server.mem_recent(Parameters(params))),
+        "mem_projects" => invoke(arguments, |params| server.mem_projects(Parameters(params))),
+        "settings_get" => invoke(arguments, |params| server.settings_get(Parameters(params))),
+        "settings_set" => invoke(arguments, |params| server.settings_set(Parameters(params))),
         "mem_judge" => invoke(arguments, |params| server.mem_judge(Parameters(params))),
         "mem_compare" => invoke(arguments, |params| server.mem_compare(Parameters(params))),
         _ => Reply::not_found(name),
@@ -725,6 +729,274 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(health["status"], "ok");
+    }
+
+    async fn post(
+        address: SocketAddr,
+        tool: &str,
+        body: serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        let response = reqwest::Client::new()
+            .post(format!("http://{address}/tools/{tool}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn settings_get_answers_every_key_with_value_source_and_allowed_values() {
+        let (address, temp) = spawn_api("http-test").await;
+        std::fs::write(
+            temp.path().join("settings.json"),
+            r#"{"voice":"quiet","language":"español"}"#,
+        )
+        .unwrap();
+
+        let (status, body) = post(address, "settings_get", serde_json::json!({})).await;
+        assert_eq!(status, 200, "{body}");
+        let settings = body["settings"].as_array().expect("a list of settings");
+        let keys: Vec<&str> = settings
+            .iter()
+            .map(|s| s["key"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "voice",
+                "language",
+                "interface",
+                "voice_language",
+                "context_size",
+                "semantic_search"
+            ]
+        );
+        let by = |key: &str| settings.iter().find(|s| s["key"] == key).unwrap();
+        assert_eq!(
+            (by("voice")["value"].clone(), by("voice")["source"].clone()),
+            ("quiet".into(), "set".into())
+        );
+        assert_eq!(by("context_size")["source"], "default");
+        assert_eq!(by("context_size")["value"], "full");
+        assert_eq!(
+            by("context_size")["allowed"],
+            serde_json::json!(["slim", "full", "deep"])
+        );
+        assert!(
+            by("language").get("allowed").is_none(),
+            "language is free text"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_settings_value_is_a_400_and_changes_nothing() {
+        let (address, temp) = spawn_api("http-test").await;
+        let file = temp.path().join("settings.json");
+        let original = "{ \"voice\": \"quiet\",\n  \"mine\": [1,  2] }\n";
+        std::fs::write(&file, original).unwrap();
+
+        for (key, value) in [
+            ("voice", serde_json::json!("loud")),
+            ("context_size", serde_json::json!(5)),
+            ("nothing", serde_json::json!("x")),
+        ] {
+            let (status, body) = post(
+                address,
+                "settings_set",
+                serde_json::json!({ "key": key, "value": value }),
+            )
+            .await;
+            assert_eq!(status, 400, "{key}: {body}");
+            assert_eq!(body["error"]["code"], "invalid_params", "{body}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_valid_settings_value_changes_that_key_and_no_other_byte() {
+        let (address, temp) = spawn_api("http-test").await;
+        let file = temp.path().join("settings.json");
+        let original =
+            "{\n\t\"voice\" :  \"quiet\",\n\t\"mine\": [1,  2],\n\t\"context_size\":\"slim\"\n}";
+        std::fs::write(&file, original).unwrap();
+
+        let (status, body) = post(
+            address,
+            "settings_set",
+            serde_json::json!({ "key": "voice", "value": "all" }),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["applied"], true);
+        assert_eq!(body["value"], "all");
+        assert_eq!(body["source"], "set");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            original.replace("\"quiet\"", "\"all\"")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_language_change_answers_the_count_and_waits_for_confirm() {
+        let (address, temp) = spawn_api("http-test").await;
+        let file = temp.path().join("settings.json");
+        let original = "{\"voice\":\"all\"}";
+        std::fs::write(&file, original).unwrap();
+        let (status, _) = post(
+            address,
+            "mem_save",
+            serde_json::json!({ "title": "Hecho en inglés", "content": "a body written in English for the store", "type": "decision" }),
+        )
+        .await;
+        assert_eq!(status, 200);
+
+        let ask = serde_json::json!({ "key": "language", "value": "español" });
+        let (status, body) = post(address, "settings_set", ask).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["applied"], false, "{body}");
+        assert_eq!(body["memories_in_other_language"], 1, "{body}");
+        assert!(
+            body["note"].as_str().unwrap().contains("not retroactive"),
+            "{body}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+
+        let confirmed =
+            serde_json::json!({ "key": "language", "value": "español", "confirm": true });
+        let (status, body) = post(address, "settings_set", confirmed).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["applied"], true, "{body}");
+        assert_eq!(body["value"], "español");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{\"voice\":\"all\",\"language\": \"español\"}"
+        );
+    }
+
+    #[tokio::test]
+    async fn recent_pages_newest_first_with_a_cursor() {
+        let (address, _temp) = spawn_api("http-test").await;
+        for index in 0..5 {
+            let (status, _) = post(
+                address,
+                "mem_save",
+                serde_json::json!({
+                    "title": format!("Memory number {index}"),
+                    "content": format!("a distinct body for memory number {index}"),
+                    "type": "decision",
+                }),
+            )
+            .await;
+            assert_eq!(status, 200);
+        }
+
+        let (status, first) = post(address, "mem_recent", serde_json::json!({ "limit": 2 })).await;
+        assert_eq!(status, 200, "{first}");
+        let titles = |page: &serde_json::Value| -> Vec<String> {
+            page["memories"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(titles(&first), ["Memory number 4", "Memory number 3"]);
+        let cursor = first["next_cursor"]
+            .as_str()
+            .expect("more pages remain")
+            .to_owned();
+
+        let (_, second) = post(
+            address,
+            "mem_recent",
+            serde_json::json!({ "limit": 2, "cursor": cursor }),
+        )
+        .await;
+        assert_eq!(titles(&second), ["Memory number 2", "Memory number 1"]);
+        let cursor = second["next_cursor"].as_str().unwrap().to_owned();
+
+        let (_, last) = post(
+            address,
+            "mem_recent",
+            serde_json::json!({ "limit": 2, "cursor": cursor }),
+        )
+        .await;
+        assert_eq!(titles(&last), ["Memory number 0"]);
+        assert!(last.get("next_cursor").is_none(), "{last}");
+
+        let (status, bad) = post(address, "mem_recent", serde_json::json!({ "cursor": "x" })).await;
+        assert_eq!(status, 400, "{bad}");
+        let (status, unknown) = post(
+            address,
+            "mem_recent",
+            serde_json::json!({ "project": "nowhere" }),
+        )
+        .await;
+        assert_eq!(status, 400, "{unknown}");
+        assert_eq!(unknown["error"]["code"], "unknown_project");
+    }
+
+    #[tokio::test]
+    async fn recent_can_be_narrowed_to_a_type() {
+        let (address, _temp) = spawn_api("http-test").await;
+        for (title, kind) in [("A decision", "decision"), ("A bug", "bugfix")] {
+            post(
+                address,
+                "mem_save",
+                serde_json::json!({ "title": title, "content": format!("body of {title}"), "type": kind }),
+            )
+            .await;
+        }
+        let (_, found) = post(
+            address,
+            "mem_recent",
+            serde_json::json!({ "type": "bugfix" }),
+        )
+        .await;
+        let memories = found["memories"].as_array().unwrap();
+        assert_eq!(memories.len(), 1, "{found}");
+        assert_eq!(memories[0]["title"], "A bug");
+    }
+
+    #[tokio::test]
+    async fn projects_answers_the_counts_stats_does() {
+        let (address, _temp) = spawn_api("http-test").await;
+        for index in 0..3 {
+            post(
+                address,
+                "mem_save",
+                serde_json::json!({
+                    "title": format!("Counted {index}"),
+                    "content": format!("body to be counted {index}"),
+                    "type": "decision",
+                }),
+            )
+            .await;
+        }
+        let (status, projects) = post(address, "mem_projects", serde_json::json!({})).await;
+        assert_eq!(status, 200, "{projects}");
+        let (_, stats) = post(address, "mem_stats", serde_json::json!({})).await;
+        let counts = |list: &serde_json::Value| -> Vec<(String, i64, i64, i64)> {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|p| {
+                    (
+                        p["name"].as_str().unwrap().to_owned(),
+                        p["observation_count"].as_i64().unwrap(),
+                        p["session_count"].as_i64().unwrap(),
+                        p["prompt_count"].as_i64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let listed = counts(&projects["projects"]);
+        assert_eq!(listed, counts(&stats["projects"]), "{projects} vs {stats}");
+        assert_eq!(listed[0].0, "http-test");
+        assert_eq!(listed[0].1, 3);
+        assert_eq!(stats["total_observations"], 3);
     }
 
     #[test]

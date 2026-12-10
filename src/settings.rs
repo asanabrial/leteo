@@ -953,7 +953,7 @@ fn unreadable(fields: &serde_json::Map<String, serde_json::Value>) -> Vec<String
 ///
 /// The literal below is the same names once more, but the compiler will not let
 /// it fall behind: a field added to [`Settings`] stops this from building.
-fn setting_names() -> Vec<String> {
+pub(crate) fn setting_names() -> Vec<String> {
     let every = Settings {
         voice: Voice::default(),
         language: Some(String::new()),

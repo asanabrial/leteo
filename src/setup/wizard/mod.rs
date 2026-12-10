@@ -342,14 +342,10 @@ impl Wizard {
     /// A memory keeps the language it was written under, so this counts the
     /// rows whose recorded code is not the code the chosen language names.
     fn memories_kept_by(&self, language: Option<&str>) -> Option<i64> {
-        let chosen = crate::stemming::memory_language(language);
-        self.offer.memories_by_language.as_ref().map(|counts| {
-            counts
-                .iter()
-                .filter(|(code, _)| code != chosen.code())
-                .map(|(_, count)| count)
-                .sum()
-        })
+        self.offer
+            .memories_by_language
+            .as_ref()
+            .map(|counts| crate::stemming::memories_outside(counts, language))
     }
 
     fn voice_cursor(&self) -> usize {

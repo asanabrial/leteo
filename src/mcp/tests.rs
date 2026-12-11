@@ -706,7 +706,7 @@ fn invisible_characters_are_stripped_and_every_write_says_so() {
             serde_json::from_value(json!({
                 "id": saved.observation.id,
                 "expected_project": "leteo",
-                "title": "second\u{200E}name",
+                "title": "second\u{2067}name",
             }))
             .unwrap(),
         ))

@@ -28,12 +28,15 @@ from 0.6.1 needs nothing, and from 0.5.0 the 0.6.0 notes apply.
 ### Changed
 
 - **Invisible and bidirectional characters are removed before a memory is
-  stored.** Zero-width characters, bidirectional controls, the byte-order mark
+  stored.** The zero-width space, bidirectional controls, the byte-order mark
   and the tag block were stored and replayed verbatim, and a bidirectional
   override can make a line read one way to a person and another to a model.
   Every write path — save, update, consolidate, session summary, prompt and
   session end, the replicated one included — strips them, and the reply's
-  `hint` says how many were removed (#735).
+  `hint` says how many were removed (#735). Zero-width joiners and non-joiners
+  and the left-to-right and right-to-left marks are kept: they are part of
+  Persian and Indic spelling, emoji sequences and right-to-left text. Subdivision
+  flags such as Scotland's lose their tag characters (#751).
 - **The tool list an agent reads is smaller.** The agent profile's
   `tools/list` had grown to 6,008 bytes, 42 % of a session's fixed cost.
   Descriptions that restated a field name or the reply shape were cut, keeping

@@ -580,14 +580,22 @@ pub fn strip_private(value: &str) -> String {
 
 /// Whether a character carries no visible glyph and must not be stored.
 ///
-/// The ranges are the ones the issue names: zero-width spaces and joins, the
-/// bidirectional embedding/override/isolate controls, the byte-order mark, and
-/// the Unicode tag block a model can read as an instruction and a reader
-/// cannot see at all.
+/// The set is the zero-width space, the bidirectional embedding/override/isolate
+/// controls, the byte-order mark, and the Unicode tag block a model can read as
+/// an instruction and a reader cannot see at all.
+///
+/// The joiners and direction marks beside the zero-width space (U+200C to
+/// U+200F) stay out of it on purpose. They were in the first version of this
+/// set, which would have stored Persian `می‌خواهم` as `میخواهم`, split `👨‍💻`
+/// into two emoji, and dropped the marks that place numbers and punctuation in
+/// Hebrew and Arabic text, all irreversibly (#751). None of them can reorder a
+/// line the way an override or isolate does. The tag block is still removed
+/// whole, so subdivision flags such as Scotland's lose their tags: that is the
+/// price of closing the tag-smuggling vector.
 fn invisible(character: char) -> bool {
     matches!(
         character,
-        '\u{200B}'..='\u{200F}'
+        '\u{200B}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2066}'..='\u{2069}'
             | '\u{FEFF}'
@@ -1865,8 +1873,8 @@ is per host",
 
     /// A character nobody can see never reaches a stored field.
     ///
-    /// The ranges are the issue's: zero-width spaces and joins, the bidi
-    /// controls, the byte-order mark, and the tag block. A bidirectional
+    /// The set is the zero-width space, the bidi controls, the byte-order
+    /// mark, and the tag block. A bidirectional
     /// override is the one that matters most for replay: it makes a line read
     /// in one order to a person and index in another to search, and it survives
     /// every copy of the text.
@@ -1891,6 +1899,24 @@ is per host",
             suggest_topic_key("discovery", hidden, ""),
             "discovery/abcdef"
         );
+    }
+
+    /// Joiners and direction marks are part of the text they sit in, and a
+    /// write that removed them would change Persian spelling, emoji and
+    /// right-to-left punctuation for good (#751).
+    #[test]
+    fn joiners_and_direction_marks_are_stored_as_written() {
+        for kept in [
+            "می\u{200C}خواهم",
+            "👨\u{200D}💻",
+            "שלום\u{200E} 2026\u{200F}",
+        ] {
+            assert_eq!(strip_private(kept), kept);
+            assert_eq!(title(kept), kept);
+            assert_eq!(stored_content(kept, 100).0, kept);
+            assert_eq!(prompt_fields(kept, None, 100).0, kept);
+            assert_eq!(invisible_characters(kept), 0);
+        }
     }
 
     /// The reply is told how many characters went, and only those that would

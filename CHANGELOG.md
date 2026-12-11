@@ -4,6 +4,44 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+The admin tool table can read and change settings and page through recent
+memories and projects, every write drops characters a person cannot see, and
+the tool list an agent reads is smaller. There is no schema change: upgrading
+from 0.6.1 needs nothing, and from 0.5.0 the 0.6.0 notes apply.
+
+### Added
+
+- **The tool table reads and writes settings and lists recent memories and
+  projects.** The HTTP API and the MCP server share one tool table, and it
+  could neither show nor change what the Setup screen does, so another
+  application would have had to edit `settings.json` behind Leteo's back.
+  `settings_get`, `settings_set`, `mem_recent` and `mem_projects` join the
+  admin profile. `settings_set` validates through the parsers the Setup screen
+  and the command line use, rewrites only the one value it names, reads the
+  file back, and refuses an invalid value before anything is written; a
+  language change says how many memories it does not reach and is written only
+  with `confirm`. `mem_recent` pages by offset cursor and can narrow by type
+  (#746).
+
+### Changed
+
+- **Invisible and bidirectional characters are removed before a memory is
+  stored.** Zero-width characters, bidirectional controls, the byte-order mark
+  and the tag block were stored and replayed verbatim, and a bidirectional
+  override can make a line read one way to a person and another to a model.
+  Every write path — save, update, consolidate, session summary, prompt and
+  session end, the replicated one included — strips them, and the reply's
+  `hint` says how many were removed (#735).
+- **The tool list an agent reads is smaller.** The agent profile's
+  `tools/list` had grown to 6,008 bytes, 42 % of a session's fixed cost.
+  Descriptions that restated a field name or the reply shape were cut, keeping
+  every error code, alias and cross-tool rule; it now reads 5,332 bytes, and a
+  test fails the build past a recorded ceiling. Retrieval is unchanged: hit@1
+  0.944 on the ratchet corpus and 0.982 on the comparison corpus, before and
+  after (#733).
+
 ### Added
 
 - **The tool table reads and writes settings and lists recent memories and

@@ -17,6 +17,14 @@ const NUDGE_WARMUP_MINUTES: i64 = 5;
 const NUDGE_STATE_MAX_AGE_DAYS: u64 = 7;
 
 /// Reminds the agent to persist work when a project has been quiet for a while.
+///
+/// The line is addressed to the model, so it travels in the hook's
+/// `additionalContext`: that is the field every client passes on. It used to go
+/// out in `systemMessage` alone, which Claude Code renders to the person and not
+/// the model, and which the OpenCode and Pi plugins do not read at all — the one
+/// mechanism that prompts an agent to save stopped at somebody who could do
+/// nothing about it, or reached nobody.
+///
 /// The reminder is debounced per session so a session with nothing worth saving
 /// is not nagged on every prompt.
 pub(super) fn save_nudge(

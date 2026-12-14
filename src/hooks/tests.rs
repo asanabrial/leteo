@@ -745,6 +745,7 @@ fn user_prompts_are_captured_and_quiet_projects_are_nudged() {
     // The reminder is debounced for the rest of the cooldown.
     let quiet = run(&mut store, HookEvent::UserPromptSubmit, &payload).unwrap();
     assert!(quiet.system_message.is_none());
+    assert!(quiet.additional_context.is_none());
     assert!(quiet.prompt_saved);
 
     // Ending the session reclaims its reminder state instead of leaving a
@@ -753,6 +754,106 @@ fn user_prompts_are_captured_and_quiet_projects_are_nudged() {
     assert!(state_path.exists());
     run(&mut store, HookEvent::SessionStop, &payload).unwrap();
     assert!(!state_path.exists());
+}
+
+/// The reminder is an instruction to the agent, so it has to arrive where an
+/// agent reads.
+///
+/// It went out in `systemMessage` and nowhere else, and the clients split that
+/// three ways: Claude Code draws it for the person and not the model, and the
+/// OpenCode and Pi plugins read `hookSpecificOutput.additionalContext` alone.
+/// The line that prompts an agent to save therefore stopped at somebody who
+/// could do nothing about it, or reached nobody at all — the one mechanism that
+/// keeps a session's work from being lost was the one nobody ran.
+#[test]
+fn a_reminder_reaches_the_model_and_not_only_the_person() {
+    let (temp, mut store) = store();
+    let mut payload = input(temp.path());
+    payload.prompt = "Why did we choose SQLite?".to_owned();
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    // Aged through a second connection, the way the other reminder tests here
+    // do it.
+    rusqlite::Connection::open(store.database_path())
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET started_at = datetime('now', '-60 minutes')",
+            [],
+        )
+        .unwrap();
+
+    let nudged = run(&mut store, HookEvent::UserPromptSubmit, &payload).unwrap();
+    let context = nudged
+        .additional_context
+        .as_deref()
+        .expect("a due reminder is handed to the model");
+    assert!(context.contains("mem_save"), "{context}");
+    // In the printed answer too, which is what a client parses: the outcome's
+    // field being set says nothing about the JSON a hook actually writes.
+    let response = nudged.response();
+    assert!(
+        response["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|said| said.contains("mem_save")),
+        "the hook's answer carries it where every client reads: {response}"
+    );
+    // And the person still reads the same line, which is what `reminders`
+    // meant before the model was handed it.
+    assert!(
+        nudged
+            .system_message
+            .as_deref()
+            .is_some_and(|said| said.contains("mem_save"))
+    );
+}
+
+/// The prompt a reminder fires on is not also handed a hint.
+///
+/// `run_event` gives one thing above the answer at most, and the reminder
+/// outranks the hint because it has something to do about it. The hint is
+/// displaced only for the prompt it loses, not for the conversation: the next
+/// prompt that earns it is answered with it.
+#[test]
+fn a_prompt_that_earns_a_reminder_is_not_also_handed_a_hint() {
+    let (temp, mut store) = store_with_a_memory_to_surface();
+    let aged = rusqlite::Connection::open(store.database_path()).unwrap();
+    aged.execute(
+        "UPDATE sessions SET started_at = datetime('now', '-200 minutes')",
+        [],
+    )
+    .unwrap();
+    aged.execute(
+        "UPDATE observations SET created_at = datetime('now', '-200 minutes'), \
+             updated_at = datetime('now', '-200 minutes')",
+        [],
+    )
+    .unwrap();
+    let _ = std::fs::remove_file(nudge_state_path(&store, "agent-session").unwrap());
+
+    let mut asking = input(temp.path());
+    asking.prompt = "the paginated closing verification is broken".to_owned();
+    let nudged = run(&mut store, HookEvent::UserPromptSubmit, &asking).unwrap();
+    let context = nudged
+        .additional_context
+        .as_deref()
+        .expect("the reminder reaches the model");
+    assert!(context.contains("mem_save"), "{context}");
+    assert!(
+        !context.contains("Fixed the paginated closing verification"),
+        "the hint waits its turn: {context}"
+    );
+
+    // Debounced, so the same prompt a moment later is answered with the hint
+    // the reminder displaced.
+    let later = run(&mut store, HookEvent::UserPromptSubmit, &asking).unwrap();
+    let hint = later
+        .additional_context
+        .as_deref()
+        .expect("the hint a quieter prompt earns");
+    assert!(!hint.contains("mem_save"), "{hint}");
+    assert!(
+        hint.contains("Fixed the paginated closing verification"),
+        "{hint}"
+    );
 }
 
 #[test]

@@ -126,18 +126,28 @@ impl Observation {
         if self.deleted_at.is_some() {
             return "deleted";
         }
-        let Some(review_after) = &self.review_after else {
-            return "active";
-        };
-        let Some(deadline) = crate::timestamp::parse(review_after) else {
-            return "active";
-        };
-        if deadline <= chrono::Utc::now().naive_utc() {
+        if review_due(self.review_after.as_deref()) {
             "needs_review"
         } else {
             "active"
         }
     }
+}
+
+/// Whether a review deadline has passed.
+///
+/// One comparison, because the deadline is read in two shapes: a whole
+/// `Observation` in the opening block and a `MemoryRef` in the per-prompt hint.
+/// Written twice, the two surfaces could disagree about whether one memory was
+/// due, and the answer would depend on which route an agent met it by.
+///
+/// A date that cannot be parsed is not a deadline: the store writes these
+/// itself, and a memory marked due by a value nothing reads would blame the
+/// memory for a broken row.
+pub fn review_due(review_after: Option<&str>) -> bool {
+    review_after
+        .and_then(crate::timestamp::parse)
+        .is_some_and(|deadline| deadline <= chrono::Utc::now().naive_utc())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -789,6 +799,20 @@ pub struct MemoryRef {
     pub sync_id: String,
     pub kind: String,
     pub title: String,
+    /// When this memory wants rereading, when its kind goes stale at all.
+    ///
+    /// The hint prints a title and nothing else, and a title with no deadline
+    /// beside it made a memory somebody scheduled for a revisit look exactly
+    /// like one nobody had questioned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_after: Option<String>,
+}
+
+impl MemoryRef {
+    /// Whether the review deadline this memory carries has passed.
+    pub fn needs_review(&self) -> bool {
+        review_due(self.review_after.as_deref())
+    }
 }
 
 /// A reason to treat a named memory with care.

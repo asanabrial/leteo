@@ -151,7 +151,7 @@ pub(super) fn prompt_recall(
             "- #{} [{}] {}\n",
             observation.id,
             observation.kind,
-            crate::recall::one_line_title(&observation.title)
+            crate::recall::title_with_state(&observation.title, observation.needs_review())
         ));
         // Only what this conversation has not been handed. A memory that comes
         // back because one caveat is new used to bring every older caveat with

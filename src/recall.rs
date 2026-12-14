@@ -701,7 +701,10 @@ fn render_context(sections: &Sections, shown: &Shown, budget_bytes: usize) -> St
                 "- #{} [{}] {}\n",
                 observation.id,
                 observation.kind,
-                truncate(&observation.title, TITLE_CHARS)
+                title_with_state(
+                    &observation.title,
+                    crate::memory::model::review_due(observation.review_after.as_deref())
+                )
             ));
             push_caveats(&mut context, caveats, &observation.sync_id);
         }
@@ -738,7 +741,10 @@ fn render_context(sections: &Sections, shown: &Shown, budget_bytes: usize) -> St
                 "- #{} [{}] {}\n",
                 observation.id,
                 observation.kind,
-                truncate(&observation.title, TITLE_CHARS)
+                title_with_state(
+                    &observation.title,
+                    crate::memory::model::review_due(observation.review_after.as_deref())
+                )
             ));
             push_caveats(&mut context, caveats, &observation.sync_id);
         }
@@ -798,6 +804,29 @@ fn push_caveats(context: &mut String, caveats: &BTreeMap<String, Vec<Caveat>>, s
 pub fn one_line_title(value: &str) -> String {
     truncate(value, TITLE_CHARS)
 }
+
+/// A title as an automatic surface prints it, marked when it is due.
+///
+/// The same memory arrives by three automatic routes — the pinned section, the
+/// opening index and the per-prompt hint — and it used to read the same on all
+/// three whatever its review state said, so an agent could not tell that
+/// somebody had scheduled it for a revisit. The marker is a suffix because the
+/// id and the kind lead the line and whoever parses them reads from the front,
+/// and it goes on after the title has been cut, so truncation is never what
+/// eats it: a memory marked only when its title is short would be a rule nobody
+/// could state.
+pub(crate) fn title_with_state(title: &str, needs_review: bool) -> String {
+    let title = one_line_title(title);
+    if needs_review {
+        format!("{title} {NEEDS_REVIEW_MARKER}")
+    } else {
+        title
+    }
+}
+
+/// The word a due title carries, kept short because it is appended to every
+/// line of a section that is already the largest thing a session opens with.
+const NEEDS_REVIEW_MARKER: &str = "[needs_review]";
 
 /// A preview, on one line, of at most `max_chars`.
 ///
@@ -1644,6 +1673,115 @@ And the tests could not see it, because a small store scores near zero."
                 title.chars().count() <= TITLE_CHARS,
                 "a title reached the block uncut at {} characters: {line}",
                 title.chars().count()
+            );
+        }
+    }
+
+    /// A due title says so in both sections of the block that print titles.
+    ///
+    /// The pinned line and the index line come out of two places in
+    /// `render_context`, and the marker is one rule for both. A pinned memory is
+    /// the one somebody chose to keep in front, and reading it without knowing
+    /// it wants a revisit is the same mistake as reading any other that way.
+    ///
+    /// A deadline still ahead and a kind that has no window are the two cases
+    /// that must stay unmarked: marking either would teach an agent that the
+    /// marker means nothing.
+    #[test]
+    fn a_due_title_is_marked_in_the_pinned_section_and_the_index() {
+        let mut pinned_due = observation(1, "The storage engine decision");
+        pinned_due.pinned = true;
+        pinned_due.review_after = Some("2020-01-01 00:00:00".to_owned());
+        let mut listed_due = observation(2, "The retry budget");
+        listed_due.review_after = Some("2020-01-01 00:00:00".to_owned());
+        let mut ahead = observation(3, "A decision nobody has revisited");
+        ahead.review_after = Some("2099-01-01 00:00:00".to_owned());
+        // `bugfix` has no review window, so a memory of that kind never carries
+        // a deadline at all.
+        let mut timeless = observation(4, "A bug that was fixed");
+        timeless.kind = "bugfix".to_owned();
+
+        let context = format_context(
+            &[],
+            &[],
+            std::slice::from_ref(&pinned_due),
+            0,
+            &[listed_due, ahead, timeless],
+            &BTreeMap::new(),
+            Frame {
+                project: Some("leteo"),
+                budget_bytes: usize::MAX,
+                caveats_unread: false,
+            },
+        );
+
+        let line = |id: i64| {
+            context
+                .lines()
+                .find(|line| line.starts_with(&format!("- #{id} ")))
+                .unwrap_or_else(|| panic!("memory {id} is in the block: {context}"))
+        };
+        assert!(
+            line(1).ends_with(NEEDS_REVIEW_MARKER),
+            "the pinned memory says it is due: {}",
+            line(1)
+        );
+        assert!(
+            line(2).ends_with(NEEDS_REVIEW_MARKER),
+            "the listed memory says it is due: {}",
+            line(2)
+        );
+        assert_eq!(
+            line(3),
+            "- #3 [decision] A decision nobody has revisited",
+            "a deadline in the future is not due"
+        );
+        assert_eq!(
+            line(4),
+            "- #4 [bugfix] A bug that was fixed",
+            "a kind with no review window is never due"
+        );
+    }
+
+    /// The marker is inside the budget: a block of due memories is cut to the
+    /// same limit as any other.
+    ///
+    /// Rendering it and then measuring is what makes this true; adding the
+    /// marker to the finished text would have pushed every due block past the
+    /// limit it publishes.
+    #[test]
+    fn a_due_marker_is_counted_inside_the_budget() {
+        let memories: Vec<Observation> = (0..12)
+            .map(|n| {
+                let mut memory = observation(
+                    100 - n,
+                    &format!("A title long enough to cost real bytes, memory number {n}"),
+                );
+                memory.review_after = Some("2020-01-01 00:00:00".to_owned());
+                memory
+            })
+            .collect();
+
+        // Room for six of these lines as they read without a marker, which is
+        // not enough for six of them with one.
+        let (bare, _) = render(&[], &[], &memories[..6], usize::MAX);
+        let budget = bare.len();
+        let (context, named) = render(&[], &[], &memories, budget);
+
+        assert!(
+            context.len() <= budget,
+            "the block is {} bytes against a {budget}-byte budget: {context}",
+            context.len()
+        );
+        assert!(named < memories.len(), "the fixture has to force a cut");
+        assert!(
+            context.contains("memories not shown"),
+            "the cut is said out loud: {context}"
+        );
+        for line in context.lines().filter(|line| line.starts_with("- #")) {
+            assert!(
+                line.ends_with(NEEDS_REVIEW_MARKER),
+                "every line kept is a due one and says so: {line}"
             );
         }
     }

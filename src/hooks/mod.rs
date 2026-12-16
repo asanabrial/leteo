@@ -36,7 +36,7 @@ use context::{
     Recalled, UNREADABLE_BLOCK, memories_due, memory_context, pending_handover, project_memories,
     prompt_recall,
 };
-use nudge::{SessionState, nudge_state_path, save_nudge, sweep_stale_nudges};
+use nudge::{SessionState, nudge_state_path, review_checkpoint, save_nudge, sweep_stale_nudges};
 use session::{
     drifted_directory_projects, ensure_session, migrate_directory_project, resolve_directory,
     resolve_project, resolve_session_id,
@@ -422,6 +422,10 @@ pub struct HookOutcome {
     /// `0 captured, 420 dropped` have different things to do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observations_dropped: Option<usize>,
+    /// Whether this prompt emitted the review checkpoint. Shown by
+    /// `--verbose`; the agent already sees the text in `additionalContext`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub review_checkpoint: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }
@@ -1116,12 +1120,18 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             // called and discarded: it stamps the debounce clock as a side
             // effect, and a silenced Leteo that kept stamping it would greet
             // somebody with a reminder the moment they turned the voice back up.
-            let reminder = if voice.reminders() {
+            let checkpoint = if outcome.prompt_saved {
+                review_checkpoint(store, &project, &session_id, &mut state)
+            } else {
+                None
+            };
+            outcome.review_checkpoint = checkpoint.is_some();
+            let reminder = if checkpoint.is_none() && voice.reminders() {
                 save_nudge(store, language, &project, &session_id, &mut state)
             } else {
                 None
             };
-            let recall = if harness || reminder.is_some() {
+            let recall = if harness || checkpoint.is_some() || reminder.is_some() {
                 None
             } else {
                 prompt_recall(store, &input.prompt, &project, &state)
@@ -1133,8 +1143,8 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     crate::store::MemoryUseKind::Hint,
                 );
             }
-            outcome.additional_context = reminder
-                .clone()
+            outcome.additional_context = checkpoint
+                .or(reminder.clone())
                 .or_else(|| recall.as_ref().map(|recall| recall.context.clone()));
             // Not on a host that drops the hint after the turn: what it was
             // told is gone by the next prompt, and the header sentence with it.

@@ -216,7 +216,8 @@ pub fn assemble_counted(
 /// shown and must not be recorded as shown.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Listed {
-    /// Pinned memories first, then the titled ones, as the block lists them.
+    /// Cross-project preferences, then pinned memories, then the titled ones,
+    /// as the block lists them.
     pub memories: Vec<i64>,
     /// One key per caveat line printed, in the form [`Caveat::key`] writes.
     pub caveats: Vec<String>,
@@ -253,7 +254,7 @@ pub fn assemble_listed(
     // `pinned_omitted` exists and why the opening block says how many are not
     // shown. What is not defensible is a setting that says twenty and a reply
     // that carries a hundred.
-    let (pinned, pinned_omitted) = store.pinned_observations(project, scope, memories)?;
+    let (mut pinned, pinned_omitted) = store.pinned_observations(project, scope, memories)?;
     // Exactly what will be shown, because `recent_memories` says the three
     // conditions in SQL — not pinned, not a summary, in this scope — and lets
     // SQLite count the limit after them.
@@ -265,7 +266,12 @@ pub fn assemble_listed(
     // silently wrapped a release one. The multiplication is gone, so the
     // hazard is gone with it — but the shape of that bug is worth keeping in
     // mind by anyone who reintroduces arithmetic on this number.
-    let observations = store.recent_memories(project, scope, memories)?;
+    let mut observations = store.recent_memories(project, scope, memories)?;
+    let about_you = store.about_you_preferences(ABOUT_YOU_MEMORIES)?;
+    let about_ids: std::collections::BTreeSet<i64> =
+        about_you.iter().map(|observation| observation.id).collect();
+    pinned.retain(|observation| !about_ids.contains(&observation.id));
+    observations.retain(|observation| !about_ids.contains(&observation.id));
     // The summaries the sessions above are missing, asked for by session.
     //
     // These two used to be one query: fetch four times the budget and sort out
@@ -286,6 +292,7 @@ pub fn assemble_listed(
     let named: Vec<String> = pinned
         .iter()
         .chain(observations.iter())
+        .chain(about_you.iter())
         .map(|observation| observation.sync_id.clone())
         .collect();
     //
@@ -298,12 +305,15 @@ pub fn assemble_listed(
     // byte budget can drop memories: a count taken before the cut is a number
     // the block does not carry, and this is the surface whose caller reports
     // that number to a person (`hooks/context.rs`).
-    Ok(format_context_listed(
+    Ok(format_context_listed_with_about(
         &sessions,
         &prompts,
-        &pinned,
-        pinned_omitted,
+        Pinned {
+            observations: &pinned,
+            omitted: pinned_omitted,
+        },
         &observations,
+        &about_you,
         &caveats,
         Frame {
             project,
@@ -344,6 +354,15 @@ pub fn default_bytes(store: &crate::store::Store) -> usize {
 
 pub const RECENT_SESSIONS: usize = 5;
 pub const RECENT_PROMPTS: usize = 10;
+
+/// How many cross-project preferences the **About you** section may name.
+///
+/// Its own count and byte budget, separate from the project's memory budget,
+/// so a long project history never pushes the person's own preferences out of
+/// the opening block and a store with many of them cannot grow it without
+/// bound.
+pub const ABOUT_YOU_MEMORIES: usize = 10;
+pub const ABOUT_YOU_BYTES: usize = 1_200;
 
 /// Moves session summaries out of the memory list and onto their sessions.
 ///
@@ -484,6 +503,38 @@ pub fn format_context_listed(
     caveats: &BTreeMap<String, Vec<Caveat>>,
     frame: Frame,
 ) -> (String, Listed) {
+    format_context_listed_with_about(
+        sessions,
+        prompts,
+        Pinned {
+            observations: pinned,
+            omitted: pinned_omitted,
+        },
+        observations,
+        &[],
+        caveats,
+        frame,
+    )
+}
+
+struct Pinned<'a> {
+    observations: &'a [Observation],
+    omitted: usize,
+}
+
+fn format_context_listed_with_about(
+    sessions: &[SessionSummary],
+    prompts: &[Prompt],
+    pinned: Pinned<'_>,
+    observations: &[Observation],
+    about_you: &[Observation],
+    caveats: &BTreeMap<String, Vec<Caveat>>,
+    frame: Frame,
+) -> (String, Listed) {
+    let Pinned {
+        observations: pinned,
+        omitted: pinned_omitted,
+    } = pinned;
     let Frame {
         project,
         budget_bytes,
@@ -509,9 +560,15 @@ pub fn format_context_listed(
                 .is_some_and(|summary| !summary.trim().is_empty())
         })
         .collect();
-    if sessions.is_empty() && prompts.is_empty() && pinned.is_empty() && observations.is_empty() {
+    if sessions.is_empty()
+        && prompts.is_empty()
+        && pinned.is_empty()
+        && observations.is_empty()
+        && about_you.is_empty()
+    {
         return (String::new(), Listed::default());
     }
+    let (about_section, about_shown) = about_you_section(about_you, caveats);
 
     let mut shown = Shown {
         sessions: sessions.len(),
@@ -536,10 +593,12 @@ pub fn format_context_listed(
     // cutting the finished string is what keeps the cut on a line boundary and
     // what lets the count of what was left out be exact.
     loop {
-        let rendered = render_context(&sections, &shown, budget_bytes);
+        let rendered = render_context(&sections, &shown, budget_bytes, &about_section);
         if rendered.len() <= budget_bytes || !shown.drop_one() {
-            let named: Vec<&Observation> = pinned[..shown.pinned]
+            let named: Vec<&Observation> = about_shown
                 .iter()
+                .copied()
+                .chain(pinned[..shown.pinned].iter())
                 .chain(shown.listed.iter().map(|&index| &observations[index]))
                 .collect();
             let listed = Listed {
@@ -558,6 +617,40 @@ pub fn format_context_listed(
             return (rendered, listed);
         }
     }
+}
+
+/// The **About you** section, kept inside its own byte budget.
+fn about_you_section<'a>(
+    preferences: &'a [Observation],
+    caveats: &BTreeMap<String, Vec<Caveat>>,
+) -> (String, Vec<&'a Observation>) {
+    if preferences.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut section = String::from("### About you\n");
+    let mut shown = Vec::new();
+    for observation in preferences {
+        let mut line = format!(
+            "- #{} [{}] {}\n",
+            observation.id,
+            observation.kind,
+            title_with_state(
+                &observation.title,
+                crate::memory::model::review_due(observation.review_after.as_deref())
+            )
+        );
+        push_caveats(&mut line, caveats, &observation.sync_id);
+        if section.len() + line.len() > ABOUT_YOU_BYTES && !shown.is_empty() {
+            break;
+        }
+        section.push_str(&line);
+        shown.push(observation);
+    }
+    if shown.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    section.push('\n');
+    (section, shown)
 }
 
 /// How much of each section a budgeted block still carries.
@@ -625,7 +718,12 @@ struct Sections<'a> {
 }
 
 /// Renders the block the current [`Shown`] allows, and says what it left out.
-fn render_context(sections: &Sections, shown: &Shown, budget_bytes: usize) -> String {
+fn render_context(
+    sections: &Sections,
+    shown: &Shown,
+    budget_bytes: usize,
+    about_section: &str,
+) -> String {
     let Sections {
         sessions,
         prompts,
@@ -643,6 +741,7 @@ fn render_context(sections: &Sections, shown: &Shown, budget_bytes: usize) -> St
         context.push_str(CAVEATS_UNREAD_HINT);
         context.push_str("\n\n");
     }
+    context.push_str(about_section);
     if shown.sessions > 0 {
         context.push_str("### Recent Sessions\n");
         for session in &sessions[..shown.sessions] {
@@ -2091,5 +2190,58 @@ And the tests could not see it, because a small store scores near zero."
         );
         assert!(listed.memories.len() < 6, "{cut}");
         assert_eq!(cut.matches(CAVEATS_UNREAD_HINT).count(), 1, "{cut}");
+    }
+
+    #[test]
+    fn about_you_has_its_own_count_and_byte_budget() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut store =
+            crate::store::Store::open(crate::store::StoreConfig::new(temp.path().join("c.db")))
+                .unwrap();
+        store.create_session("a1", "alpha", "C:/a").unwrap();
+        store.create_session("b1", "beta", "C:/b").unwrap();
+        for n in 0..15 {
+            store
+                .add_observation(crate::memory::model::AddObservation {
+                    session_id: "a1".to_owned(),
+                    kind: "preference".to_owned(),
+                    title: format!("Preference number {n}"),
+                    content: format!("body {n}"),
+                    tool_name: None,
+                    project: Some("alpha".to_owned()),
+                    scope: "personal".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap();
+        }
+        store
+            .add_observation(crate::memory::model::AddObservation {
+                session_id: "b1".to_owned(),
+                kind: "decision".to_owned(),
+                title: "Beta has its own memory".to_owned(),
+                content: "body".to_owned(),
+                tool_name: None,
+                project: Some("beta".to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap();
+
+        let (block, listed) =
+            assemble_listed(&store, Some("beta"), None, 1, usize::MAX, None).unwrap();
+        let about = block
+            .split("### About you\n")
+            .nth(1)
+            .and_then(|rest| rest.split("\n### ").next())
+            .unwrap_or_default();
+        let lines: Vec<&str> = about
+            .lines()
+            .filter(|line| line.starts_with("- #"))
+            .collect();
+        assert_eq!(lines.len(), ABOUT_YOU_MEMORIES, "{block}");
+        assert!(block.contains("Beta has its own memory"), "{block}");
+        assert_eq!(listed.memories.len(), ABOUT_YOU_MEMORIES + 1, "{block}");
     }
 }

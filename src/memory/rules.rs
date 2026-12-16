@@ -45,6 +45,7 @@ pub const KINDS: &[&str] = &[
     "policy",
     "architecture",
     "discovery",
+    "procedure",
     "pattern",
     "config",
     "preference",
@@ -67,7 +68,7 @@ pub fn is_searchable_kind(kind: &str) -> bool {
 ///
 /// Only kinds that go stale get a window. A discovery about how a parser
 /// behaves is as true in a year as it is today; a decision may not be, and a
-/// stated preference is the shortest-lived of the three.
+/// stated preference is the shortest-lived of the four.
 ///
 /// A table rather than arms in the function below, so that something can walk
 /// it. `policy` once had a twelve-month window while being missing from
@@ -77,8 +78,12 @@ pub fn is_searchable_kind(kind: &str) -> bool {
 /// hand-written copy of these three names, which meant a *new* kind given a
 /// window and left out of `KINDS` would repeat the whole thing untouched.
 /// Listed once, the check below reads the same list the behaviour does.
-pub(crate) const REVIEW_WINDOWS: &[(&str, u32)] =
-    &[("decision", 6), ("policy", 12), ("preference", 3)];
+pub(crate) const REVIEW_WINDOWS: &[(&str, u32)] = &[
+    ("decision", 6),
+    ("policy", 12),
+    ("preference", 3),
+    ("procedure", 6),
+];
 
 /// When a memory of this kind wants rereading, counted from a moment.
 ///
@@ -224,6 +229,7 @@ mod tests {
         assert_eq!(review_months("decision"), Some(6));
         assert_eq!(review_months("policy"), Some(12));
         assert_eq!(review_months("preference"), Some(3));
+        assert_eq!(review_months("procedure"), Some(6));
         // A discovery is as true in a year as it is today.
         assert_eq!(review_months("discovery"), None);
         assert_eq!(review_months("bugfix"), None);

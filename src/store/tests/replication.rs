@@ -3459,3 +3459,137 @@ fn a_pulled_relation_that_joins_a_memory_to_itself_is_dropped() {
         "the memory is still reachable"
     );
 }
+
+#[test]
+fn a_personal_memory_is_not_journalled_for_replication() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut input = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    input.kind = "preference".to_owned();
+    input.scope = "personal".to_owned();
+    let saved = store.add_observation(input).unwrap().observation;
+    let mutations: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mutations, 0, "a personal memory was queued for the cloud");
+
+    store
+        .update_observation(
+            saved.id,
+            None,
+            crate::memory::model::UpdateObservation {
+                project: Some("unreplicated".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mutations_after_move: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mutations_after_move, 0,
+        "moving a personal memory queued a cloud mutation"
+    );
+
+    store.delete_observation(saved.id, None, true).unwrap();
+    let mutations_after_delete: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mutations_after_delete, 0,
+        "deleting a personal memory queued a cloud mutation"
+    );
+}
+
+#[test]
+fn enrolling_a_project_does_not_backfill_its_personal_memories() {
+    let (_temp, mut store) = bare_store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut personal = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    personal.kind = "preference".to_owned();
+    personal.scope = "personal".to_owned();
+    let personal = store.add_observation(personal).unwrap().observation;
+    let shared = store
+        .add_observation(observation(
+            "s1",
+            "Shared decision",
+            "the team chose sqlite",
+        ))
+        .unwrap()
+        .observation;
+
+    store.enroll_project("leteo").unwrap();
+    let queued = store
+        .list_pending_sync_mutations("cloud", &["leteo".to_owned()], 100)
+        .unwrap();
+    assert!(
+        !queued
+            .iter()
+            .any(|mutation| mutation.entity_key == personal.sync_id),
+        "enrolling queued a personal memory: {queued:?}"
+    );
+    assert!(
+        queued
+            .iter()
+            .any(|mutation| mutation.entity_key == shared.sync_id),
+        "the shared decision was not backfilled: {queued:?}"
+    );
+}
+
+#[test]
+fn a_relation_to_a_personal_memory_is_not_sent_to_the_cloud() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut first = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    first.kind = "preference".to_owned();
+    first.scope = "personal".to_owned();
+    let first = store.add_observation(first).unwrap().observation;
+    let mut second = observation("s1", "Prefers light mode", "keep the terminal light");
+    second.kind = "preference".to_owned();
+    second.scope = "personal".to_owned();
+    let second = store.add_observation(second).unwrap().observation;
+    let relation = store
+        .save_relation(crate::memory::model::SaveRelationParams {
+            sync_id: crate::memory::normalize::sync_id("rel"),
+            source_id: second.sync_id.clone(),
+            target_id: first.sync_id.clone(),
+        })
+        .unwrap();
+    store
+        .judge_relation(crate::memory::model::JudgeRelationParams {
+            judgment_id: relation.sync_id.clone(),
+            relation: crate::store::RELATION_CONFLICTS_WITH.to_owned(),
+            marked_by_actor: "agent".to_owned(),
+            marked_by_kind: "agent".to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+    let queued: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'relation' AND entity_key = ?1",
+            [&relation.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 0, "a relation about personal memories was queued");
+}

@@ -2476,3 +2476,48 @@ fn a_contradiction_that_substitutes_the_claim_word_is_proposed() {
         "a contradiction one claim word apart was not proposed: {candidates:?}"
     );
 }
+
+#[test]
+fn personal_preferences_in_different_projects_can_be_proposed_and_judged() {
+    let (_temp, mut store) = store();
+    store.create_session("a", "alpha", "C:/a").unwrap();
+    store.create_session("b", "beta", "C:/b").unwrap();
+    let mut first = observation("a", "Prefer dark theme", "keep the terminal dark");
+    first.kind = "preference".to_owned();
+    first.scope = "personal".to_owned();
+    first.project = Some("alpha".to_owned());
+    let first = store.add_observation(first).unwrap().observation;
+    let mut second = observation("b", "Prefer light theme", "keep the terminal light");
+    second.kind = "preference".to_owned();
+    second.scope = "personal".to_owned();
+    second.project = Some("beta".to_owned());
+    let second = store.add_observation(second).unwrap().observation;
+
+    let candidates = store
+        .find_candidates(
+            second.id,
+            CandidateOptions {
+                project: Some("beta".to_owned()),
+                scope: Some("personal".to_owned()),
+                bm25_floor: Some(0.0),
+                ..CandidateOptions::default()
+            },
+        )
+        .unwrap();
+    let candidate = candidates
+        .iter()
+        .find(|candidate| candidate.id == first.id)
+        .unwrap_or_else(|| panic!("no cross-project candidate: {candidates:?}"));
+
+    let judged = store
+        .judge_relation(crate::memory::model::JudgeRelationParams {
+            judgment_id: candidate.judgment_id.clone(),
+            relation: crate::store::RELATION_CONFLICTS_WITH.to_owned(),
+            marked_by_actor: "agent".to_owned(),
+            marked_by_kind: "agent".to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(judged.relation, crate::store::RELATION_CONFLICTS_WITH);
+    assert_eq!(judged.judgment_status, crate::store::JUDGMENT_STATUS_JUDGED);
+}

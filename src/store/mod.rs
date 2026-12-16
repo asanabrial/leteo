@@ -1310,6 +1310,7 @@ fn strand_relations_tx(
     if sync_id.is_empty() {
         return Ok(());
     }
+    let cross_project_scopes = normalize::sql_scope_list(normalize::CROSS_PROJECT_SCOPES);
     tx.execute(
         &format!(
             "UPDATE memory_relations SET judgment_status = '{JUDGMENT_STATUS_ORPHANED}',
@@ -1321,7 +1322,12 @@ fn strand_relations_tx(
                      SELECT 1 FROM observations o
                       WHERE o.sync_id = CASE WHEN source_id = ?1 THEN target_id ELSE source_id END
                         AND ifnull(o.project, '') <> ''
-                        AND o.project <> ?2)"
+                        AND o.project <> ?2
+                        AND NOT (o.scope IN ({cross_project_scopes})
+                                 AND EXISTS(
+                                       SELECT 1 FROM observations m
+                                        WHERE m.sync_id = ?1
+                                          AND m.scope IN ({cross_project_scopes}))))"
         ),
         params![sync_id, project],
     )?;
@@ -1545,7 +1551,20 @@ fn validate_cross_project_guard(
     }
     let source_project = observation_project_tx(tx, source_id)?;
     let target_project = observation_project_tx(tx, target_id)?;
-    if !source_project.is_empty() && !target_project.is_empty() && source_project != target_project
+    let scope_of = |sync_id: &str| -> Result<String, StoreError> {
+        Ok(tx.query_row(
+            "SELECT ifnull(scope, '') FROM observations WHERE sync_id = ?1",
+            [sync_id],
+            |row| row.get(0),
+        )?)
+    };
+    let source_scope = scope_of(source_id)?;
+    let target_scope = scope_of(target_id)?;
+    if !source_project.is_empty()
+        && !target_project.is_empty()
+        && source_project != target_project
+        && !(normalize::is_cross_project_scope(&source_scope)
+            && normalize::is_cross_project_scope(&target_scope))
     {
         return Err(StoreError::CrossProjectRelation {
             source_project,

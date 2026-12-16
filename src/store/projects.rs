@@ -699,21 +699,23 @@ impl Store {
                 orphan_relations_tx(&tx, &observation.sync_id)?;
                 observations::erase_hard_deleted_observation_tx(&tx, &observation.sync_id)?;
             }
-            enqueue_mutation(
-                &tx,
-                "observation",
-                &observation.sync_id,
-                crate::sync::OP_DELETE,
-                &serde_json::json!({
-                    "sync_id": observation.sync_id,
-                    "session_id": observation.session_id,
-                    "project": observation.project,
-                    "deleted": true,
-                    "deleted_at": deleted_at,
-                    "hard_delete": hard_delete,
-                }),
-                &project,
-            )?;
+            if normalize::scope(&observation.scope) != "personal" {
+                enqueue_mutation(
+                    &tx,
+                    "observation",
+                    &observation.sync_id,
+                    crate::sync::OP_DELETE,
+                    &serde_json::json!({
+                        "sync_id": observation.sync_id,
+                        "session_id": observation.session_id,
+                        "project": observation.project,
+                        "deleted": true,
+                        "deleted_at": deleted_at,
+                        "hard_delete": hard_delete,
+                    }),
+                    &project,
+                )?;
+            }
             result.observations_deleted += 1;
         }
         if hard_delete {

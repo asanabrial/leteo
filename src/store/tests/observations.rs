@@ -766,7 +766,20 @@ fn updates_pins_and_reviews_observations() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(update_mutations, 2);
+    assert_eq!(
+        update_mutations, 1,
+        "a memory moved into personal scope is not sent as an update"
+    );
+    let tombstones: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+                 WHERE entity = 'observation' AND entity_key = ?1 AND op = 'delete'",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tombstones, 1);
     assert!(matches!(
         store.update_observation(999, None, UpdateObservation::default()),
         Err(StoreError::ObservationNotFound(999))
@@ -3463,5 +3476,27 @@ fn a_title_past_its_bound_is_cut_on_both_write_paths_and_on_the_wire() {
         replicated.title.len() <= bound,
         "a peer's title is bounded too: {}",
         replicated.title.len()
+    );
+}
+
+#[test]
+fn a_procedure_is_stored_as_a_procedure_and_goes_stale_after_six_months() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut input = observation(
+        "s1",
+        "Recovered a wedged worker queue",
+        "1. Stop the supervisor. 2. Remove the lock. 3. Start it again.",
+    );
+    input.kind = "skill".to_owned();
+    let saved = store.add_observation(input).unwrap().observation;
+
+    assert_eq!(saved.kind, "procedure", "a skill folds onto procedure");
+    assert_eq!(crate::memory::rules::review_months("procedure"), Some(6));
+    let created = crate::timestamp::parse(&saved.created_at).unwrap();
+    let expected = crate::memory::rules::review_after("procedure", created).unwrap();
+    assert_eq!(
+        saved.review_after.as_deref(),
+        Some(crate::timestamp::format(expected).as_str())
     );
 }

@@ -851,25 +851,27 @@ impl Store {
                 orphan_relations_tx(&tx, &observation.sync_id)?;
                 observations::erase_hard_deleted_observation_tx(&tx, &observation.sync_id)?;
             }
-            enqueue_mutation(
-                &tx,
-                "observation",
-                &observation.sync_id,
-                crate::sync::OP_DELETE,
-                &serde_json::json!({
-                    "sync_id": observation.sync_id,
-                    "session_id": observation.session_id,
-                    "project": observation.project,
-                    "deleted": true,
-                    "deleted_at": deleted_at,
-                    "hard_delete": hard_delete,
-                }),
-                // The memory's own project, which a replica applies the delete
-                // against. The session's is not it when a memory was filed into
-                // another project's session, and under that name the delete was
-                // dropped whenever the session's project was not enrolled.
-                observation.project.as_deref().unwrap_or_default(),
-            )?;
+            if normalize::scope(&observation.scope) != "personal" {
+                enqueue_mutation(
+                    &tx,
+                    "observation",
+                    &observation.sync_id,
+                    crate::sync::OP_DELETE,
+                    &serde_json::json!({
+                        "sync_id": observation.sync_id,
+                        "session_id": observation.session_id,
+                        "project": observation.project,
+                        "deleted": true,
+                        "deleted_at": deleted_at,
+                        "hard_delete": hard_delete,
+                    }),
+                    // The memory's own project, which a replica applies the delete
+                    // against. The session's is not it when a memory was filed into
+                    // another project's session, and under that name the delete was
+                    // dropped whenever the session's project was not enrolled.
+                    observation.project.as_deref().unwrap_or_default(),
+                )?;
+            }
             result.observations_deleted += 1;
         }
         if hard_delete {

@@ -1153,7 +1153,12 @@ impl Store {
         // names its new project, so the peer follows it.
         let left = previous_project.as_deref().unwrap_or_default();
         let arrived = observation.project.as_deref().unwrap_or_default();
-        if left != arrived && is_enrolled_tx(&tx, left)? && !is_enrolled_tx(&tx, arrived)? {
+        if left != arrived
+            && normalize::scope(&previous_placement.2) != "personal"
+            && normalize::scope(&scope) != "personal"
+            && is_enrolled_tx(&tx, left)?
+            && !is_enrolled_tx(&tx, arrived)?
+        {
             let payload = serde_json::json!({
                 "sync_id": observation.sync_id,
                 "session_id": observation.session_id,
@@ -1161,6 +1166,30 @@ impl Store {
                 "deleted": true,
                 "deleted_at": crate::timestamp::now(),
                 "hard_delete": false,
+            });
+            enqueue_mutation(
+                &tx,
+                "observation",
+                &observation.sync_id,
+                crate::sync::OP_DELETE,
+                &payload,
+                left,
+            )?;
+        }
+        // Moving a memory into personal scope takes it out of every cloud copy
+        // it may have reached before that scope was local-only. The tombstone
+        // carries no body, and the row itself stays here.
+        if normalize::scope(&previous_placement.2) != "personal"
+            && normalize::scope(&scope) == "personal"
+            && is_enrolled_tx(&tx, left)?
+        {
+            let payload = serde_json::json!({
+                "sync_id": observation.sync_id,
+                "session_id": observation.session_id,
+                "project": left,
+                "deleted": true,
+                "deleted_at": crate::timestamp::now(),
+                "hard_delete": true,
             });
             enqueue_mutation(
                 &tx,
@@ -1334,6 +1363,31 @@ impl Store {
             .map_err(StoreError::from)
     }
 
+    /// The user's preferences that apply to every project.
+    ///
+    /// A `preference` in `personal` or `global` scope belongs to the person
+    /// rather than to the project it was saved under, so the opening block of
+    /// any project lists it under **About you**. Superseded rows are hidden by
+    /// the same rule as every other listing.
+    pub fn about_you_preferences(&self, limit: usize) -> Result<Vec<Observation>, StoreError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let not_superseded = super::relations::not_superseded();
+        let scopes = normalize::sql_scope_list(normalize::CROSS_PROJECT_SCOPES);
+        let mut statement = self.connection.prepare(&format!(
+            "SELECT {OBSERVATION_COLUMNS} FROM observations o
+             WHERE o.deleted_at IS NULL AND o.type = 'preference'
+               AND o.scope IN ({scopes})
+               AND {not_superseded}
+             ORDER BY datetime(ifnull(o.updated_at, o.created_at)) DESC, o.id DESC
+             LIMIT ?1"
+        ))?;
+        let rows = statement.query_map([limit as i64], map_observation)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
     /// The most recent memories of a project, newest first.
     ///
     /// `summaries` says whether the session summaries count. Every other
@@ -1432,6 +1486,46 @@ impl Store {
             rusqlite::params_from_iter(narrowing.values()),
             |row| row.get(0),
         )?)
+    }
+
+    /// A value that changes whenever a memory of the project is written.
+    ///
+    /// The review checkpoint compares this between the start and end of its
+    /// window. `last_write_at` alone is stored at one-second resolution, so a
+    /// save landing in the same second as the baseline was invisible to it;
+    /// the counts and revisions beside the timestamps make every add, duplicate
+    /// and revision move the marker even when the clock does not.
+    pub fn last_write_marker(&self, project: Option<&str>) -> Result<String, StoreError> {
+        let project = project.map(normalize::project);
+        let mut narrowing = Narrowing::new();
+        narrowing.equals("project", project.as_ref());
+        let sql = format!(
+            "SELECT COUNT(*), COALESCE(MAX(id), 0),
+                    COALESCE(SUM(revision_count), 0),
+                    COALESCE(SUM(duplicate_count), 0),
+                    COALESCE(MAX(datetime(ifnull(updated_at, created_at))), ''),
+                    COALESCE(MAX(datetime(created_at)), ''),
+                    COALESCE(MAX(datetime(deleted_at)), '')
+             FROM observations WHERE 1 = 1{}",
+            narrowing.clauses()
+        );
+        let marker: String = self.connection.query_row(
+            &sql,
+            rusqlite::params_from_iter(narrowing.values()),
+            |row| {
+                Ok(format!(
+                    "{}:{}:{}:{}:{}:{}:{}",
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            },
+        )?;
+        Ok(marker)
     }
 
     /// How many live memories a project holds, or the whole store when no
@@ -1765,23 +1859,25 @@ impl Store {
                 return Err(deleted_or_missing(&tx, id));
             }
         }
-        let project = observation.project.as_deref().unwrap_or_default();
-        let payload = serde_json::json!({
-            "sync_id": observation.sync_id,
-            "session_id": observation.session_id,
-            "project": observation.project,
-            "deleted": true,
-            "deleted_at": deleted_at,
-            "hard_delete": hard_delete,
-        });
-        enqueue_mutation(
-            &tx,
-            "observation",
-            &observation.sync_id,
-            crate::sync::OP_DELETE,
-            &payload,
-            project,
-        )?;
+        if normalize::scope(&observation.scope) != "personal" {
+            let project = observation.project.as_deref().unwrap_or_default();
+            let payload = serde_json::json!({
+                "sync_id": observation.sync_id,
+                "session_id": observation.session_id,
+                "project": observation.project,
+                "deleted": true,
+                "deleted_at": deleted_at,
+                "hard_delete": hard_delete,
+            });
+            enqueue_mutation(
+                &tx,
+                "observation",
+                &observation.sync_id,
+                crate::sync::OP_DELETE,
+                &payload,
+                project,
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

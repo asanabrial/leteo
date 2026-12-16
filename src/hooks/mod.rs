@@ -1108,7 +1108,20 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             // making that true.
             let state_path = nudge_state_path(store, &session_id);
             let mut state = SessionState::read(state_path.as_ref());
-            let recall = if harness {
+            // Decided before the hint, because it outranks it: one line above
+            // the answer at most, and the reminder is the one carrying
+            // something to do about it.
+            //
+            // With reminders off, `save_nudge` is not called at all rather than
+            // called and discarded: it stamps the debounce clock as a side
+            // effect, and a silenced Leteo that kept stamping it would greet
+            // somebody with a reminder the moment they turned the voice back up.
+            let reminder = if voice.reminders() {
+                save_nudge(store, language, &project, &session_id, &mut state)
+            } else {
+                None
+            };
+            let recall = if harness || reminder.is_some() {
                 None
             } else {
                 prompt_recall(store, &input.prompt, &project, &state)
@@ -1120,7 +1133,9 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                     crate::store::MemoryUseKind::Hint,
                 );
             }
-            outcome.additional_context = recall.as_ref().map(|recall| recall.context.clone());
+            outcome.additional_context = reminder
+                .clone()
+                .or_else(|| recall.as_ref().map(|recall| recall.context.clone()));
             // Not on a host that drops the hint after the turn: what it was
             // told is gone by the next prompt, and the header sentence with it.
             if let Some(recall) = &recall
@@ -1130,20 +1145,6 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                 state.remember_caveats(recall.caveats.iter().cloned());
                 state.headed = true;
             }
-            // One line per prompt at most, and the reminder outranks the hint.
-            // The reminder is an instruction with something to do about it; the
-            // hint is a maybe, and stacking both is how a prompt ends up with
-            // more chrome above it than answer below.
-            //
-            // With reminders off, `save_nudge` is not called at all rather than
-            // called and discarded: it stamps the debounce clock as a side
-            // effect, and a silenced Leteo that kept stamping it would greet
-            // somebody with a reminder the moment they turned the voice back up.
-            let reminder = if voice.reminders() {
-                save_nudge(store, language, &project, &session_id, &mut state)
-            } else {
-                None
-            };
             if let Err(error) = state.write(state_path.as_ref()) {
                 outcome.warnings.push(format!("hint state: {error}"));
             }

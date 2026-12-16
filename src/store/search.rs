@@ -1797,6 +1797,7 @@ impl Store {
                         sync_id: row.get("sync_id")?,
                         kind: row.get("type")?,
                         title: row.get("title")?,
+                        review_after: row.get("review_after")?,
                     },
                     row.get::<_, f64>("rank")?,
                 ))
@@ -1948,7 +1949,7 @@ impl Store {
 /// there is nothing here for a caller to name.
 pub(crate) fn prompt_recall_sql() -> String {
     format!(
-        "SELECT o.id, ifnull(o.sync_id, '') AS sync_id, o.type, o.title,
+        "SELECT o.id, ifnull(o.sync_id, '') AS sync_id, o.type, o.title, o.review_after,
                 bm25(observations_fts, {BM25_WEIGHTS}) AS rank
          {}
          ORDER BY rank LIMIT ?3",

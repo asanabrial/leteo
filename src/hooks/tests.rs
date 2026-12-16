@@ -1724,6 +1724,82 @@ fn a_long_title_in_a_hint_caveat_is_cut_like_the_blocks() {
     );
 }
 
+/// A memory past its review deadline says so where an agent meets it without
+/// asking.
+///
+/// `SearchHit` has carried `state: needs_review` since it was written, and the
+/// automatic paths — the opening block's index and the per-prompt hint — printed
+/// the same memory as an ordinary title. An agent read a memory someone
+/// scheduled for a revisit exactly as confidently as one nobody had questioned,
+/// and nothing in the line said the two were different.
+///
+/// The marker is a suffix so the id and the kind in front of it stay where
+/// whoever parses them expects them, and it goes on after the title has been
+/// cut, so truncation cannot eat it.
+#[test]
+fn due_prompt_title_carries_review_state() {
+    let (temp, mut store) = store();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let answer = crowd_and_answer(&mut store, "We chose SQLite as the storage engine");
+    overdue(&store, answer.id);
+
+    // The hint a prompt earns, then the block a session opens with: the two
+    // automatic routes to the same title. The hint is asked first because a
+    // session opening records what it listed as already handed, and a memory
+    // this conversation holds is not named again.
+    let mut prompt = payload.clone();
+    prompt.prompt = "Which storage engine did we choose?".to_owned();
+    let hint = run(&mut store, HookEvent::UserPromptSubmit, &prompt)
+        .unwrap()
+        .additional_context
+        .expect("the prompt matches something");
+    let line = hint
+        .lines()
+        .find(|line| line.starts_with(&format!("- #{}", answer.id)))
+        .unwrap_or_else(|| panic!("the memory that answers is named: {hint}"));
+    assert!(
+        line.ends_with("[needs_review]"),
+        "the hint says the memory is due: {line}"
+    );
+
+    let opening = run(&mut store, HookEvent::SessionStart, &payload)
+        .unwrap()
+        .additional_context
+        .expect("the opening block lists what the project holds");
+    let index = opening
+        .lines()
+        .find(|line| line.starts_with(&format!("- #{}", answer.id)))
+        .unwrap_or_else(|| panic!("the due memory is listed: {opening}"));
+    assert!(
+        index.ends_with("[needs_review]"),
+        "the opening index says the memory is due: {index}"
+    );
+    let ordinary = opening
+        .lines()
+        .find(|line| line.starts_with("- #") && !line.contains(&format!("#{} ", answer.id)))
+        .expect("the block lists the memories it was crowded with");
+    assert!(
+        !ordinary.contains("needs_review"),
+        "a memory inside its window is not marked: {ordinary}"
+    );
+}
+
+/// Pushes one memory's review deadline into the past, through a second
+/// connection.
+///
+/// The store sets the deadline from `REVIEW_WINDOWS` when it saves, and no
+/// fixture waits six months for one to come due, so the clock is moved instead.
+fn overdue(store: &Store, id: i64) {
+    rusqlite::Connection::open(store.database_path())
+        .unwrap()
+        .execute(
+            "UPDATE observations SET review_after = datetime('now', '-1 day') WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+}
+
 /// Files a pending pair the way a save that found a candidate leaves one, and
 /// answers with its `judgment_id`.
 fn propose(store: &mut Store, source: &str, target: &str) -> String {

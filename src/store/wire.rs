@@ -1172,6 +1172,29 @@ pub(super) fn enqueue_session_for_member_tx(
     )
 }
 
+/// Whether any replication mutation was ever queued for this memory.
+///
+/// Before personal rows were excluded from replication they were journalled
+/// like any other memory. Deleting one of those must still send a tombstone so
+/// the cloud copy goes away; a personal memory that was never journalled has
+/// nothing to remove remotely.
+pub(super) fn observation_was_journaled_tx(
+    tx: &Transaction<'_>,
+    sync_id: &str,
+) -> Result<bool, StoreError> {
+    if sync_id.is_empty() {
+        return Ok(false);
+    }
+    Ok(tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1
+         )",
+        [sync_id],
+        |row| row.get(0),
+    )?)
+}
+
 fn observation_is_personal_tx(tx: &Transaction<'_>, sync_id: &str) -> Result<bool, StoreError> {
     let scope: Option<String> = tx
         .query_row(

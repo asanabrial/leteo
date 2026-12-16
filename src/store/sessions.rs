@@ -847,11 +847,17 @@ impl Store {
             if !hard_delete && observation.deleted_at.is_some() {
                 continue;
             }
+            let personal = normalize::scope(&observation.scope) == "personal";
+            let was_journaled = if personal {
+                super::wire::observation_was_journaled_tx(&tx, &observation.sync_id)?
+            } else {
+                false
+            };
             if hard_delete {
                 orphan_relations_tx(&tx, &observation.sync_id)?;
                 observations::erase_hard_deleted_observation_tx(&tx, &observation.sync_id)?;
             }
-            if normalize::scope(&observation.scope) != "personal" {
+            if !personal || was_journaled {
                 enqueue_mutation(
                     &tx,
                     "observation",
@@ -863,7 +869,7 @@ impl Store {
                         "project": observation.project,
                         "deleted": true,
                         "deleted_at": deleted_at,
-                        "hard_delete": hard_delete,
+                        "hard_delete": hard_delete || personal,
                     }),
                     // The memory's own project, which a replica applies the delete
                     // against. The session's is not it when a memory was filed into

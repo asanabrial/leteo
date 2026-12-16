@@ -1181,7 +1181,8 @@ impl Store {
         // carries no body, and the row itself stays here.
         if normalize::scope(&previous_placement.2) != "personal"
             && normalize::scope(&scope) == "personal"
-            && is_enrolled_tx(&tx, left)?
+            && (is_enrolled_tx(&tx, left)?
+                || super::wire::observation_was_journaled_tx(&tx, &observation.sync_id)?)
         {
             let payload = serde_json::json!({
                 "sync_id": observation.sync_id,
@@ -1844,6 +1845,12 @@ impl Store {
         };
         assert_expected_project(id, observation.project.as_deref(), expected_project)?;
         let deleted_at = sqlite_now();
+        let personal = normalize::scope(&observation.scope) == "personal";
+        let was_journaled = if personal {
+            super::wire::observation_was_journaled_tx(&tx, &observation.sync_id)?
+        } else {
+            false
+        };
         if hard_delete {
             tx.execute("DELETE FROM observations WHERE id = ?1", [id])?;
             super::uses::delete_memory_uses_tx(&tx, id)?;
@@ -1859,7 +1866,7 @@ impl Store {
                 return Err(deleted_or_missing(&tx, id));
             }
         }
-        if normalize::scope(&observation.scope) != "personal" {
+        if !personal || was_journaled {
             let project = observation.project.as_deref().unwrap_or_default();
             let payload = serde_json::json!({
                 "sync_id": observation.sync_id,
@@ -1867,7 +1874,7 @@ impl Store {
                 "project": observation.project,
                 "deleted": true,
                 "deleted_at": deleted_at,
-                "hard_delete": hard_delete,
+                "hard_delete": hard_delete || personal,
             });
             enqueue_mutation(
                 &tx,

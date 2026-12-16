@@ -163,6 +163,27 @@ fn last_path_segment(value: &str) -> &str {
 /// that guard exists.
 pub const SCOPES: &[&str] = &["project", "personal", "global"];
 
+/// The scopes whose memories belong to the person rather than to one project.
+///
+/// A personal or global preference is shown in every project's opening block
+/// and is not tied to the project it happened to be saved in, so it is also
+/// allowed to be related to one saved in another project.
+pub const CROSS_PROJECT_SCOPES: &[&str] = &["personal", "global"];
+
+pub fn is_cross_project_scope(value: &str) -> bool {
+    CROSS_PROJECT_SCOPES.contains(&scope(value))
+}
+
+/// A scope list as an SQL `IN` body, quoted for the statement builders that
+/// interpolate it.
+pub fn sql_scope_list(scopes: &[&str]) -> String {
+    scopes
+        .iter()
+        .map(|scope| format!("'{}'", scope.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn scope(value: &str) -> &'static str {
     let value = value.trim().to_lowercase();
     SCOPES
@@ -497,6 +518,7 @@ pub fn kind_or_unknown(value: &str) -> Option<String> {
         "convention" | "guideline" | "rule" => "pattern",
         "setup" | "infra" | "infrastructure" | "ci" | "configuration" => "config",
         "feedback" | "user" | "preferences" => "preference",
+        "procedure" | "skill" | "workflow" | "runbook" | "howto" | "how-to" => "procedure",
         // A documented kind, and the one kind Leteo writes itself, pass
         // through. Everything else is a word no filter can ask for.
         _ => {
@@ -2425,6 +2447,11 @@ cargo test --all --release
             "feedback",
             "user",
             "preferences",
+            "skill",
+            "workflow",
+            "runbook",
+            "howto",
+            "how-to",
         ] {
             let folded = kind(word);
             assert!(

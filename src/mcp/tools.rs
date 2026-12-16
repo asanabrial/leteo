@@ -648,7 +648,26 @@ impl LeteoMcpServer {
     ) -> Result<Json<ObservationResultOutput>, CallToolResult> {
         let mut store = self.lock_store()?;
         let observation = store.get_observation(params.id).map_err(store_error)?;
-        store.record_memory_uses("", &[observation.id], crate::store::MemoryUseKind::Fetch);
+        let session_id = self
+            .read_project(&store)
+            .map(|settled| settled.project().to_owned())
+            .and_then(|project| {
+                store
+                    .latest_active_session(
+                        &project,
+                        crate::store::PROMPT_ATTRIBUTION_MINUTES,
+                        super::is_manual_session_id,
+                    )
+                    .ok()
+                    .flatten()
+            })
+            .map(|session| session.id)
+            .unwrap_or_default();
+        store.record_memory_uses(
+            &session_id,
+            &[observation.id],
+            crate::store::MemoryUseKind::Fetch,
+        );
         let versions = if params.include_history {
             store
                 .observation_versions(&observation.sync_id)

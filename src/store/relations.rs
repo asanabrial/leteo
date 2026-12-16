@@ -47,14 +47,21 @@ const RELATION_LISTING_SOURCE: &str = "FROM memory_relations r
 /// is now handled at the source too — `strand_relations_tx` retires those the
 /// moment a memory changes project — and it stays for the rows stranded before
 /// that existed, which no migration goes back to clean.
-const RELATION_JUDGEABLE: &str = "
+fn relation_judgeable() -> String {
+    let cross_project_scopes = normalize::sql_scope_list(normalize::CROSS_PROJECT_SCOPES);
+    format!(
+        "
                AND EXISTS(SELECT 1 FROM observations o WHERE o.sync_id = r.source_id)
                AND EXISTS(SELECT 1 FROM observations o WHERE o.sync_id = r.target_id)
                AND NOT EXISTS(
                      SELECT 1 FROM observations a, observations b
                       WHERE a.sync_id = r.source_id AND b.sync_id = r.target_id
                         AND ifnull(a.project, '') <> '' AND ifnull(b.project, '') <> ''
-                        AND a.project <> b.project)";
+                        AND a.project <> b.project
+                        AND NOT (a.scope IN ({cross_project_scopes})
+                                 AND b.scope IN ({cross_project_scopes})))"
+    )
+}
 
 /// An observation a judged `supersedes` relation points at is out of date and
 /// does not surface in a listing.
@@ -170,6 +177,8 @@ impl Store {
             .map(normalize::scope)
             .map(str::to_owned)
             .unwrap_or(stored_scope);
+        let cross_project = normalize::is_cross_project_scope(&scope);
+        let project_filter = (!cross_project).then_some(project.as_str());
         let terms = title_terms(&title);
         let fts_query = candidate_fts_query(&terms);
         if fts_query.is_empty() {
@@ -189,7 +198,11 @@ impl Store {
         // rather than relative to the other candidates. With the weight at
         // zero, narrowed and not narrowed return the same candidates for all
         // 600. See `normalize::fts_within_project`.
-        let fts_query = normalize::fts_within_project(&fts_query, &project).unwrap_or(fts_query);
+        let fts_query = if cross_project {
+            fts_query
+        } else {
+            normalize::fts_within_project(&fts_query, &project).unwrap_or(fts_query)
+        };
 
         // A pair somebody has already been asked about is not a candidate.
         //
@@ -261,7 +274,7 @@ impl Store {
                    AND o.id != ?2
                    AND o.deleted_at IS NULL
                    AND o.type <> '{summary}'
-                   AND ifnull(o.project, '') = ?3
+                   AND (?3 IS NULL OR ifnull(o.project, '') = ?3)
                    AND o.scope = ?4
                    AND (?6 IS NULL OR NOT EXISTS (
                          SELECT 1 FROM memory_relations r
@@ -277,7 +290,7 @@ impl Store {
                     params![
                         whole_subject,
                         saved_id,
-                        project,
+                        project_filter,
                         scope,
                         RECALL_SAMPLE as i64,
                         settled
@@ -290,7 +303,7 @@ impl Store {
                 params![
                     fts_query,
                     saved_id,
-                    project,
+                    project_filter,
                     scope,
                     // Wide enough to have a median, which is what the margin
                     // below is measured against — the same sample
@@ -612,7 +625,7 @@ impl Store {
     /// same recent pairs every time while the ones already forgotten stayed
     /// forgotten, which is how the oldest on a real store reached eight weeks.
     /// Ordered this way, a pair not ruled on today is nearer the front tomorrow,
-    /// so no pair can starve — which only holds because [`RELATION_JUDGEABLE`]
+    /// so no pair can starve — which only holds because `relation_judgeable`
     /// keeps out the ones that could never be settled. One of those at the head
     /// of a queue ordered by age stays there.
     ///
@@ -628,11 +641,12 @@ impl Store {
     ) -> Result<Vec<PendingPair>, StoreError> {
         let project = normalize::project(project);
         let limit = limit.min(i64::MAX as usize) as i64;
+        let judgeable = relation_judgeable();
         let mut statement = self.connection.prepare(&format!(
             "SELECT r.sync_id, r.created_at,
                     src.id, src.type, src.title, src.topic_key,
                     tgt.id, tgt.type, tgt.title, tgt.topic_key
-             {RELATION_LISTING_SOURCE}{RELATION_JUDGEABLE}
+             {RELATION_LISTING_SOURCE}{judgeable}
              ORDER BY datetime(r.created_at) ASC, r.id ASC
              LIMIT ?4"
         ))?;
@@ -660,8 +674,9 @@ impl Store {
     /// Those are worth a sentence and are not worth a slot.
     pub fn count_pending_judgeable(&self, project: &str) -> Result<i64, StoreError> {
         let project = normalize::project(project);
+        let judgeable = relation_judgeable();
         Ok(self.connection.query_row(
-            &format!("SELECT COUNT(*) {RELATION_LISTING_SOURCE}{RELATION_JUDGEABLE}"),
+            &format!("SELECT COUNT(*) {RELATION_LISTING_SOURCE}{judgeable}"),
             params![project, JUDGMENT_STATUS_PENDING, None::<String>],
             |row| row.get(0),
         )?)

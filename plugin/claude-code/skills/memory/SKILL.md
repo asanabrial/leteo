@@ -56,11 +56,34 @@ Call `mem_save` IMMEDIATELY after any of these:
 > "Did we just decide something, fix a bug, learn something non-obvious, or
 > establish a convention? If yes, call `mem_save` now."
 
+## REVIEW CHECKPOINTS
+
+Every ten stored prompts, a review checkpoint arrives beside the save reminder.
+Look back over the last stretch: is anything worth saving — a decision, a
+bugfix, a discovery, or a procedure that solved something hard — or is a memory
+you used wrong or out of date? If nothing is worth keeping, "Nothing worth
+keeping" is a valid answer. The reply to the user comes first; do not turn the
+checkpoint into a report about memory.
+
+A `procedure` is for steps that solved something hard. Key it
+`procedure/<slug>` so a later save can revise it, and write the steps plainly
+enough that somebody else can follow them. A procedure goes stale after six
+months, like a decision.
+
+## ABOUT YOU
+
+A `preference` saved with `personal` or `global` scope appears in every
+project's opening block under **About you**, across all projects. Save lasting
+user preferences that way instead of filing them under one project. A
+contradictory preference is proposed as a conflict pair like any other memory:
+settle it with `mem_judge` in the same turn. A `personal` memory is never sent
+by cloud replication.
+
 ## HOW TO WRITE A MEMORY
 
 - **title**: verb + object, short and searchable — "Fixed N+1 query in UserList"
 - **type**: `bugfix` | `decision` | `policy` | `architecture` | `discovery` |
-  `pattern` | `config` | `preference`
+  `procedure` | `pattern` | `config` | `preference`
 - **scope**: `project` (default), `personal`, or `global`
 - **topic_key** (recommended for topics that evolve): a stable key such as
   `architecture/auth-model`, so later saves supersede rather than duplicate

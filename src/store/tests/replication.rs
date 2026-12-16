@@ -3459,3 +3459,235 @@ fn a_pulled_relation_that_joins_a_memory_to_itself_is_dropped() {
         "the memory is still reachable"
     );
 }
+
+#[test]
+fn a_personal_memory_is_not_journalled_for_replication() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut input = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    input.kind = "preference".to_owned();
+    input.scope = "personal".to_owned();
+    let saved = store.add_observation(input).unwrap().observation;
+    let mutations: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mutations, 0, "a personal memory was queued for the cloud");
+
+    store
+        .update_observation(
+            saved.id,
+            None,
+            crate::memory::model::UpdateObservation {
+                project: Some("unreplicated".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mutations_after_move: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mutations_after_move, 0,
+        "moving a personal memory queued a cloud mutation"
+    );
+
+    store.delete_observation(saved.id, None, true).unwrap();
+    let mutations_after_delete: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1",
+            [&saved.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        mutations_after_delete, 0,
+        "deleting a personal memory queued a cloud mutation"
+    );
+}
+
+#[test]
+fn enrolling_a_project_does_not_backfill_its_personal_memories() {
+    let (_temp, mut store) = bare_store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut personal = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    personal.kind = "preference".to_owned();
+    personal.scope = "personal".to_owned();
+    let personal = store.add_observation(personal).unwrap().observation;
+    let shared = store
+        .add_observation(observation(
+            "s1",
+            "Shared decision",
+            "the team chose sqlite",
+        ))
+        .unwrap()
+        .observation;
+
+    store.enroll_project("leteo").unwrap();
+    let queued = store
+        .list_pending_sync_mutations("cloud", &["leteo".to_owned()], 100)
+        .unwrap();
+    assert!(
+        !queued
+            .iter()
+            .any(|mutation| mutation.entity_key == personal.sync_id),
+        "enrolling queued a personal memory: {queued:?}"
+    );
+    assert!(
+        queued
+            .iter()
+            .any(|mutation| mutation.entity_key == shared.sync_id),
+        "the shared decision was not backfilled: {queued:?}"
+    );
+}
+
+#[test]
+fn a_relation_to_a_personal_memory_is_not_sent_to_the_cloud() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let mut first = observation("s1", "Prefers dark mode", "keep the terminal dark");
+    first.kind = "preference".to_owned();
+    first.scope = "personal".to_owned();
+    let first = store.add_observation(first).unwrap().observation;
+    let mut second = observation("s1", "Prefers light mode", "keep the terminal light");
+    second.kind = "preference".to_owned();
+    second.scope = "personal".to_owned();
+    let second = store.add_observation(second).unwrap().observation;
+    let relation = store
+        .save_relation(crate::memory::model::SaveRelationParams {
+            sync_id: crate::memory::normalize::sync_id("rel"),
+            source_id: second.sync_id.clone(),
+            target_id: first.sync_id.clone(),
+        })
+        .unwrap();
+    store
+        .judge_relation(crate::memory::model::JudgeRelationParams {
+            judgment_id: relation.sync_id.clone(),
+            relation: crate::store::RELATION_CONFLICTS_WITH.to_owned(),
+            marked_by_actor: "agent".to_owned(),
+            marked_by_kind: "agent".to_owned(),
+            ..Default::default()
+        })
+        .unwrap();
+    let queued: i64 = store
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM sync_mutations
+              WHERE entity = 'relation' AND entity_key = ?1",
+            [&relation.sync_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 0, "a relation about personal memories was queued");
+}
+
+fn insert_legacy_observation_upsert(store: &Store, sync_id: &str) {
+    store
+        .connection
+        .execute(
+            "INSERT INTO sync_mutations
+             (target_key, entity, entity_key, op, payload, source, project)
+             VALUES ('cloud', 'observation', ?1, 'upsert', ?2, 'local', 'leteo')",
+            rusqlite::params![
+                sync_id,
+                serde_json::json!({
+                    "sync_id": sync_id,
+                    "title": "A personal memory that reached the cloud",
+                    "content": "private body that must not be sent again",
+                })
+                .to_string()
+            ],
+        )
+        .unwrap();
+}
+
+fn delete_payloads_for(store: &Store, sync_id: &str) -> Vec<serde_json::Value> {
+    let mut statement = store
+        .connection
+        .prepare(
+            "SELECT payload FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1 AND op = 'delete'
+              ORDER BY seq",
+        )
+        .unwrap();
+    let rows = statement
+        .query_map([sync_id], |row| row.get::<_, String>(0))
+        .unwrap();
+    rows.map(|row| serde_json::from_str(&row.unwrap()).unwrap())
+        .collect()
+}
+
+fn personal_observation_for_replication(id: &str) -> crate::memory::model::AddObservation {
+    AddObservation {
+        session_id: id.to_owned(),
+        kind: "preference".to_owned(),
+        title: "Prefers a private terminal".to_owned(),
+        content: "private body".to_owned(),
+        tool_name: None,
+        project: Some("leteo".to_owned()),
+        scope: "personal".to_owned(),
+        topic_key: None,
+        prompt_sync_id: None,
+    }
+}
+
+#[test]
+fn deleting_a_personal_memory_that_was_already_replicated_sends_a_hard_tombstone() {
+    for hard_delete in [false, true] {
+        let (_temp, mut store) = store();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let saved = store
+            .add_observation(personal_observation_for_replication("s1"))
+            .unwrap()
+            .observation;
+        insert_legacy_observation_upsert(&store, &saved.sync_id);
+        store
+            .delete_observation(saved.id, None, hard_delete)
+            .unwrap();
+        let payloads = delete_payloads_for(&store, &saved.sync_id);
+        assert_eq!(payloads.len(), 1, "hard_delete={hard_delete}");
+        assert_eq!(payloads[0]["hard_delete"], serde_json::json!(true));
+        assert!(payloads[0].get("title").is_none());
+        assert!(payloads[0].get("content").is_none());
+    }
+}
+
+#[test]
+fn deleting_a_project_or_session_sends_a_tombstone_for_a_replicated_personal_memory() {
+    let (_temp, mut store) = store();
+    store.create_session("s1", "leteo", "C:/repo").unwrap();
+    let saved = store
+        .add_observation(personal_observation_for_replication("s1"))
+        .unwrap()
+        .observation;
+    insert_legacy_observation_upsert(&store, &saved.sync_id);
+    store.delete_session_and_contents("s1", false).unwrap();
+    let payloads = delete_payloads_for(&store, &saved.sync_id);
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0]["hard_delete"], serde_json::json!(true));
+
+    let (_temp2, mut second) = super::store();
+    second.create_session("s1", "leteo", "C:/repo").unwrap();
+    let saved = second
+        .add_observation(personal_observation_for_replication("s1"))
+        .unwrap()
+        .observation;
+    insert_legacy_observation_upsert(&second, &saved.sync_id);
+    second.delete_project("leteo", false).unwrap();
+    let payloads = delete_payloads_for(&second, &saved.sync_id);
+    assert_eq!(payloads.len(), 1);
+    assert_eq!(payloads[0]["hard_delete"], serde_json::json!(true));
+}

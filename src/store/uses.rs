@@ -82,6 +82,26 @@ impl Store {
         }
     }
 
+    /// The memory ids this session fetched, once each, oldest first.
+    ///
+    /// Read by the review checkpoint: it asks the agent to check what it used,
+    /// and the ids are the ones `mem_get_observation` recorded under the
+    /// conversation's own session.
+    pub fn session_fetched_ids(&self, session_id: &str) -> Result<Vec<i64>, StoreError> {
+        if session_id.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut statement = self.connection.prepare(
+            "SELECT observation_id FROM memory_uses
+              WHERE session_id = ?1 AND kind = 'fetch'
+              GROUP BY observation_id
+              ORDER BY MIN(id)",
+        )?;
+        let rows = statement.query_map([session_id], |row| row.get::<_, i64>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
     /// Every recorded use as `(session, memory, kind)`, oldest first.
     #[cfg(test)]
     pub(crate) fn memory_use_rows(&self) -> Vec<(String, i64, String)> {

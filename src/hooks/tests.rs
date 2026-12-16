@@ -6076,3 +6076,309 @@ fn a_session_start_prunes_the_uses_older_than_the_window() {
         .collect();
     assert_eq!(kept, vec![2]);
 }
+
+/// Adds a memory to the hook fixture's project under one session.
+fn remember(
+    store: &mut Store,
+    session: &str,
+    project: &str,
+    kind: &str,
+    scope: &str,
+    title: &str,
+) -> crate::memory::model::Observation {
+    store
+        .add_observation(AddObservation {
+            session_id: session.to_owned(),
+            kind: kind.to_owned(),
+            title: title.to_owned(),
+            content: format!("the body of {title}"),
+            tool_name: None,
+            project: Some(project.to_owned()),
+            scope: scope.to_owned(),
+            topic_key: None,
+            prompt_sync_id: None,
+        })
+        .unwrap()
+        .observation
+}
+
+#[test]
+fn the_tenth_stored_prompt_asks_for_a_review_checkpoint_and_lists_what_was_fetched() {
+    let (temp, mut store) = store();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let first = remember(
+        &mut store,
+        "agent-session",
+        "hook-project",
+        "bugfix",
+        "project",
+        "Alpha fix",
+    );
+    let second = remember(
+        &mut store,
+        "agent-session",
+        "hook-project",
+        "decision",
+        "project",
+        "Beta choice",
+    );
+    store.record_memory_uses(
+        "agent-session",
+        &[first.id, second.id],
+        crate::store::MemoryUseKind::Fetch,
+    );
+
+    for n in 1..=9 {
+        let mut prompt = payload.clone();
+        prompt.prompt = format!("buenos dias nota {n}");
+        let outcome = run(&mut store, HookEvent::UserPromptSubmit, &prompt).unwrap();
+        assert!(outcome.prompt_saved, "{n}");
+        assert!(
+            outcome.additional_context.is_none(),
+            "the checkpoint fired at prompt {n}: {:?}",
+            outcome.additional_context
+        );
+        assert!(!outcome.review_checkpoint, "{n}");
+    }
+
+    let mut tenth = payload.clone();
+    tenth.prompt = "buenos dias nota 10".to_owned();
+    let outcome = run(&mut store, HookEvent::UserPromptSubmit, &tenth).unwrap();
+    assert!(outcome.review_checkpoint, "{outcome:?}");
+    let said = outcome
+        .additional_context
+        .clone()
+        .expect("the tenth stored prompt asks for a review checkpoint");
+    assert!(said.contains("Review checkpoint"), "{said}");
+    assert!(said.contains("Nothing worth keeping"), "{said}");
+    assert!(
+        said.contains("procedure"),
+        "the checkpoint asks for procedures: {said}"
+    );
+    assert!(said.contains(&format!("#{}", first.id)), "{said}");
+    assert!(said.contains(&format!("#{}", second.id)), "{said}");
+    assert!(
+        outcome.system_message.is_none(),
+        "the checkpoint is protocol for the model, not speech for the person: {:?}",
+        outcome.system_message
+    );
+}
+
+#[test]
+fn a_save_during_the_window_skips_that_checkpoint_and_the_next_window_asks_again() {
+    let (temp, mut store) = store();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+
+    let send = |store: &mut Store, n: usize| {
+        let mut prompt = payload.clone();
+        prompt.prompt = format!("buenos dias nota {n}");
+        run(store, HookEvent::UserPromptSubmit, &prompt).unwrap()
+    };
+    for n in 1..=9 {
+        assert!(!send(&mut store, n).review_checkpoint, "{n}");
+    }
+    remember(
+        &mut store,
+        "agent-session",
+        "hook-project",
+        "decision",
+        "project",
+        "Saved in the middle",
+    );
+    let tenth = send(&mut store, 10);
+    assert!(
+        !tenth.review_checkpoint && tenth.additional_context.is_none(),
+        "a save since the window started skips the checkpoint: {:?}",
+        tenth.additional_context
+    );
+
+    for n in 11..=19 {
+        assert!(!send(&mut store, n).review_checkpoint, "{n}");
+    }
+    let twentieth = send(&mut store, 20);
+    assert!(
+        twentieth.review_checkpoint,
+        "the next window asks again: {twentieth:?}"
+    );
+    assert!(
+        twentieth
+            .additional_context
+            .as_deref()
+            .is_some_and(|text| text.contains("Review checkpoint")),
+        "{:?}",
+        twentieth.additional_context
+    );
+}
+
+#[test]
+fn a_quiet_voice_does_not_silence_the_checkpoint() {
+    use crate::settings::{self, Interface, Settings, Voice};
+
+    let (temp, mut store) = store();
+    settings::save(
+        temp.path(),
+        &Settings {
+            interface: Some(Interface::English),
+            voice: Voice::Quiet,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let mut last = None;
+    for n in 1..=10 {
+        let mut prompt = payload.clone();
+        prompt.prompt = format!("buenos dias nota {n}");
+        last = Some(run(&mut store, HookEvent::UserPromptSubmit, &prompt).unwrap());
+    }
+    let tenth = last.unwrap();
+    assert!(tenth.review_checkpoint, "{tenth:?}");
+    assert!(
+        tenth
+            .additional_context
+            .as_deref()
+            .is_some_and(|text| text.contains("Review checkpoint")),
+        "{:?}",
+        tenth.additional_context
+    );
+    assert!(tenth.system_message.is_none(), "{:?}", tenth.system_message);
+}
+
+#[test]
+fn the_checkpoint_takes_the_prompts_one_line_instead_of_the_time_reminder() {
+    use crate::settings::{self, Interface, Settings, Voice};
+
+    let (temp, mut store) = store();
+    settings::save(
+        temp.path(),
+        &Settings {
+            interface: Some(Interface::English),
+            voice: Voice::Reminders,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let payload = input(temp.path());
+    run(&mut store, HookEvent::SessionStart, &payload).unwrap();
+    let send = |store: &mut Store, n: usize| {
+        let mut prompt = payload.clone();
+        prompt.prompt = format!("buenos dias nota {n}");
+        run(store, HookEvent::UserPromptSubmit, &prompt).unwrap()
+    };
+    for n in 1..=9 {
+        send(&mut store, n);
+    }
+    // Age the session so the time reminder would fire on the tenth prompt too.
+    rusqlite::Connection::open(store.database_path())
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET started_at = datetime('now', '-200 minutes')",
+            [],
+        )
+        .unwrap();
+    let tenth = send(&mut store, 10);
+    let said = tenth.additional_context.as_deref().unwrap_or_default();
+    assert!(said.contains("Review checkpoint"), "{said}");
+    assert!(
+        !said.contains("has been given nothing to keep"),
+        "the checkpoint stands in for the reminder: {said}"
+    );
+    assert!(tenth.system_message.is_none(), "{:?}", tenth.system_message);
+    let eleventh = send(&mut store, 11);
+    assert!(
+        eleventh
+            .additional_context
+            .as_deref()
+            .is_some_and(|text| text.contains("has been given nothing to keep")),
+        "the checkpoint did not stamp the reminder clock: {:?}",
+        eleventh.additional_context
+    );
+}
+
+#[test]
+fn a_personal_preference_saved_in_one_project_opens_another_projects_block() {
+    let (temp, mut store) = store();
+    store
+        .create_session("session-a", "project-a", "C:/a")
+        .unwrap();
+    remember(
+        &mut store,
+        "session-a",
+        "project-a",
+        "preference",
+        "personal",
+        "Prefers quiet mornings",
+    );
+    remember(
+        &mut store,
+        "session-a",
+        "project-a",
+        "preference",
+        "global",
+        "Prefers metric units",
+    );
+    remember(
+        &mut store,
+        "session-a",
+        "project-a",
+        "preference",
+        "project",
+        "Only for project alpha",
+    );
+    let older = remember(
+        &mut store,
+        "session-a",
+        "project-a",
+        "preference",
+        "personal",
+        "Drinks tea in the afternoon",
+    );
+    let newer = remember(
+        &mut store,
+        "session-a",
+        "project-a",
+        "preference",
+        "personal",
+        "Drinks coffee in the afternoon",
+    );
+    let relation = store
+        .save_relation(crate::memory::model::SaveRelationParams {
+            sync_id: crate::memory::normalize::sync_id("rel"),
+            source_id: newer.sync_id.clone(),
+            target_id: older.sync_id.clone(),
+        })
+        .unwrap();
+    store
+        .judge_relation(crate::memory::model::JudgeRelationParams {
+            judgment_id: relation.sync_id,
+            relation: crate::store::RELATION_SUPERSEDES.to_owned(),
+            marked_by_actor: "agent".to_owned(),
+            marked_by_kind: "agent".to_owned(),
+            superseding_id: Some(newer.id),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mut other = input(temp.path());
+    other.session_id = "session-b".to_owned();
+    other.project = Some("project-b".to_owned());
+    let opened = run(&mut store, HookEvent::SessionStart, &other).unwrap();
+    let context = opened
+        .additional_context
+        .expect("the opening block of project B");
+    assert!(context.contains("### About you"), "{context}");
+    assert!(context.contains("Prefers quiet mornings"), "{context}");
+    assert!(context.contains("Prefers metric units"), "{context}");
+    assert!(
+        context.contains("Drinks coffee in the afternoon"),
+        "{context}"
+    );
+    assert!(
+        !context.contains("Drinks tea in the afternoon"),
+        "{context}"
+    );
+    assert!(!context.contains("Only for project alpha"), "{context}");
+}

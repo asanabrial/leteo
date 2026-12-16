@@ -15,6 +15,67 @@ pub(super) const NUDGE_COOLDOWN_MINUTES: i64 = 15;
 const NUDGE_WARMUP_MINUTES: i64 = 5;
 /// Days after which reminder state is treated as a dead session's leftovers.
 const NUDGE_STATE_MAX_AGE_DAYS: u64 = 7;
+/// Stored non-harness prompts between review checkpoints.
+pub(super) const CHECKPOINT_PROMPTS: usize = 10;
+
+/// The review checkpoint, when this prompt is the one it falls on.
+///
+/// Every [`CHECKPOINT_PROMPTS`] stored prompts the agent is asked to look back
+/// at what happened, save what is missing and correct what is wrong. It is
+/// skipped when something was saved since the previous window, because the
+/// agent already kept what it learned; the counter starts a new window either
+/// way so the next chance is ten prompts later and not every prompt after the
+/// first skip.
+pub(super) fn review_checkpoint(
+    store: &Store,
+    project: &str,
+    session_id: &str,
+    state: &mut SessionState,
+) -> Option<String> {
+    // The baseline starts at the session's first stored prompt and then moves
+    // to whatever the store held at each checkpoint, so a save made between
+    // two checkpoints is counted against the next one whether it landed during
+    // the window or in the turn right after the previous checkpoint.
+    if state.save_baseline.is_none() {
+        state.save_baseline = Some(store.last_write_marker(Some(project)).ok()?);
+    }
+    state.prompts_since_checkpoint += 1;
+    if state.prompts_since_checkpoint < CHECKPOINT_PROMPTS {
+        return None;
+    }
+    state.prompts_since_checkpoint = 0;
+    let latest = Some(store.last_write_marker(Some(project)).ok()?);
+    let saved_since_checkpoint = latest != state.save_baseline;
+    state.save_baseline = latest;
+    if saved_since_checkpoint {
+        return None;
+    }
+    let fetched = store.session_fetched_ids(session_id).unwrap_or_default();
+    Some(checkpoint_text(&fetched))
+}
+
+fn checkpoint_text(fetched: &[i64]) -> String {
+    let mut text = format!(
+        "Review checkpoint (every {CHECKPOINT_PROMPTS} prompts): look back over the last \
+         stretch and call `mem_save` now for anything worth keeping — a decision, a \
+         bugfix, a discovery, or a procedure that solved something hard (type \
+         `procedure`, topic_key `procedure/<slug>`) — and fix with `mem_update` or \
+         `mem_judge` any memory you used that was wrong or out of date."
+    );
+    if !fetched.is_empty() {
+        let ids = fetched
+            .iter()
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        text.push_str(&format!(" Memories fetched in this session: {ids}."));
+    }
+    text.push_str(
+        " If nothing is worth keeping, \"Nothing worth keeping\" is a valid answer. \
+         Reply to the user first, then save or judge anything that matters.",
+    );
+    text
+}
 
 /// Reminds the agent to persist work when a project has been quiet for a while.
 ///
@@ -211,6 +272,16 @@ pub(super) struct SessionState {
     /// Cleared on compaction, which is what takes it away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) headed: bool,
+    /// Stored non-harness prompts seen in the current checkpoint window.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) prompts_since_checkpoint: usize,
+    /// The project's write marker at the last checkpoint (or first prompt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) save_baseline: Option<String>,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// The longest conversation anybody has actually held, when this was last
@@ -295,6 +366,8 @@ impl SessionState {
             && self.shown.is_empty()
             && self.caveats.is_empty()
             && !self.headed
+            && self.prompts_since_checkpoint == 0
+            && self.save_baseline.is_none()
     }
 
     pub(super) fn remember(&mut self, ids: impl IntoIterator<Item = i64>) {

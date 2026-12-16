@@ -957,6 +957,11 @@ pub(super) fn enqueue_relation_if_enrolled(
     if !JOURNALED_JUDGMENT_STATUSES.contains(&relation.judgment_status.as_str()) {
         return Ok(());
     }
+    if observation_is_personal_tx(tx, &relation.source_id)?
+        || observation_is_personal_tx(tx, &relation.target_id)?
+    {
+        return Ok(());
+    }
     let enrollment_project = if source_project.is_empty() {
         target_project
     } else {
@@ -1167,10 +1172,50 @@ pub(super) fn enqueue_session_for_member_tx(
     )
 }
 
+/// Whether any replication mutation was ever queued for this memory.
+///
+/// Before personal rows were excluded from replication they were journalled
+/// like any other memory. Deleting one of those must still send a tombstone so
+/// the cloud copy goes away; a personal memory that was never journalled has
+/// nothing to remove remotely.
+pub(super) fn observation_was_journaled_tx(
+    tx: &Transaction<'_>,
+    sync_id: &str,
+) -> Result<bool, StoreError> {
+    if sync_id.is_empty() {
+        return Ok(false);
+    }
+    Ok(tx.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM sync_mutations
+              WHERE entity = 'observation' AND entity_key = ?1
+         )",
+        [sync_id],
+        |row| row.get(0),
+    )?)
+}
+
+fn observation_is_personal_tx(tx: &Transaction<'_>, sync_id: &str) -> Result<bool, StoreError> {
+    let scope: Option<String> = tx
+        .query_row(
+            "SELECT scope FROM observations WHERE sync_id = ?1",
+            [sync_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(scope.is_some_and(|scope| normalize::scope(&scope) == "personal"))
+}
+
 pub(super) fn enqueue_observation(
     tx: &Transaction<'_>,
     observation: &Observation,
 ) -> Result<(), StoreError> {
+    // Personal memories belong to this machine's person, not to a project's
+    // cloud copy. Nothing about them is queued, not even the session that
+    // happens to hold them.
+    if normalize::scope(&observation.scope) == "personal" {
+        return Ok(());
+    }
     enqueue_session_for_member_tx(
         tx,
         &observation.session_id,
@@ -1217,7 +1262,7 @@ pub(super) fn enqueue_observation_version(
     replaced_at: &str,
     project: &str,
 ) -> Result<(), StoreError> {
-    if observation_sync_id.is_empty() {
+    if observation_sync_id.is_empty() || observation_is_personal_tx(tx, observation_sync_id)? {
         return Ok(());
     }
     let payload = SyncObservationVersionPayload {
@@ -1254,6 +1299,9 @@ pub(super) fn enqueue_stored_versions_tx(
     observation_sync_id: &str,
     project: &str,
 ) -> Result<(), StoreError> {
+    if observation_is_personal_tx(tx, observation_sync_id)? {
+        return Ok(());
+    }
     let versions = {
         let mut statement = tx.prepare(
             "SELECT revision, title, content, replaced_at FROM observation_versions
@@ -1321,7 +1369,8 @@ pub(super) fn backfill_project_tx(tx: &Transaction<'_>, project: &str) -> Result
     let observations = query_column(
         tx,
         "SELECT id FROM observations
-         WHERE LOWER(ifnull(project, '')) = ?1 AND deleted_at IS NULL",
+         WHERE LOWER(ifnull(project, '')) = ?1 AND deleted_at IS NULL
+           AND ifnull(scope, '') <> 'personal'",
         project,
     )?;
     for id in observations {
@@ -1394,6 +1443,8 @@ fn backfill_relations_tx(tx: &Transaction<'_>, project: &str) -> Result<(), Stor
           WHERE r.judgment_status IN ({journaled})
             AND LOWER(coalesce(nullif(src.project, ''), src_session.project, '')) = ?1
             AND LOWER(coalesce(nullif(target.project, ''), target_session.project, '')) = ?1
+            AND ifnull(src.scope, '') <> 'personal'
+            AND ifnull(target.scope, '') <> 'personal'
           ORDER BY datetime(r.created_at), r.sync_id"
     ))?;
     let payloads = statement

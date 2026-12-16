@@ -33,9 +33,8 @@ pub(super) struct SaveParams {
     /// Full observation content. Also accepted as `observation` for Engram clients.
     #[serde(alias = "observation")]
     pub(super) content: Option<String>,
-    /// One of: bugfix, decision, policy, architecture, discovery, pattern,
-    /// config, preference. A word outside folds onto `discovery`; close synonyms
-    /// fold onto their own kind.
+    /// One of: bugfix, decision, policy, architecture, discovery, procedure,
+    /// pattern, config, preference. Unknown folds onto `discovery`; synonyms onto their kind.
     #[serde(rename = "type", default = "default_observation_type")]
     pub(super) kind: String,
     pub(super) tool_name: Option<String>,
@@ -48,8 +47,8 @@ pub(super) struct SaveParams {
     /// Token from an `ambiguous_project` error; required with
     /// project_choice_reason.
     pub(super) recovery_token: Option<String>,
-    /// Memory scope: project, personal, or global. It only filters later reads:
-    /// a personal memory still belongs to this project.
+    /// Memory scope: project, personal, or global. A personal or global preference
+    /// appears in every project's opening block.
     #[serde(default = "default_scope")]
     pub(super) scope: String,
     /// Stable key that revises an evolving observation instead of inserting
@@ -72,9 +71,8 @@ pub(super) struct UpdateParams {
     /// The project this memory must belong to; one filed elsewhere is refused
     /// with `project_mismatch` and left untouched.
     pub(super) expected_project: String,
-    /// One of: bugfix, decision, policy, architecture, discovery, pattern,
-    /// config, preference. A synonym folds; a word outside is refused, because
-    /// an update keeps an existing memory.
+    /// One of: bugfix, decision, policy, architecture, discovery, procedure,
+    /// pattern, config, preference. A synonym folds; an unknown word is refused.
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,
     /// New title, at most 1024 bytes; a longer one is cut and reported in
@@ -150,7 +148,7 @@ pub(super) struct ReviewParams {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SuggestTopicKeyParams {
-    /// One of: bugfix, decision, policy, architecture, discovery, pattern, config, preference.
+    /// One of: bugfix, decision, policy, architecture, discovery, procedure, pattern, config, preference.
     #[serde(rename = "type", default = "default_observation_type")]
     pub(super) kind: String,
     /// Preferred source for the topic segment.
@@ -185,8 +183,8 @@ pub(super) struct ConsolidateParams {
     /// `supersedes` relation and stops appearing in search and context.
     #[schemars(length(min = 1))]
     pub(super) source_ids: Vec<i64>,
-    /// One of: bugfix, decision, policy, architecture, discovery, pattern,
-    /// config, preference.
+    /// One of: bugfix, decision, policy, architecture, discovery, procedure,
+    /// pattern, config, preference.
     #[serde(rename = "type", default = "default_observation_type")]
     pub(super) kind: String,
     /// Short searchable title for the replacement memory.
@@ -207,8 +205,8 @@ pub(super) struct ConsolidateParams {
 pub(super) struct SearchParams {
     /// Full-text query or an exact topic key containing a slash. At most 8192 bytes; a longer one is refused with `query_too_long`.
     pub(super) query: String,
-    /// One of: bugfix, decision, policy, architecture, discovery, pattern,
-    /// config, preference, or session_summary, which is how a summary is found;
+    /// One of: bugfix, decision, policy, architecture, discovery, procedure,
+    /// pattern, config, preference, or session_summary, which is how a summary is found;
     /// the relaxed stages leave summaries out unless named. Synonyms fold, so
     /// `bug` finds a `bugfix`.
     #[serde(rename = "type")]
@@ -442,7 +440,7 @@ pub(super) struct RecentParams {
     /// a repository has no directory to detect one from.
     pub(super) project: Option<String>,
     /// Only this type: bugfix, decision, policy, architecture, discovery,
-    /// pattern, config, preference, or session_summary, which is left out unless
+    /// procedure, pattern, config, preference, or session_summary, which is left out unless
     /// named.
     #[serde(rename = "type")]
     pub(super) kind: Option<String>,

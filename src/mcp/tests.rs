@@ -11463,7 +11463,15 @@ fn a_search_and_a_fetch_each_leave_their_ids_as_uses() {
     assert_eq!(searched, expected, "{rows:?}");
     assert_eq!(of_kind("fetch"), vec![fetched], "{rows:?}");
     assert!(
-        rows.iter().all(|(session, _, _)| session.is_empty()),
-        "neither call resolves a session: {rows:?}"
+        rows.iter()
+            .filter(|(_, _, kind)| *kind == "search")
+            .all(|(session, _, _)| session.is_empty()),
+        "a search is not tied to a conversation: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .filter(|(_, _, kind)| *kind == "fetch")
+            .all(|(session, _, _)| session == "leteo"),
+        "the fetch is attributed to the live session: {rows:?}"
     );
 }

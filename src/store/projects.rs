@@ -695,25 +695,33 @@ impl Store {
             if !hard_delete && observation.deleted_at.is_some() {
                 continue;
             }
+            let personal = normalize::scope(&observation.scope) == "personal";
+            let was_journaled = if personal {
+                super::wire::observation_was_journaled_tx(&tx, &observation.sync_id)?
+            } else {
+                false
+            };
             if hard_delete {
                 orphan_relations_tx(&tx, &observation.sync_id)?;
                 observations::erase_hard_deleted_observation_tx(&tx, &observation.sync_id)?;
             }
-            enqueue_mutation(
-                &tx,
-                "observation",
-                &observation.sync_id,
-                crate::sync::OP_DELETE,
-                &serde_json::json!({
-                    "sync_id": observation.sync_id,
-                    "session_id": observation.session_id,
-                    "project": observation.project,
-                    "deleted": true,
-                    "deleted_at": deleted_at,
-                    "hard_delete": hard_delete,
-                }),
-                &project,
-            )?;
+            if !personal || was_journaled {
+                enqueue_mutation(
+                    &tx,
+                    "observation",
+                    &observation.sync_id,
+                    crate::sync::OP_DELETE,
+                    &serde_json::json!({
+                        "sync_id": observation.sync_id,
+                        "session_id": observation.session_id,
+                        "project": observation.project,
+                        "deleted": true,
+                        "deleted_at": deleted_at,
+                        "hard_delete": hard_delete || personal,
+                    }),
+                    &project,
+                )?;
+            }
             result.observations_deleted += 1;
         }
         if hard_delete {

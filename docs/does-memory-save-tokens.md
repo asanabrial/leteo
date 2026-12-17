@@ -103,6 +103,47 @@ What is not, and each one matters when reading the two sets side by side:
 
 Twelve runs cost $8.47 in all.
 
+## Cost per correctly solved task
+
+The tables above report individual run tokens, medians and correctness separately. That cannot answer a cheap wrong run: an arm that fails quickly can look cheaper per prompt while solving fewer tasks. `tools/memory-bench/agent_cost.py` is an offline report over a local file of graded runs. It charges provider-reported input plus output tokens for every completed attempt, wrong runs included, and divides that total by correct attempts. No modelled hook or schema charge is added again. Zero correct attempts leaves the cost unavailable (`null` in JSON) with raw token and call totals preserved; percentages against the baseline arm are omitted when either cost is unavailable or the baseline cost is zero.
+
+The input is a JSON object with a `runs` array (or that array alone), one row per arm, task ID and repetition, carrying `arm`, `task`, `repetition`, `family`, `protocol`, `model`, `input_tokens`, `output_tokens`, `correct`, `searches` and `fetches`. Raw prompts and answers are not part of the format. All arms must share the protocol and trial set (task ID and repetition, with one family per task); duplicate arm/task/repetition keys, missing fields, missing or non-boolean grades, and negative or non-integer counts are refused.
+
+`tools/memory-bench/agent_cost_data/example.json` is a synthetic, reproducible example, not a historical relabelling:
+
+```bash
+python3 tools/memory-bench/agent_cost.py \
+    tools/memory-bench/agent_cost_data/example.json --json /tmp/agent-cost-example.json
+```
+
+Its synthetic trials cost 100, 50 and 150 tokens on `with-memory` (two correct of three, so 150 per solved task) and 80, 40 and 60 tokens on `without-memory` (zero correct, so unavailable):
+
+```text
+Agent token cost per correctly solved task — protocol: synthetic-example; models: synthetic-model; baseline: with-memory
+
+Provider-reported input plus output tokens summed over every completed attempt, wrong runs included, divided by correct attempts; no hook or schema charges are added. — means a percentage was omitted because an arm's cost is unavailable or the baseline cost is zero.
+
+Overall:
+  arm                  attempts  hits       input      output       total searches fetches  cost/correct vs baseline
+  with-memory                 3     2         190         110         300        6       3         150.0    baseline
+  without-memory              3     0         115          65         180        6       3   unavailable           —
+
+By task family:
+  arm                 family             attempts  hits       input      output       total searches fetches  cost/correct vs baseline
+  with-memory         debug                     1     1         100          50         150        3       2         150.0    baseline
+  with-memory         lookup                    2     1          90          60         150        3       1         150.0    baseline
+  without-memory      debug                     1     0          40          20          60        3       2   unavailable           —
+  without-memory      lookup                    2     0          75          45         120        3       1   unavailable           —
+
+Per task:
+  arm                 task            family           attempts  hits       input      output       total searches fetches  cost/correct vs baseline
+  with-memory         T1              lookup                  2     1          90          60         150        3       1         150.0    baseline
+  with-memory         T3              debug                   1     1         100          50         150        3       2         150.0    baseline
+  without-memory      T1              lookup                  2     0          75          45         120        3       1   unavailable           —
+  without-memory      T3              debug                   1     0          40          20          60        3       2   unavailable           —
+
+```
+
 ## Six engines, one command
 
 The same day, the same harness, and the question the runs above cannot answer: is any of that Leteo, or is it what any store does? **Thirty-six more runs**: six memory engines, two questions, three runs a cell. The no-memory arm is the one above; it was not run again.

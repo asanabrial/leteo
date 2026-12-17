@@ -19,6 +19,11 @@ store and read what the model would read:
   prompt that has one, the precision of every line named, and the tokens and
   bytes the hint cost.
 
+  Preview follow-up (--preview-followup). A separate synthetic fixture that
+  prices three previews, one preview, titles only and repeated previews omitted,
+  including one real mem_get_observation when a page lacks the target's evidence
+  phrase. It is not part of the session totals.
+
 Nothing here touches the store it is given. Every store is copied into a
 temporary directory with SQLite's backup API first and every engine runs with
 HOME, its data directory and its Claude config pointing inside that directory.
@@ -38,6 +43,7 @@ must not be set beside a tiktoken run.
 """
 
 import argparse
+import copy
 import importlib
 import json
 import math
@@ -775,6 +781,283 @@ def empty_store(work, binary):
     return seed
 
 
+# --- preview follow-up fixture ----------------------------------------------
+
+PREVIEW_FIXTURE_PROJECT = "preview-fixture"
+PREVIEW_ARMS = ("three", "one", "titles", "omit-repeated")
+PREVIEW_FIXTURE_MEMORIES = (
+    {"key": "row-one", "title": "Preview fixture row one",
+     "content": "previewfixture previewphraseone " + "rowone filler " * 60},
+    {"key": "row-two", "title": "Preview fixture row two",
+     "content": "previewfixture previewphrasetwo " + "rowtwo filler " * 60},
+    {"key": "row-three", "title": "Preview fixture row three",
+     "content": "previewfixture " + "padding " * 60 + "latephrasethree " + "rowthree filler " * 24},
+    {"key": "row-four", "title": "Preview fixture row four",
+     "content": "previewfixture previewphrasefour " + "rowfour filler " * 60},
+    {"key": "row-five", "title": "Preview fixture row five",
+     "content": "previewfixture previewphrasefive " + "rowfive filler " * 60},
+    {"key": "unrelated", "title": "Unrelated fixture memory",
+     "content": "otherfixture previewphrasesix " + "unrelated filler " * 60},
+)
+# Every query returns the same ranked page of the five preview fixture memories,
+# so the labels cover a page hit, a second row hidden by one preview, evidence
+# past the 400-byte preview, evidence outside all three previews, a missing
+# target and a repeated target within one simulated session.
+PREVIEW_FIXTURE_LABELS = (
+    {"id": "row-one", "query": "previewfixture", "target": "row-one", "evidence": "previewphraseone"},
+    {"id": "row-two", "query": "previewfixture", "target": "row-two", "evidence": "previewphrasetwo"},
+    {"id": "row-three-late", "query": "previewfixture", "target": "row-three", "evidence": "latephrasethree"},
+    {"id": "row-four", "query": "previewfixture", "target": "row-four", "evidence": "previewphrasefour"},
+    {"id": "row-five", "query": "previewfixture", "target": "row-five", "evidence": "previewphrasefive"},
+    {"id": "missing", "query": "previewfixture", "target": "unrelated", "evidence": "previewphrasesix"},
+    {"id": "repeated-row-one", "query": "previewfixture", "target": "row-one",
+     "evidence": "previewphraseone"},
+)
+
+
+def preview_reply_parts(payload):
+    """Both reply forms with one serializer, so arms differ only in page fields."""
+    return (
+        json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
+        json.dumps(payload, ensure_ascii=False),
+    )
+
+
+def preview_key(payload, row):
+    """What makes an earlier preview reusable: id, project, revision, caveats and text."""
+    return (
+        row.get("id"),
+        row.get("project", payload.get("project")),
+        row.get("revision_count", 1),
+        json.dumps(row.get("caveats", []), sort_keys=True, ensure_ascii=False),
+        row.get("content", ""),
+    )
+
+
+def strip_preview(row):
+    row.pop("content", None)
+    row.pop("content_truncated", None)
+
+
+def arm_page(payload, arm, seen):
+    """Turn a real search page into one arm, holding ranking and metadata fixed.
+
+    `seen` is this simulated session's already-shown preview keys, used only by
+    `omit-repeated`: a preview is omitted only when the same session already
+    showed an identical one for an unchanged id, project, revision and caveats.
+    """
+    page = copy.deepcopy(payload)
+    rows = page.get("results", [])
+    if arm == "three":
+        return page
+    if arm == "titles":
+        for row in rows:
+            strip_preview(row)
+        return page
+    if arm == "one":
+        for index, row in enumerate(rows):
+            if index:
+                strip_preview(row)
+        return page
+    if arm == "omit-repeated":
+        for row in rows:
+            if not row.get("content"):
+                continue
+            key = preview_key(page, row)
+            if key in seen:
+                strip_preview(row)
+            else:
+                seen.add(key)
+        return page
+    raise ValueError(f"unknown preview arm: {arm!r}")
+
+
+def reply_has_evidence(text, structured, evidence):
+    return evidence in text or evidence in structured
+
+
+def run_preview_arm(arm, labels, search, fetch, count):
+    """Replay labelled targets under one arm against real or stub MCP replies.
+
+    Each target requires its literal evidence phrase. A page without the phrase
+    pays one `mem_get_observation` when the target id is present; evidence
+    missing after that fetch is a miss, never a saving.
+    """
+    seen = set()
+    rows = []
+    for label in labels:
+        payload = search(label["query"])
+        page = arm_page(payload, arm, seen)
+        text, structured = preview_reply_parts(page)
+        page_text, page_structured = count(text), count(structured)
+        ids = [row.get("id") for row in page.get("results", [])]
+        fetched = False
+        fetch_text = fetch_structured = 0
+        if reply_has_evidence(text, structured, label["evidence"]):
+            outcome = "page"
+        elif label["target"] in ids:
+            fetched = True
+            ftext, fstructured = fetch(label["target"])
+            fetch_text, fetch_structured = count(ftext), count(fstructured)
+            outcome = "fetch" if reply_has_evidence(ftext, fstructured, label["evidence"]) else "fetch-miss"
+        else:
+            outcome = "missing"
+        rows.append({
+            "id": label["id"],
+            "outcome": outcome,
+            "fetched": fetched,
+            "page_text_cost": page_text,
+            "page_structured_cost": page_structured,
+            "fetch_text_cost": fetch_text,
+            "fetch_structured_cost": fetch_structured,
+            "text_cost": page_text + fetch_text,
+            "structured_cost": page_structured + fetch_structured,
+        })
+    return rows
+
+
+def cost_per_evidence_hit(total, hits):
+    return total / hits if hits else None
+
+
+def summarize_preview_arm(arm, rows):
+    hits = sum(row["outcome"] in ("page", "fetch") for row in rows)
+    page_hits = sum(row["outcome"] == "page" for row in rows)
+    fetch_hits = sum(row["outcome"] == "fetch" for row in rows)
+    page_text_cost = sum(row["page_text_cost"] for row in rows)
+    page_structured_cost = sum(row["page_structured_cost"] for row in rows)
+    text_cost = sum(row["text_cost"] for row in rows)
+    structured_cost = sum(row["structured_cost"] for row in rows)
+    total_cost = text_cost + structured_cost
+    return {
+        "arm": arm,
+        "targets": len(rows),
+        "hits": hits,
+        "page_hits": page_hits,
+        "fetch_hits": fetch_hits,
+        "misses": len(rows) - hits,
+        "extra_calls": sum(row["fetched"] for row in rows),
+        "page_text_cost": page_text_cost,
+        "page_structured_cost": page_structured_cost,
+        "page_total_cost": page_text_cost + page_structured_cost,
+        "text_cost": text_cost,
+        "structured_cost": structured_cost,
+        "total_cost": total_cost,
+        "text_cost_per_hit": cost_per_evidence_hit(text_cost, hits),
+        "structured_cost_per_hit": cost_per_evidence_hit(structured_cost, hits),
+        "total_cost_per_hit": cost_per_evidence_hit(total_cost, hits),
+    }
+
+
+def break_even_fetch_cost(base, arm, field):
+    """Mean cost per extra fetch at which `arm` matches `base`; None with no extra calls."""
+    extra = arm["extra_calls"] - base["extra_calls"]
+    if extra <= 0:
+        return None
+    return (base[f"page_{field}_cost"] - arm[f"page_{field}_cost"]) / extra
+
+
+def preview_report(labels, search, fetch, count, unit, arms=PREVIEW_ARMS):
+    rows = {}
+    for arm in arms:
+        rows[arm] = summarize_preview_arm(arm, run_preview_arm(arm, labels, search, fetch, count))
+    base = rows.get("three")
+    if base:
+        for arm in rows.values():
+            if arm["arm"] == "three":
+                continue
+            for field in ("text", "structured", "total"):
+                arm[f"break_even_fetch_{field}"] = break_even_fetch_cost(base, arm, field)
+    return {"unit": unit, "targets": len(labels), "arms": rows}
+
+
+def format_cost_per_hit(value):
+    return "unavailable (no evidence hits)" if value is None else f"{value:,.1f}"
+
+
+def print_preview_report(report):
+    unit = report["unit"]
+    estimate = " (estimate)" if unit.startswith("~") else ""
+    print(f"\nSynthetic preview follow-up fixture: {report['targets']} labelled targets, unit: {unit}{estimate}\n")
+    print("Each arm replays a real search page with ranking and metadata fixed. A page without the literal "
+          "evidence phrase pays one real mem_get_observation when the target id is present; evidence absent "
+          "after that fetch is a miss. Text and structured reply forms are counted separately, including "
+          "fetches. A replay policy models fetches; it cannot establish how an agent behaves.\n")
+    for arm in report["arms"].values():
+        hits = arm["hits"]
+        print(f"{arm['arm']:13} hits {hits}/{arm['targets']} "
+              f"(page {arm['page_hits']}, fetch {arm['fetch_hits']}), misses {arm['misses']}, "
+              f"extra calls {arm['extra_calls']}")
+        print(f"              text {arm['text_cost']:,}/{hits} = "
+              f"{format_cost_per_hit(arm['text_cost_per_hit'])}; structured {arm['structured_cost']:,}/{hits} = "
+              f"{format_cost_per_hit(arm['structured_cost_per_hit'])}; total {arm['total_cost']:,}/{hits} = "
+              f"{format_cost_per_hit(arm['total_cost_per_hit'])}{estimate}")
+        if "break_even_fetch_total" in arm:
+            if arm["break_even_fetch_total"] is None:
+                print("              break-even mean fetch cost vs three: not applicable (no extra fetches)")
+            else:
+                print(f"              break-even mean fetch cost vs three: text {arm['break_even_fetch_text']:,.1f}, "
+                      f"structured {arm['break_even_fetch_structured']:,.1f}, total "
+                      f"{arm['break_even_fetch_total']:,.1f}{estimate}")
+
+
+def save_preview_fixture(mcp, project):
+    ids = {}
+    for mem in PREVIEW_FIXTURE_MEMORIES:
+        arguments = {"title": mem["title"], "content": mem["content"], "type": "discovery", "project": project}
+        _, structured = call_parts(
+            mcp.request("tools/call", {"name": "mem_save", "arguments": arguments}), "mem_save")
+        ids[mem["key"]] = json.loads(structured)["observation"]["id"]
+    return ids
+
+
+def run_preview_followup(args, count, unit, work):
+    project = PREVIEW_FIXTURE_PROJECT
+    eng = Engine("leteo", args.leteo_bin, empty_store(work, args.leteo_bin), work, project)
+    version = subprocess.run([eng.bin, "--version"], capture_output=True, text=True,
+                             env=eng.env).stdout.strip()
+    mcp = Mcp(eng.mcp_cmd(), eng.cwd, eng.env)
+    try:
+        mcp.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                                   "clientInfo": {"name": "preview-fixture", "version": "0"}})
+        mcp.notify("notifications/initialized")
+        try:
+            ids = save_preview_fixture(mcp, project)
+        except ReplyFailed as failure:
+            sys.exit(f"preview fixture could not write its memories: {failure}")
+        labels = [dict(label, target=ids[label["target"]]) for label in PREVIEW_FIXTURE_LABELS]
+
+        def search(query):
+            try:
+                _, structured = call_parts(
+                    mcp.request("tools/call", {"name": "mem_search",
+                                               "arguments": {"query": query, "limit": 10}}), "mem_search")
+            except ReplyFailed as failure:
+                eng.failures.append(f"leteo: {failure}")
+                return {}
+            return json.loads(structured)
+
+        def fetch(ident):
+            try:
+                return call_parts(
+                    mcp.request("tools/call", {"name": "mem_get_observation", "arguments": {"id": ident}}),
+                    "mem_get_observation")
+            except ReplyFailed as failure:
+                eng.failures.append(f"leteo: {failure}")
+                return "", ""
+
+        report = preview_report(labels, search, fetch, count, unit)
+    finally:
+        mcp.close()
+    eng.refuse_failed_measurement()
+    report["version"] = version
+    print_preview_report(report)
+    print(f"\nleteo version: {version}")
+    if args.json:
+        pathlib.Path(args.json).write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    return report
+
+
 # --- command line -----------------------------------------------------------
 
 def parser():
@@ -810,6 +1093,8 @@ def parser():
     p.add_argument("--fixture-corpus", choices=("comparison", "hint"), default="comparison",
                    help="which corpus --build-fixture writes: the held-out comparison one (labels.example.tsv) "
                         "or the bilingual store the hint is labelled against (labels.hint.tsv)")
+    p.add_argument("--preview-followup", action="store_true",
+                   help="run the separate synthetic preview follow-up fixture and paired report against --leteo-bin")
     p.add_argument("--build-fixture-seed", help=argparse.SUPPRESS)
     return p
 
@@ -827,6 +1112,8 @@ def main(argv=None):
         work = pathlib.Path(w)
         if args.build_fixture:
             return build_fixture(args, work)
+        if args.preview_followup:
+            return run_preview_followup(args, count, unit, work)
         if args.labels:
             return run_labels(args, count, unit, work)
         return run_session(args, count, unit, work)

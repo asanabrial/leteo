@@ -412,5 +412,157 @@ class FailedReply(unittest.TestCase):
         self.assertIn("measurement failed, no result printed", str(caught.exception.code))
 
 
+class PreviewFollowup(unittest.TestCase):
+    """The synthetic preview arms and their follow-up fetch accounting."""
+
+    def page(self, rows):
+        return {"project": "p", "project_source": "dir_basename", "count": len(rows), "results": rows}
+
+    def row(self, ident, content=None, **extra):
+        row = {"id": ident, "type": "discovery", "title": f"row {ident}"}
+        if content is not None:
+            row["content"] = content
+            row["content_truncated"] = True
+        row.update(extra)
+        return row
+
+    def test_hidden_second_row_charges_fetch(self):
+        rows = [self.row(1, "row one body"), self.row(2, "row two only-evidence")]
+        labels = [{"id": "second", "query": "q", "target": 2, "evidence": "only-evidence"}]
+        fetches = []
+
+        def search(_query):
+            return self.page(rows)
+
+        def fetch(ident):
+            fetches.append(ident)
+            text = json.dumps({"observation": {"id": ident, "content": "row two only-evidence"}},
+                              separators=(",", ":"))
+            return text, json.dumps({"observation": {"id": ident, "content": "row two only-evidence"}})
+
+        three = sc.run_preview_arm("three", labels, search, fetch, len)
+        one = sc.run_preview_arm("one", labels, search, fetch, len)
+        self.assertEqual(three[0]["outcome"], "page")
+        self.assertFalse(three[0]["fetched"])
+        self.assertEqual(one[0]["outcome"], "fetch")
+        self.assertTrue(one[0]["fetched"])
+        self.assertEqual(fetches, [2])
+        self.assertEqual(sc.summarize_preview_arm("three", three)["extra_calls"], 0)
+        self.assertEqual(sc.summarize_preview_arm("one", one)["extra_calls"], 1)
+        self.assertEqual(sc.summarize_preview_arm("one", one)["hits"], 1)
+
+    def test_missing_targets_and_evidence_outside_previews(self):
+        rows = [
+            self.row(1, "preview cut before the evidence"),
+            self.row(2, "row two body"),
+            self.row(3, "row three body"),
+            self.row(4),
+        ]
+        labels = [
+            {"id": "late", "query": "q", "target": 1, "evidence": "deep-phrase"},
+            {"id": "outside", "query": "q", "target": 4, "evidence": "row-four-phrase"},
+            {"id": "missing", "query": "q", "target": 99, "evidence": "missing-phrase"},
+            {"id": "empty-fetch", "query": "q", "target": 2, "evidence": "never-present"},
+        ]
+        full = {
+            1: "preview cut before the evidence and deep-phrase later",
+            2: "row two body",
+            4: "row four row-four-phrase body",
+        }
+        fetches = []
+
+        def search(_query):
+            return self.page(rows)
+
+        def fetch(ident):
+            fetches.append(ident)
+            content = full.get(ident, "")
+            text = json.dumps({"observation": {"id": ident, "content": content}}, separators=(",", ":"))
+            return text, json.dumps({"observation": {"id": ident, "content": content}})
+
+        result = sc.run_preview_arm("three", labels, search, fetch, len)
+        self.assertEqual([r["outcome"] for r in result], ["fetch", "fetch", "missing", "fetch-miss"])
+        self.assertEqual(fetches, [1, 4, 2], "a missing target id must not be fetched")
+        arm = sc.summarize_preview_arm("three", result)
+        self.assertEqual((arm["hits"], arm["fetch_hits"], arm["misses"], arm["extra_calls"]), (2, 2, 2, 3))
+
+    def test_omit_repeated_preview_requires_unchanged_identity_and_caveats(self):
+        warning = [{"relation": "superseded_by", "other_id": 8, "other_title": "newer"}]
+        base = self.row(7, "same preview body")
+        seen = set()
+        first = sc.arm_page(self.page([base]), "omit-repeated", seen)
+        repeated = sc.arm_page(self.page([base]), "omit-repeated", seen)
+        self.assertIn("content", first["results"][0])
+        self.assertNotIn("content", repeated["results"][0])
+        for change in ({"revision_count": 2}, {"project": "other"}, {"caveats": warning}):
+            changed_seen = set()
+            sc.arm_page(self.page([base]), "omit-repeated", changed_seen)
+            changed = sc.arm_page(self.page([dict(base, **change)]), "omit-repeated", changed_seen)
+            row = changed["results"][0]
+            self.assertIn("content", row, f"changed {change} must not reuse an earlier preview")
+            if "caveats" in change:
+                self.assertEqual(row["caveats"], warning)
+                self.assertIn("superseded_by", json.dumps(row))
+                self.assertIn("superseded_by", sc.preview_reply_parts(changed)[0])
+
+    def test_report_reports_costs_hits_extra_calls_and_zero_hit_arms(self):
+        rows = [self.row(1, "page has hit-phrase"), self.row(2, "row two fetch-phrase")]
+        labels = [
+            {"id": "page", "query": "q", "target": 1, "evidence": "hit-phrase"},
+            {"id": "fetch", "query": "q", "target": 2, "evidence": "fetch-phrase"},
+        ]
+
+        def search(_query):
+            return self.page(rows)
+
+        def fetch(ident):
+            text = json.dumps({"observation": {"id": ident, "content": "fetch-phrase"}}, separators=(",", ":"))
+            return text, json.dumps({"observation": {"id": ident, "content": "fetch-phrase"}})
+
+        report = sc.preview_report(labels, search, fetch, len, "tokens", arms=("three", "one"))
+        three, one = report["arms"]["three"], report["arms"]["one"]
+        self.assertEqual((three["hits"], three["page_hits"], three["fetch_hits"], three["extra_calls"]),
+                         (2, 2, 0, 0))
+        self.assertEqual((one["hits"], one["page_hits"], one["fetch_hits"], one["extra_calls"]),
+                         (2, 1, 1, 1))
+        self.assertGreater(three["structured_cost"], three["text_cost"])
+        for arm in (three, one):
+            self.assertEqual(arm["total_cost"], arm["text_cost"] + arm["structured_cost"])
+            self.assertEqual(arm["text_cost_per_hit"], arm["text_cost"] / arm["hits"])
+            self.assertEqual(arm["structured_cost_per_hit"], arm["structured_cost"] / arm["hits"])
+            self.assertEqual(arm["total_cost_per_hit"], arm["total_cost"] / arm["hits"])
+        self.assertEqual(one["break_even_fetch_total"],
+                         (three["page_total_cost"] - one["page_total_cost"])
+                         / (one["extra_calls"] - three["extra_calls"]))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sc.print_preview_report(report)
+        self.assertIn("break-even mean fetch cost vs three", buf.getvalue())
+
+        missed = sc.preview_report(
+            [{"id": "missing", "query": "q", "target": 99, "evidence": "nope"}],
+            search, fetch, len, "~tokens (bytes/4, tiktoken not available)", arms=("three",))
+        arm = missed["arms"]["three"]
+        self.assertEqual((arm["hits"], arm["misses"], arm["extra_calls"]), (0, 1, 0))
+        self.assertIsNone(arm["text_cost_per_hit"])
+        self.assertIsNone(arm["structured_cost_per_hit"])
+        self.assertIsNone(arm["total_cost_per_hit"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sc.print_preview_report(missed)
+        self.assertIn("unavailable (no evidence hits)", buf.getvalue())
+        self.assertIn("(estimate)", buf.getvalue())
+
+    def test_fixture_labels_cover_required_cases(self):
+        memories = {m["key"]: m for m in sc.PREVIEW_FIXTURE_MEMORIES}
+        labels = {label["id"]: label for label in sc.PREVIEW_FIXTURE_LABELS}
+        self.assertTrue({"row-one", "row-two", "row-three-late", "row-four", "row-five", "missing"} <= set(labels))
+        for label in labels.values():
+            self.assertIn(label["evidence"], memories[label["target"]]["content"])
+        self.assertGreater(memories["row-three"]["content"].index("latephrasethree"), 400)
+        self.assertNotIn("previewfixture", memories["unrelated"]["content"])
+        self.assertIn("repeated-row-one", labels)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,61 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-17
+
+The agent is asked every ten prompts to look back at what is worth keeping, a
+person's own preferences open every project, and a search preview shows the
+paragraph that matched. There is no schema change: upgrading from 0.7.0 needs
+nothing, and from 0.5.0 the 0.6.0 notes apply. One behaviour changes for
+anybody who replicates to a cloud server: `personal` memories stay on this
+machine.
+
+### Added
+
+- **A review checkpoint every ten prompts.** The prompt hook asks the agent to
+  save what the last stretch taught it and to correct a memory it used that was
+  wrong, naming the memories the session fetched. It is skipped when something
+  was saved since the last one, and the `quiet` voice does not silence it,
+  because it speaks to the model. It costs 485 bytes each time it fires. In the
+  one headless run where it fired, the agent saved nothing after either of its
+  two checkpoints, so it is not yet shown to make an agent save more;
+  `docs/review-checkpoints.md` has both measurements (#747).
+- **A `procedure` memory type**, for the steps that solved something hard. It
+  asks to be reviewed after six months, as a decision does, and `skill`,
+  `workflow`, `runbook` and `howto` fold onto it (#747).
+- **Preferences that belong to the person open every project.** A `preference`
+  saved with `personal` or `global` scope is listed under **About you** in the
+  opening block of every project: ten at most, in a budget of 1,200 bytes of
+  its own. Two that contradict each other are proposed as a conflict even when
+  they were saved in different projects (#747).
+
+### Changed
+
+- **`personal` memories are no longer replicated.** They, their versions and
+  their relations are left out of what is sent to a cloud server. A copy sent
+  by an earlier version stays there until the memory is deleted here, which
+  sends a deletion without its text; moving a replicated memory into `personal`
+  scope does the same (#747).
+- **A search preview shows the paragraph that matched.** The leading rows
+  showed the first 400 bytes of a memory even when the words searched for came
+  later, and the agent paid a second read to find out why the row was there.
+  When one whole paragraph covers more of the query than the opening does, and
+  fits, it is shown instead, between marks that say text was left out (#760).
+- **A title past its review date says so.** The pinned section, the opening
+  index and the per-prompt hint add `[needs_review]` to a memory whose review
+  date has passed; they used to print it like any other (#757).
+
+### Fixed
+
+- **The reminder to save reaches the agent.** It was sent in a field Claude
+  Code shows to the person and not to the model, and that the OpenCode and Pi
+  plugins do not read. It now travels with the context every client passes on,
+  and takes the place of the memory hint on that prompt (#748).
+- **The fallback search no longer drops a memory that shares a content word
+  with the question.** A memory ranked inside the sample by the whole question
+  was lost when its content words alone ranked it just outside. hit@1 and MRR
+  did not change on either benchmark corpus (#755).
+
 ## [0.7.0] - 2026-12-11
 
 The admin tool table can read and change settings and page through recent

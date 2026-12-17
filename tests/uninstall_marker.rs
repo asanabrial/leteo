@@ -13,6 +13,25 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Held by every test here that copies the binary and runs the copy, from
+/// before the copy until the test ends.
+///
+/// A process started while another thread is still copying inherits the
+/// descriptor that copy is written through, and keeps it until its own `exec`.
+/// Linux refuses to run a file open for writing, so the other test failed with
+/// `Text file busy` and left `main` red (#773). Threads doing only those two
+/// steps on arm64 Linux hit it 18 times in 138,000 runs, and never in as many
+/// with one mutex across both. The lock has to cover the runs as well as the
+/// copy: it is the other test's process that inherits the descriptor.
+static COPIED_BINARY: Mutex<()> = Mutex::new(());
+
+/// A poisoned lock is taken anyway: it guards no data, and a test that failed
+/// must not take the other one down with it.
+fn hold_copied_binary() -> MutexGuard<'static, ()> {
+    COPIED_BINARY.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn marker_lines_in(script: &str) -> Vec<String> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -98,6 +117,7 @@ fn the_uninstallers_recognise_a_line_of_the_report_the_binary_prints() {
 /// away.
 #[test]
 fn the_binary_prints_the_marker_when_it_removes_and_not_when_it_previews() {
+    let _held = hold_copied_binary();
     let temp = tempfile::tempdir().expect("a temporary directory");
     let home = temp.path().join("home");
     let data = temp.path().join("data");
@@ -167,6 +187,7 @@ fn the_binary_prints_the_marker_when_it_removes_and_not_when_it_previews() {
 /// person and a script are given.
 #[test]
 fn a_package_managers_binary_is_left_and_the_report_names_the_command() {
+    let _held = hold_copied_binary();
     let temp = tempfile::tempdir().expect("a temporary directory");
     let home = temp.path().join("home");
     let data = temp.path().join("data");

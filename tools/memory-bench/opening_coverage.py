@@ -18,6 +18,12 @@ own: it removes observations and relations that did not exist yet, newest first
 over one working copy, but not sessions, prompts or a session's summary column.
 The memory list is cut correctly, which is what coverage scores; section sizes
 are reported separately so the difference is visible rather than folded in.
+
+The per-prompt rows keep their prompt-time choices for the original report. A
+paired session view additionally freezes every alternative at the session's
+first prompt, charges each opening once per session, and compares later-prompt
+targets against the observed opening and the alternatives on the same rows,
+reporting retained, lost, gained and missed counts by project.
 """
 
 import argparse
@@ -51,6 +57,12 @@ TITLE_CHARS = 140
 # cannot be requested, so the first-prompt alternative is measured at the
 # largest page the tool can answer.
 FIRST_PROMPT_LIMIT = 20
+SESSION_CHOICES = (
+    ("thirty", "v1"),
+    ("ten", "v2"),
+    ("pinned_last_session", "v3"),
+    ("first_prompt", "v4"),
+)
 RECENCY = (10, 20, 30, 50, 80)
 # `created_at` is a canonical `YYYY-MM-DD HH:MM:SS` string and every query here
 # compares it lexically, so these sort after any real value. They are sentinels,
@@ -476,6 +488,16 @@ def measure(sample, sessions, observations, block_of, target_of):
                 ]
             )
         )
+    # Freeze each session's choices at its first prompt's cut. The per-prompt
+    # fields above stay prompt-time for the old report; these frozen copies are
+    # what a session actually received, so a later memory cannot enter them.
+    first_rows = {}
+    for row in sorted(rows, key=lambda row: (row["created_at"], row["prompt_id"])):
+        first_rows.setdefault((row["project"], row["session_id"]), row)
+    for row in rows:
+        first = first_rows.get((row["project"], row["session_id"]))
+        if first is not None:
+            row["frozen"] = {name: list(first[field]) for name, field in SESSION_CHOICES}
     return rows
 
 
@@ -496,6 +518,141 @@ def check_invariants(rows):
             raise SystemExit(f"the newest ten disagree on bytes at prompt {row.get('prompt_id')}")
         if row["v4_unknown"] and (row["v4"] or row["v4_bytes"]):
             raise SystemExit(f"an unmeasured first prompt carries a claim at prompt {row.get('prompt_id')}")
+
+
+def _session_groups(rows):
+    """The rows of each session, earliest prompt first and sessions sorted."""
+    groups = {}
+    for index, row in enumerate(rows):
+        key = (row.get("project", ""), row.get("session_id"))
+        groups.setdefault(key, []).append((index, row))
+    ordered = []
+    for members in groups.values():
+        members.sort(key=lambda pair: (
+            pair[1].get("created_at", "") if isinstance(pair[1].get("created_at"), str) else "",
+            pair[1].get("prompt_id") if isinstance(pair[1].get("prompt_id"), int) else pair[0],
+            pair[0],
+        ))
+        ordered.append([row for _, row in members])
+    ordered.sort(key=lambda group: (str(group[0].get("project", "")), str(group[0].get("session_id", ""))))
+    return ordered
+
+
+def _mean_or_none(values):
+    values = list(values)
+    return round(statistics.mean(values), 1) if values else None
+
+
+def session_view(rows):
+    """Paired per-session view: choices frozen at the first prompt, paid once.
+
+    Coverage uses later prompts only (the first prompt's own search target is a
+    self-match for the first-prompt choice).  Empties, search errors and
+    sessions whose first search failed are counted separately; unknown rows are
+    excluded from the first-prompt denominator, never counted as misses.
+    """
+    groups = _session_groups(rows)
+    later = scored = empty = errors = 0
+    first_known = first_unknown = 0
+    known_sessions = unknown_sessions = 0
+    single_prompt = 0
+    hits = {name: 0 for name, _ in SESSION_CHOICES}
+    denominators = {name: 0 for name, _ in SESSION_CHOICES}
+    pairs = {
+        name: {"rows": 0, "retained": 0, "lost": 0, "gained": 0, "missed": 0}
+        for name, _ in SESSION_CHOICES
+    }
+    session_bytes = {
+        "thirty_whole": [], "thirty_titles": [], "thirty_also": [],
+        "thirty_verdict": [], "thirty_directive": [],
+        "ten": [], "pinned_last_session": [], "first_prompt": [],
+    }
+    for group in groups:
+        anchor, rest = group[0], group[1:]
+        if not rest:
+            single_prompt += 1
+        session_bytes["thirty_whole"].append(anchor.get("v1_whole", 0))
+        session_bytes["thirty_titles"].append(anchor.get("v1_titles_bytes", 0))
+        session_bytes["thirty_also"].append(anchor.get("also_bytes", 0))
+        session_bytes["thirty_verdict"].append(anchor.get("verdict_bytes", 0))
+        session_bytes["thirty_directive"].append(anchor.get("directive_bytes", 0))
+        session_bytes["ten"].append(anchor.get("v2_bytes", 0))
+        session_bytes["pinned_last_session"].append(anchor.get("v3_bytes", 0))
+        if anchor.get("v4_unknown", False):
+            unknown_sessions += 1
+        else:
+            known_sessions += 1
+            session_bytes["first_prompt"].append(anchor.get("v4_bytes", 0))
+        anchor_choices = {
+            name: list(anchor[field]) for name, field in SESSION_CHOICES
+        }
+        later += len(rest)
+        for row in rest:
+            target = row.get("target")
+            if row.get("search_error") is not None:
+                errors += 1
+                continue
+            if target is None:
+                empty += 1
+                continue
+            scored += 1
+            unknown = bool(row.get("v4_unknown", False))
+            if unknown:
+                first_unknown += 1
+            else:
+                first_known += 1
+            stored = row.get("frozen")
+            choices = stored if isinstance(stored, dict) and all(
+                name in stored for name, _ in SESSION_CHOICES
+            ) else anchor_choices
+            for name in ("thirty", "ten", "pinned_last_session"):
+                denominators[name] += 1
+                if target in choices[name]:
+                    hits[name] += 1
+            if not unknown:
+                denominators["first_prompt"] += 1
+                if target in choices["first_prompt"]:
+                    hits["first_prompt"] += 1
+            base = target in choices["thirty"]
+            for name in ("thirty", "ten", "pinned_last_session", "first_prompt"):
+                if name == "first_prompt" and unknown:
+                    continue
+                candidate = target in choices[name]
+                pair = pairs[name]
+                pair["rows"] += 1
+                if base and candidate:
+                    pair["retained"] += 1
+                elif base:
+                    pair["lost"] += 1
+                elif candidate:
+                    pair["gained"] += 1
+                else:
+                    pair["missed"] += 1
+    coverage = {
+        name: hits[name] / denominators[name] if denominators[name] else None
+        for name, _ in SESSION_CHOICES
+    }
+    costs = {
+        name: _mean_or_none(values) if name == "first_prompt" else mean(values)
+        for name, values in session_bytes.items()
+    }
+    return {
+        "sessions": len(groups),
+        "single_prompt_sessions": single_prompt,
+        "later": later,
+        "scored": scored,
+        "empty": empty,
+        "errors": errors,
+        "first_prompt_known": first_known,
+        "first_prompt_unknown": first_unknown,
+        "first_prompt_known_sessions": known_sessions,
+        "first_prompt_unknown_sessions": unknown_sessions,
+        "targets": hits,
+        "denominators": denominators,
+        "coverage": coverage,
+        "pairs": pairs,
+        "bytes": costs,
+    }
 
 
 def summarise(rows):
@@ -553,6 +710,7 @@ def summarise(rows):
         "pinned_last_session": sum(row["target"] in row["v3"] for row in nonfirst),
         "first_prompt": sum(row["target"] in row["v4"] for row in nonfirst_known),
     }
+    summary["session_view"] = session_view(rows)
     return summary
 
 
@@ -775,6 +933,42 @@ def print_report(report):
     for count, numbers in overall["recency"].items():
         print(f"  {count:>7}{percent(numbers['hits'] / overall['scored'] if overall['scored'] else None):>10}"
               f"{numbers['bytes']:>10,.0f}")
+    print(
+        "\nSession-paired view — choices frozen at each session's first prompt and charged once per session.\n"
+        "First prompt excluded from coverage; empty and errored searches have no target and are excluded "
+        "from denominators; unknown first searches are excluded from the 1st-prompt denominator, never "
+        "counted as misses. — means a zero denominator."
+    )
+    print(f"  {'':<24}{'sess':>5}{'later':>6}{'scored':>7}{'empty':>6}{'err':>5}{'unk':>5}{'known':>6}"
+          f"{'30':>7}{'10':>7}{'pin+lst':>8}{'1st':>7}")
+    cohorts = [("overall", overall), *report["by_project"].items()]
+    for label, summary in cohorts:
+        sv = summary["session_view"]
+        print(f"  {label:<24}{sv['sessions']:>5}{sv['later']:>6}{sv['scored']:>7}"
+              f"{sv['empty']:>6}{sv['errors']:>5}{sv['first_prompt_unknown']:>5}"
+              f"{sv['first_prompt_known']:>6}"
+              f"{percent(sv['coverage']['thirty']):>7}{percent(sv['coverage']['ten']):>7}"
+              f"{percent(sv['coverage']['pinned_last_session']):>8}"
+              f"{percent(sv['coverage']['first_prompt']):>7}")
+    print("\n  Paired counts against the observed opening on those same eligible rows:")
+    print(f"  {'':<24}{'choice':<18}{'rows':>6}{'retained':>9}{'lost':>6}{'gained':>7}{'missed':>7}")
+    display = {"thirty": "observed opening", "ten": "newest ten",
+               "pinned_last_session": "pinned+last", "first_prompt": "first prompt"}
+    for label, summary in cohorts:
+        sv = summary["session_view"]
+        for name, _ in SESSION_CHOICES:
+            pair = sv["pairs"][name]
+            print(f"  {label:<24}{display[name]:<18}{pair['rows']:>6}{pair['retained']:>9}"
+                  f"{pair['lost']:>6}{pair['gained']:>7}{pair['missed']:>7}")
+    print("\n  Title bytes per session, charged once (whole block separate from titles):")
+    print(f"  {'':<24}{'sess':>5}{'B30blk':>8}{'B30ttl':>8}{'B10':>7}{'Bpin':>7}{'B1st':>7}{'unk_sess':>9}")
+    for label, summary in cohorts:
+        sv = summary["session_view"]
+        b = sv["bytes"]
+        first = "—" if b["first_prompt"] is None else f"{b['first_prompt']:,.0f}"
+        print(f"  {label:<24}{sv['sessions']:>5}{b['thirty_whole']:>8,.0f}{b['thirty_titles']:>8,.0f}"
+              f"{b['ten']:>7,.0f}{b['pinned_last_session']:>7,.0f}{first:>7}"
+              f"{sv['first_prompt_unknown_sessions']:>9}")
     print(
         "\nThe cut removes observations and relations only, so the sessions, prompts and "
         "verdict sections of the prompt-time block may carry later rows; the memory list "

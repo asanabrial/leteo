@@ -19,6 +19,10 @@ store and read what the model would read:
   prompt that has one, the precision of every line named, and the tokens and
   bytes the hint cost.
 
+  Paired report (--compare BEFORE.json AFTER.json). Compares two labelled
+  replay JSON results by prompt ID and reports gains and losses separately,
+  with counts and cost differences only -- never prompts or memory content.
+
   Preview follow-up (--preview-followup). A separate synthetic fixture that
   prices three previews, one preview, titles only and repeated previews omitted,
   including one real mem_get_observation when a page lacks the target's evidence
@@ -44,6 +48,7 @@ must not be set beside a tiktoken run.
 
 import argparse
 import copy
+import hashlib
 import importlib
 import json
 import math
@@ -632,6 +637,15 @@ def cut_store_to(db, t):
 
 NAMED = re.compile(r"^- #(\d+) ", re.M)
 
+INPUT_FIELDS = ("id", "created_at", "project", "source", "prompt", "label", "best")
+
+
+def input_digest(item):
+    """A stable digest of the labelled-case fields that produced a replay item."""
+    original = {key: item.get(key) for key in INPUT_FIELDS}
+    payload = json.dumps(original, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
 
 def replay(eng, items, count):
     """Run the prompt hook once per item, a fresh session each time.
@@ -649,7 +663,8 @@ def replay(eng, items, count):
         eng.cwd.mkdir(parents=True, exist_ok=True)
         so, se, rc, ms = eng.hook("prompt", str(uuid.uuid4()), prompt=it["prompt"], permission_mode="default")
         vis = visible_hook_text(so)
-        res.append({**{k: it[k] for k in ("id", "label", "best", "source")}, "rc": rc,
+        res.append({**{k: it[k] for k in ("id", "label", "best", "source")},
+                    "input_digest": input_digest(it), "rc": rc,
                     "injected": [int(x) for x in NAMED.findall(vis)], "tokens": count(vis),
                     "bytes": len(vis.encode("utf-8")), "ms": ms, "visible": vis})
     return res
@@ -713,6 +728,182 @@ def run_labels(args, count, unit, work):
     if args.json:
         pathlib.Path(args.json).write_text(json.dumps({"unit": unit, "score": s, "items": res}, indent=2, ensure_ascii=False))
     return s
+
+
+# --- paired labelled replays ------------------------------------------------
+
+class ReplayError(ValueError):
+    """A replay result that cannot be compared safely."""
+
+
+_OUTCOME_RANK = {
+    ("neutral", "silent"): 0, ("neutral", "spoke"): 1,
+    ("related", "correct"): 0, ("related", "silent"): 1, ("related", "wrong"): 2,
+}
+_ITEM_FIELDS = ("id", "label", "best", "source", "rc", "injected", "tokens", "bytes")
+
+
+def _checked_cases(report, side):
+    if not isinstance(report, dict):
+        raise ReplayError(f"{side} replay is not a JSON object")
+    for field in ("unit", "score", "items"):
+        if field not in report:
+            raise ReplayError(f"{side} replay is incomplete: missing {field}")
+    if not isinstance(report["unit"], str) or not report["unit"]:
+        raise ReplayError(f"{side} replay has no unit")
+    if not isinstance(report["score"], dict) or "hook_failures" not in report["score"]:
+        raise ReplayError(f"{side} replay score is incomplete")
+    if report["score"]["hook_failures"] != 0:
+        raise ReplayError(f"{side} replay recorded {report['score']['hook_failures']} failed hook runs")
+    if not isinstance(report["items"], list) or not report["items"]:
+        raise ReplayError(f"{side} replay has no cases")
+    cases = {}
+    for item in report["items"]:
+        if not isinstance(item, dict):
+            raise ReplayError(f"{side} replay has a non-object case")
+        case_id = item.get("id")
+        for field in _ITEM_FIELDS:
+            if field not in item:
+                label = f"case {case_id!r} " if isinstance(case_id, str) and case_id else "a case "
+                raise ReplayError(f"{side} replay is incomplete: {label}is missing {field}")
+        if not isinstance(case_id, str) or not case_id:
+            raise ReplayError(f"{side} replay has a case without a string id")
+        if case_id in cases:
+            raise ReplayError(f"{side} replay has duplicate case id {case_id!r}")
+        digest = item.get("input_digest")
+        if not isinstance(digest, str) or not digest:
+            raise ReplayError(f"{side} replay case {case_id!r} lacks an input_digest; run a new --labels replay")
+        if item["label"] not in ("neutral", "related"):
+            raise ReplayError(f"{side} replay case {case_id!r} has unknown label {item['label']!r}")
+        if not isinstance(item["source"], str):
+            raise ReplayError(f"{side} replay case {case_id!r} has an invalid source")
+        for field in ("best", "injected"):
+            if not isinstance(item[field], list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) for x in item[field]):
+                raise ReplayError(f"{side} replay case {case_id!r} has an invalid {field}")
+        for field in ("tokens", "bytes"):
+            if not isinstance(item[field], int) or isinstance(item[field], bool) or item[field] < 0:
+                raise ReplayError(f"{side} replay case {case_id!r} has an invalid {field}")
+        if not isinstance(item["rc"], int) or isinstance(item["rc"], bool):
+            raise ReplayError(f"{side} replay case {case_id!r} has an invalid rc")
+        if item["rc"] != 0:
+            raise ReplayError(f"{side} replay case {case_id!r} exited {item['rc']}; failed hook runs cannot be compared")
+        cases[case_id] = item
+    return cases
+
+
+def case_outcome(item):
+    """What a replay case did: silent/spoke on neutral; correct/wrong/silent on related."""
+    injected = set(item["injected"])
+    if item["label"] == "neutral":
+        return "spoke" if injected else "silent"
+    if not injected:
+        return "silent"
+    return "correct" if injected & set(item["best"]) else "wrong"
+
+
+def _outcome_counts(cases):
+    counts = {"neutral_silent": 0, "neutral_spoke": 0,
+              "related_correct": 0, "related_wrong": 0, "related_silent": 0}
+    for item in cases.values():
+        counts[f"{item['label']}_{case_outcome(item)}"] += 1
+    return counts
+
+
+def _replay_costs(cases):
+    neutral = [item for item in cases.values() if item["label"] == "neutral"]
+    return {
+        "tokens_total": sum(item["tokens"] for item in cases.values()),
+        "tokens_neutral": sum(item["tokens"] for item in neutral),
+        "bytes_total": sum(item["bytes"] for item in cases.values()),
+        "bytes_neutral": sum(item["bytes"] for item in neutral),
+    }
+
+
+def compare_replays(before, after):
+    """Compare two labelled replay results by case ID, refusing non-identical inputs."""
+    left = _checked_cases(before, "before")
+    right = _checked_cases(after, "after")
+    if before["unit"] != after["unit"]:
+        raise ReplayError(f"replays have incompatible units: {before['unit']!r} and {after['unit']!r}")
+    if set(left) != set(right):
+        missing = sorted(set(left) - set(right))
+        extra = sorted(set(right) - set(left))
+        detail = []
+        if missing:
+            detail.append("missing " + ", ".join(repr(case_id) for case_id in missing))
+        if extra:
+            detail.append("extra " + ", ".join(repr(case_id) for case_id in extra))
+        raise ReplayError("replays have different case sets: " + "; ".join(detail))
+    gains, losses = [], []
+    for case_id in sorted(left):
+        old, new = left[case_id], right[case_id]
+        for field, name in (("label", "label"), ("best", "expected ids"), ("source", "source")):
+            if old[field] != new[field]:
+                raise ReplayError(f"case {case_id!r} changed its {name}")
+        if old["input_digest"] != new["input_digest"]:
+            raise ReplayError(f"case {case_id!r} changed its input fields at the same id; run both replays on the same labels")
+        old_outcome, new_outcome = case_outcome(old), case_outcome(new)
+        if old_outcome == new_outcome:
+            continue
+        change = {"id": case_id, "label": old["label"], "from": old_outcome, "to": new_outcome}
+        if _OUTCOME_RANK[(old["label"], new_outcome)] < _OUTCOME_RANK[(old["label"], old_outcome)]:
+            gains.append(change)
+        else:
+            losses.append(change)
+    old_costs, new_costs = _replay_costs(left), _replay_costs(right)
+    return {
+        "unit": before["unit"],
+        "cases": len(left),
+        "counts": {"before": _outcome_counts(left), "after": _outcome_counts(right)},
+        "gains": gains,
+        "losses": losses,
+        "unchanged": len(left) - len(gains) - len(losses),
+        "cost": {key: {"before": old_costs[key], "after": new_costs[key],
+                       "delta": new_costs[key] - old_costs[key]} for key in old_costs},
+    }
+
+
+def print_paired_report(report):
+    print(f"\nPaired labelled replays: {report['cases']} identical cases, unit: {report['unit']}\n")
+    for side in ("before", "after"):
+        counts = report["counts"][side]
+        print(f"{side:6} neutral: {counts['neutral_silent']} silent, {counts['neutral_spoke']} spoke; "
+              f"related: {counts['related_correct']} correct, {counts['related_wrong']} wrong, "
+              f"{counts['related_silent']} silent")
+    if not report["gains"] and not report["losses"]:
+        print("no changed cases")
+    else:
+        print(f"gains: {len(report['gains'])}")
+        for change in report["gains"]:
+            print(f"  {change['id']}  {change['label']}: {change['from']} -> {change['to']}")
+        print(f"losses: {len(report['losses'])}")
+        for change in report["losses"]:
+            print(f"  {change['id']}  {change['label']}: {change['from']} -> {change['to']}")
+    print(f"unchanged: {report['unchanged']}")
+    print("cost differences:")
+    for key in ("tokens_total", "tokens_neutral", "bytes_total", "bytes_neutral"):
+        cost = report["cost"][key]
+        print(f"  {key}: {cost['before']} -> {cost['after']} ({cost['delta']:+d})")
+
+
+def run_compare(args):
+    reports = []
+    for side, path in zip(("before", "after"), args.compare):
+        try:
+            reports.append(json.loads(pathlib.Path(path).read_text(encoding="utf-8")))
+        except (OSError, UnicodeDecodeError) as error:
+            sys.exit(f"session_cost: cannot read {side} replay {path}: {error}")
+        except json.JSONDecodeError as error:
+            sys.exit(f"session_cost: {side} replay {path} is not valid JSON: {error}")
+    try:
+        report = compare_replays(*reports)
+    except ReplayError as error:
+        sys.exit(f"session_cost: {error}")
+    print_paired_report(report)
+    if args.json:
+        pathlib.Path(args.json).write_text(json.dumps(report, indent=2, ensure_ascii=False))
+    return report
 
 
 # --- fixture ----------------------------------------------------------------
@@ -1110,6 +1301,8 @@ def parser():
                         "or the bilingual store the hint is labelled against (labels.hint.tsv)")
     p.add_argument("--preview-followup", action="store_true",
                    help="run the separate synthetic preview follow-up fixture and paired report against --leteo-bin")
+    p.add_argument("--compare", nargs=2, metavar=("BEFORE", "AFTER"),
+                   help="compare two --labels replay JSON results by case ID and report gains and losses")
     p.add_argument("--build-fixture-seed", help=argparse.SUPPRESS)
     return p
 
@@ -1122,6 +1315,8 @@ def main(argv=None):
         value = getattr(args, name)
         if os.sep in value:
             setattr(args, name, str(pathlib.Path(value).resolve()))
+    if args.compare:
+        return run_compare(args)
     count, unit = make_counter()
     with tempfile.TemporaryDirectory(prefix="sc-", dir=args.workdir) as w:
         work = pathlib.Path(w)

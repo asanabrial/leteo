@@ -182,13 +182,65 @@ pub const MAX_QUERY_BYTES: usize = 8192;
 /// '')` where `Narrowing` writes `project =` was measured for an afternoon
 /// before anybody noticed the product never issues it.
 pub fn matching_observations_sql(index: &str, weights: &str) -> String {
+    matching_observations_statement(index, weights, "\n         ORDER BY rank LIMIT ?5")
+}
+
+/// The `SELECT`, `FROM` and visibility filters every ranking statement shares.
+///
+/// The membership check in `nearest_observations` has to apply exactly the
+/// same narrowing as the ranking it refines, or a candidate the full query was
+/// allowed to score could disappear from the content predicate for a filter
+/// reason rather than a word reason.
+fn matching_observations_statement(index: &str, weights: &str, tail: &str) -> String {
     let visible = visible_observations(2, 3, 4);
     format!(
         "SELECT o.id, o.type, bm25({index}, {weights}) AS rank
          FROM {index} fts CROSS JOIN observations o ON o.id = fts.rowid
-         WHERE {index} MATCH ?1 AND {visible}
-         ORDER BY rank LIMIT ?5"
+         WHERE {index} MATCH ?1 AND {visible}{tail}"
     )
+}
+
+/// The same ranking restricted to a bounded set of already-ranked ids, with no
+/// limit of its own.
+///
+/// The limit must not run over the content query's own ranking: a memory the
+/// full query put inside its sample can sit below the content sample's cutoff
+/// and still share a content word with the question. Restricting by the bound
+/// ids before reading rows asks the content question of exactly the candidates
+/// the full query is already judging.
+fn matching_observations_within_sql(index: &str, weights: &str, bound: usize) -> String {
+    let placeholders = (0..bound)
+        .map(|offset| format!("?{}", offset + 5))
+        .collect::<Vec<_>>()
+        .join(", ");
+    matching_observations_statement(
+        index,
+        weights,
+        &format!("\n           AND o.id IN ({placeholders})"),
+    )
+}
+
+fn narrowed_fts(fts: &str, options: &SearchOptions) -> String {
+    options
+        .project
+        .as_deref()
+        .and_then(|project| normalize::fts_within_project(fts, project))
+        .unwrap_or_else(|| fts.to_owned())
+}
+
+fn snowball_query(terms: &[String], any: bool, language: crate::settings::Interface) -> String {
+    let stemmed: Vec<String> = terms
+        .iter()
+        .map(|term| {
+            let stems = crate::stemming::stem_text(&normalize::unquote_fts_term(term), language);
+            if stems.is_empty() {
+                term.clone()
+            } else {
+                normalize::quote_fts_term(&stems)
+            }
+        })
+        .collect();
+    normalize::fts_join(&stemmed, any)
 }
 
 /// Which memories a search may return at all, as a `WHERE` fragment over `o`.
@@ -1201,19 +1253,7 @@ impl Store {
     ) -> Vec<Candidate> {
         let mut best: BTreeMap<i64, Candidate> = BTreeMap::new();
         for language in self.snowball_languages() {
-            let stemmed: Vec<String> = terms
-                .iter()
-                .map(|term| {
-                    let stems =
-                        crate::stemming::stem_text(&normalize::unquote_fts_term(term), language);
-                    if stems.is_empty() {
-                        term.clone()
-                    } else {
-                        normalize::quote_fts_term(&stems)
-                    }
-                })
-                .collect();
-            let fts = normalize::fts_join(&stemmed, any);
+            let fts = snowball_query(terms, any, language);
             match self.matching_observations(FTS_SNOWBALL, &fts, options, limit, partial) {
                 Ok(found) => {
                     for candidate in found {
@@ -1278,6 +1318,70 @@ impl Store {
     ///
     /// The floor is `FALLBACK_RECALL_MARGIN`, looser than the hint's: somebody
     /// asked, and every stricter stage has already found nothing.
+    fn matching_observations_within(
+        &self,
+        index: &str,
+        fts: &str,
+        options: &SearchOptions,
+        ids: &[i64],
+    ) -> Result<Vec<i64>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let fts = narrowed_fts(fts, options);
+        let mut statement = self.connection.prepare(&matching_observations_within_sql(
+            index,
+            BM25_WEIGHTS,
+            ids.len(),
+        ))?;
+        let mut values: Vec<rusqlite::types::Value> = vec![
+            fts.into(),
+            options.kind.clone().into(),
+            options.project.clone().into(),
+            options.scope.clone().into(),
+        ];
+        values.extend(ids.iter().copied().map(rusqlite::types::Value::from));
+        let rows = statement.query_map(rusqlite::params_from_iter(values), |row| {
+            row.get::<_, i64>("id")
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)
+    }
+
+    /// Which candidates match at least one content word of the question.
+    ///
+    /// The full query already put these ids inside its own sample. Asking the
+    /// content words of that same bounded set, rather than intersecting a
+    /// second independently capped ranking, keeps a candidate whose content
+    /// rank sits below the cutoff. Porter and every enabled Snowball language
+    /// are consulted here for the same reason the ranking reads them both.
+    fn content_members(
+        &self,
+        content: &[String],
+        options: &SearchOptions,
+        candidates: &[Candidate],
+    ) -> Result<std::collections::HashSet<i64>, StoreError> {
+        let ids: Vec<i64> = candidates.iter().map(|candidate| candidate.id).collect();
+        if ids.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let fts = normalize::fts_join(content, true);
+        let mut held: std::collections::HashSet<i64> = self
+            .matching_observations_within(FTS_STEMMED, &fts, options, &ids)?
+            .into_iter()
+            .collect();
+        for language in self.snowball_languages() {
+            let fts = snowball_query(content, true, language);
+            match self.matching_observations_within(FTS_SNOWBALL, &fts, options, &ids) {
+                Ok(found) => held.extend(found),
+                Err(error) => {
+                    tracing::debug!(%error, "the Snowball index is unreadable; searching without it");
+                }
+            }
+        }
+        Ok(held)
+    }
+
     fn nearest_observations(
         &self,
         query: &str,
@@ -1302,13 +1406,9 @@ impl Store {
         // questions the raw ranking answered first were reordered by a term set
         // that no longer contained the words holding the distribution up.
         let ranked = normalize::fts_terms(query);
-        let allowed: Vec<i64> = self
-            .stemmed_candidates(&content, true, options, RECALL_SAMPLE)?
-            .into_iter()
-            .map(|candidate| candidate.id)
-            .collect();
         let mut candidates = self.stemmed_candidates(&ranked, true, options, RECALL_SAMPLE)?;
-        candidates.retain(|candidate| allowed.contains(&candidate.id));
+        let held = self.content_members(&content, options, &candidates)?;
+        candidates.retain(|candidate| held.contains(&candidate.id));
         if excludes_summaries(options) {
             candidates.retain(|candidate| candidate.kind != crate::memory::model::SESSION_SUMMARY);
         }
@@ -1627,11 +1727,7 @@ impl Store {
         // Narrowed to the project inside the index when one was named, and not
         // only in the `WHERE` afterwards: see `normalize::fts_within_project`.
         // The SQL condition below stays and is what actually decides.
-        let fts = options
-            .project
-            .as_deref()
-            .and_then(|project| normalize::fts_within_project(fts, project))
-            .unwrap_or_else(|| fts.to_owned());
+        let fts = narrowed_fts(fts, options);
         let mut statement = self
             .connection
             .prepare(&matching_observations_sql(index, BM25_WEIGHTS))?;
@@ -2134,5 +2230,209 @@ mod cap_tests {
         // The empty-answer path is not capped at all: the list is what the floor
         // left, however long.
         assert_eq!(cap_for_merge(candidates(cap + 1), false).len(), cap + 1);
+    }
+}
+
+#[cfg(test)]
+mod content_boundary_tests {
+    use super::*;
+    use crate::memory::model::AddObservation;
+
+    fn add(store: &mut Store, session: &str, project: &str, title: &str, content: &str) -> i64 {
+        store
+            .add_observation(AddObservation {
+                session_id: session.to_owned(),
+                kind: "discovery".to_owned(),
+                title: title.to_owned(),
+                content: content.to_owned(),
+                tool_name: None,
+                project: Some(project.to_owned()),
+                scope: "project".to_owned(),
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation
+            .id
+    }
+
+    fn temp_store(name: &str) -> (tempfile::TempDir, Store) {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(StoreConfig::new(temp.path().join(name))).unwrap();
+        (temp, store)
+    }
+
+    #[test]
+    fn content_membership_survives_sample_cutoff() {
+        let (_temp, mut store) = temp_store("cutoff.db");
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        for (term, start) in [("alpha", 0), ("beta", 8), ("gamma", 16)] {
+            for index in start..start + 8 {
+                add(&mut store, "s1", "leteo", &format!("{term} {index}"), term);
+            }
+        }
+        let target = add(&mut store, "s1", "leteo", "The note", "alpha");
+        let function_only = add(&mut store, "s1", "leteo", "The reminder", "the");
+
+        let query = "alpha beta gamma the";
+        let options = SearchOptions {
+            project: Some("leteo".to_owned()),
+            ..SearchOptions::default()
+        };
+        let ranked = normalize::fts_terms(query);
+        let content = normalize::content_terms(query);
+        assert_eq!(content.len(), 3, "{content:?}");
+
+        let full = store
+            .stemmed_candidates(&ranked, true, &options, RECALL_SAMPLE)
+            .unwrap();
+        let content_sample = store
+            .stemmed_candidates(&content, true, &options, RECALL_SAMPLE)
+            .unwrap();
+        let content_wider = store
+            .stemmed_candidates(&content, true, &options, RECALL_SAMPLE + 1)
+            .unwrap();
+        let full_rank = full
+            .iter()
+            .position(|candidate| candidate.id == target)
+            .expect("the target is inside the full-query sample");
+        let content_rank = content_wider
+            .iter()
+            .position(|candidate| candidate.id == target)
+            .expect("the target is in the wider content ranking");
+        assert!(
+            full_rank < RECALL_SAMPLE,
+            "full rank {} is inside the sample of {RECALL_SAMPLE}: {full:?}",
+            full_rank + 1
+        );
+        assert_eq!(
+            content_rank,
+            RECALL_SAMPLE,
+            "content rank {} is the first row outside the sample of {RECALL_SAMPLE}",
+            content_rank + 1
+        );
+        assert!(
+            !content_sample
+                .iter()
+                .any(|candidate| candidate.id == target),
+            "the old intersection loses the target before the median test"
+        );
+        assert!(
+            full.iter().any(|candidate| candidate.id == function_only),
+            "the function-only row is already a full-query candidate: {full:?}"
+        );
+        let old_allowed: std::collections::HashSet<i64> = content_sample
+            .iter()
+            .map(|candidate| candidate.id)
+            .collect();
+        assert!(
+            !old_allowed.contains(&target),
+            "the two bounded lists do not intersect on the target"
+        );
+
+        let held = store.content_members(&content, &options, &full).unwrap();
+        assert!(held.contains(&target), "the target shares a content word");
+        assert!(
+            !held.contains(&function_only),
+            "a function word alone cannot hold a candidate"
+        );
+
+        store.create_session("s2", "other", "C:/other").unwrap();
+        let other = add(
+            &mut store,
+            "s2",
+            "other",
+            "Gamma other",
+            "alpha beta gamma the",
+        );
+        let mut with_other = full.clone();
+        with_other.push(Candidate {
+            id: other,
+            kind: "discovery".to_owned(),
+            rank: -100.0,
+            partial: true,
+            semantic: false,
+        });
+        let leaked = store
+            .content_members(&content, &options, &with_other)
+            .unwrap();
+        assert!(leaked.contains(&target));
+        assert!(
+            !leaked.contains(&other),
+            "another project cannot leak through the bound id list"
+        );
+
+        let found = store.search(query, options).unwrap();
+        let ids: Vec<i64> = found.iter().map(|result| result.observation.id).collect();
+        assert!(
+            ids.contains(&target),
+            "the fallback still answers with the target: {ids:?}"
+        );
+        assert!(!ids.contains(&function_only));
+        assert!(!ids.contains(&other));
+        assert!(
+            found.iter().all(|result| result.partial),
+            "this is the fallback stage"
+        );
+    }
+
+    #[test]
+    fn content_membership_follows_enabled_snowball() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = StoreConfig::new(temp.path().join("snowball.db"));
+        config.memory_language = Some(crate::settings::Interface::Spanish);
+        let mut store = Store::open(config).unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        for index in 0..4 {
+            add(
+                &mut store,
+                "s1",
+                "leteo",
+                &format!("Alpha {index}"),
+                "alpha",
+            );
+            add(&mut store, "s1", "leteo", &format!("Beta {index}"), "beta");
+        }
+        let target = add(
+            &mut store,
+            "s1",
+            "leteo",
+            "El cron ejecuta la conciliación bancaria",
+            "Cada noche.",
+        );
+
+        let query = "alpha beta ejecutaron";
+        let options = SearchOptions {
+            project: Some("leteo".to_owned()),
+            ..SearchOptions::default()
+        };
+        let ranked = normalize::fts_terms(query);
+        let content = normalize::content_terms(query);
+        let full = store
+            .stemmed_candidates(&ranked, true, &options, RECALL_SAMPLE)
+            .unwrap();
+        assert!(
+            full.iter().any(|candidate| candidate.id == target),
+            "the Snowball full-query sample holds the target: {full:?}"
+        );
+        let ids: Vec<i64> = full.iter().map(|candidate| candidate.id).collect();
+        let porter_fts = normalize::fts_join(&content, true);
+        let porter = store
+            .matching_observations_within(FTS_STEMMED, &porter_fts, &options, &ids)
+            .unwrap();
+        assert!(
+            !porter.contains(&target),
+            "Porter alone does not reach the Spanish inflection: {porter:?}"
+        );
+        let held = store.content_members(&content, &options, &full).unwrap();
+        assert!(
+            held.contains(&target),
+            "the enabled Snowball language holds its own inflection: {held:?}"
+        );
+        let found = store.search(query, options).unwrap();
+        assert!(
+            found.iter().any(|result| result.observation.id == target),
+            "the fallback returns the Snowball-only match"
+        );
     }
 }

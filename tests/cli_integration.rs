@@ -4786,7 +4786,11 @@ fn cli_search_prints_the_page_a_tool_prints() {
             .arg("--directory")
             .arg(temp.path()),
     );
-    let body = format!("needle {}", "x".repeat(2_000));
+    let intro = "Introducción sin la aguja que ocupa el comienzo de esta memoria larga. ".repeat(8);
+    assert!(intro.len() >= 500, "the introduction fills the prefix");
+    let paragraph =
+        "Nunca uses el needle sin drenar la cola; la espera evita reintentos duplicados.";
+    let body = format!("{intro}\n\n{paragraph}");
     run_json(
         leteo(&database)
             .arg("save")
@@ -4813,6 +4817,30 @@ fn cli_search_prints_the_page_a_tool_prints() {
         "the default page is a 400-byte preview: {}",
         rows[0]["content"]
     );
+    let snippet = rows[0]["content"].as_str().expect("a preview");
+    assert!(
+        snippet.contains(paragraph),
+        "the late paragraph survives the turn: {snippet:?}"
+    );
+    let tool = mcp_tool(
+        &database,
+        "mem_search",
+        json!({"query": "needle", "project": "alpha"}),
+    );
+    let tool_rows = tool["results"].as_array().expect("the tool's rows");
+    assert_eq!(
+        tool_rows.len(),
+        rows.len(),
+        "the same rows in the same order"
+    );
+    assert_eq!(
+        rows[0]["content"], tool_rows[0]["content"],
+        "the terminal and the tool print the identical snippet"
+    );
+    assert_eq!(
+        rows[0]["content_truncated"],
+        tool_rows[0]["content_truncated"]
+    );
 
     let whole = run_json(
         leteo(&database)
@@ -4826,6 +4854,16 @@ fn cli_search_prints_the_page_a_tool_prints() {
         whole[0]["content"],
         json!(body),
         "--full is the one way to ask for every body whole"
+    );
+    let fetched = mcp_tool(
+        &database,
+        "mem_get_observation",
+        json!({"id": rows[0]["id"]}),
+    );
+    assert_eq!(
+        fetched["observation"]["content"],
+        json!(body),
+        "a full read of the same memory still returns the unchanged body"
     );
 }
 

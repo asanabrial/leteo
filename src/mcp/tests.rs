@@ -1072,6 +1072,310 @@ fn a_full_search_page_previews_only_its_leading_rows() {
     );
 }
 
+fn search_result_for_preview(content: String, semantic: bool) -> SearchResult {
+    SearchResult {
+        observation: crate::memory::model::Observation {
+            id: 1,
+            sync_id: "preview-row".to_owned(),
+            session_id: "s1".to_owned(),
+            kind: "discovery".to_owned(),
+            title: "Preview fixture row".to_owned(),
+            content,
+            tool_name: None,
+            project: Some("leteo".to_owned()),
+            scope: "project".to_owned(),
+            topic_key: None,
+            revision_count: 1,
+            duplicate_count: 1,
+            last_seen_at: None,
+            review_after: None,
+            prompt_sync_id: None,
+            directory: None,
+            pinned: false,
+            created_at: "2026-01-01 00:00:00".to_owned(),
+            updated_at: "2026-01-01 00:00:00".to_owned(),
+            deleted_at: None,
+        },
+        rank: -1.0,
+        partial: false,
+        semantic,
+    }
+}
+
+/// A literal match past the opening cut still shows up in a leading row, as
+/// the complete paragraph that carries it.
+#[test]
+fn late_paragraph_survives_search_preview() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("late", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let intro = "Introducción de relleno que habla de otras cosas sin nombrar el tema. ".repeat(8);
+    assert!(
+        intro.len() >= 500,
+        "the introduction must fill the prefix: {}",
+        intro.len()
+    );
+    let overhead =
+        SEARCH_OMITTED_PREFIX.len() + 1 + crate::memory::normalize::TRUNCATED_MARKER.len();
+    let mut paragraph =
+        "Nunca uses la memoria tardía sin drenar la cola; la espera evita reintentos duplicados."
+            .to_owned();
+    while paragraph.len() + " La señal 🐈 sigue aquí.".len() + overhead <= PREVIEW_BYTES {
+        paragraph.push_str(" La señal 🐈 sigue aquí.");
+    }
+    while paragraph.len() + " 🐈".len() + overhead <= PREVIEW_BYTES {
+        paragraph.push_str(" 🐈");
+    }
+    while paragraph.len() + "ñ".len() + overhead <= PREVIEW_BYTES {
+        paragraph.push('ñ');
+    }
+    assert!(
+        !paragraph.is_ascii(),
+        "the excerpt has to exercise multibyte text"
+    );
+    assert_eq!(
+        SEARCH_OMITTED_PREFIX.len()
+            + paragraph.len()
+            + 1
+            + crate::memory::normalize::TRUNCATED_MARKER.len(),
+        PREVIEW_BYTES,
+        "the complete paragraph and both markers must fit the budget exactly"
+    );
+    let body = format!("{intro}\n\n{paragraph}");
+    let prefix_today = crate::memory::normalize::truncate_content(body.clone(), PREVIEW_BYTES);
+    assert!(
+        !prefix_today.contains(&paragraph),
+        "the matching paragraph has to be absent from today's prefix"
+    );
+
+    server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "late",
+                "title": "La respuesta vive al final",
+                "content": body,
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let searched = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({
+                "query": "tardía duplicados",
+                "project": "leteo",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let hit = &searched.results[0].observation;
+    assert!(hit.content_truncated);
+    assert!(
+        hit.content.len() <= PREVIEW_BYTES,
+        "the excerpt and both omission markers stay in the published budget: {}",
+        hit.content
+    );
+    assert!(
+        hit.content.starts_with(SEARCH_OMITTED_PREFIX),
+        "the leading omission marker marks the skipped introduction: {:?}",
+        hit.content
+    );
+    assert!(
+        hit.content
+            .ends_with(crate::memory::normalize::TRUNCATED_MARKER),
+        "the trailing omission marker marks the skipped tail: {:?}",
+        hit.content
+    );
+    assert!(
+        hit.content.contains(&paragraph),
+        "the complete paragraph, negation and all, survives verbatim: {:?}",
+        hit.content
+    );
+    assert_eq!(
+        hit.content,
+        format!(
+            "{SEARCH_OMITTED_PREFIX}{paragraph} {}",
+            crate::memory::normalize::TRUNCATED_MARKER
+        ),
+        "both omission markers bracket the complete paragraph"
+    );
+}
+
+/// A winning paragraph longer than the budget keeps the prefix rather than
+/// being cut or passed over for a shorter, less relevant paragraph.
+#[test]
+fn an_oversized_winning_paragraph_keeps_the_search_prefix() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("late-oversized", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let intro = format!(
+        "{}ñ{}",
+        "a".repeat(PREVIEW_BYTES - crate::memory::normalize::TRUNCATED_MARKER.len() - 1),
+        "b".repeat(200)
+    );
+    let paragraph = format!(
+        "Nunca uses latecache {} sin drenar la cola; la espera evita duplicados.",
+        "de verdad ".repeat(60)
+    );
+    assert!(
+        SEARCH_OMITTED_PREFIX.len()
+            + paragraph.len()
+            + 1
+            + crate::memory::normalize::TRUNCATED_MARKER.len()
+            > PREVIEW_BYTES,
+        "the winning paragraph has to be oversized"
+    );
+    let body = format!("{intro}\n\n{paragraph}");
+    server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "late-oversized",
+                "title": "Un párrafo ganador demasiado largo",
+                "content": body.clone(),
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    let searched = server
+        .mem_search(Parameters(
+            serde_json::from_value(json!({
+                "query": "latecache duplicados",
+                "project": "leteo",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let hit = &searched.results[0].observation;
+    assert!(hit.content_truncated);
+    assert_eq!(
+        hit.content,
+        crate::memory::normalize::truncate_content(body, PREVIEW_BYTES),
+        "an oversized winning paragraph keeps the exact prefix fallback"
+    );
+    assert!(hit.content.len() <= PREVIEW_BYTES);
+    assert!(!hit.content.contains("latecache"));
+    assert!(
+        !hit.content.contains('\u{fffd}'),
+        "the prefix cut lands on a character boundary"
+    );
+}
+
+/// A row found by meaning carries no lexical promise, so the prefix stands even
+/// when a late paragraph happens to contain the queried words.
+#[test]
+fn a_semantic_search_row_keeps_the_prefix_preview() {
+    let intro = "Introducción de relleno que habla de otras cosas sin nombrar el tema. ".repeat(8);
+    let paragraph =
+        "Nunca uses la memoria tardía sin drenar la cola; la espera evita reintentos duplicados.";
+    let body = format!("{intro}\n\n{paragraph}");
+    let rows = crate::mcp::search_page(
+        vec![search_result_for_preview(body.clone(), true)],
+        "tardía duplicados",
+    );
+    let row = &rows[0];
+    assert_eq!(
+        row["content"],
+        json!(crate::memory::normalize::truncate_content(
+            body,
+            PREVIEW_BYTES
+        )),
+        "a semantic row falls back to the prefix preview"
+    );
+    assert_eq!(row["content_truncated"], json!(true));
+    assert_eq!(row["semantic"], json!(true));
+}
+
+/// Equal coverage is not an improvement to choose on, and among paragraphs the
+/// earliest one wins the tie.
+#[test]
+fn late_paragraph_preview_prefers_the_earliest_tie() {
+    let intro = "Introducción de relleno que habla de otras cosas sin nombrar el tema. ".repeat(8);
+    let first = "Primero: no uses latecache sin drenar la cola.";
+    let second = "Segundo: tampoco uses latecache sin drenar la cola.";
+    let body = format!("{intro}\n\n{first}\n\n{second}");
+    let rows = crate::mcp::search_page(
+        vec![search_result_for_preview(body, false)],
+        "latecache cola",
+    );
+    let content = rows[0]["content"].as_str().expect("a preview");
+    assert!(
+        content.contains(first) && !content.contains(second),
+        "the earliest matching paragraph wins the tie: {content:?}"
+    );
+    assert_eq!(
+        content,
+        format!(
+            "{SEARCH_OMITTED_PREFIX}{first} {}",
+            crate::memory::normalize::TRUNCATED_MARKER
+        )
+    );
+}
+
+/// The prefix also stands when the query has no content terms to compare on or
+/// a late paragraph only ties what the prefix already shows.
+#[test]
+fn late_paragraph_preview_needs_greater_lexical_coverage() {
+    let later = format!(
+        "Nunca uses la memoria tardía sin drenar la cola.\n\n{}",
+        "filler ".repeat(100)
+    );
+    let body_without_terms = format!("Una entrada corta.\n\n{later}");
+    for (body, query) in [
+        (body_without_terms.clone(), "the and"),
+        (body_without_terms, "ausente"),
+    ] {
+        assert!(
+            body.len() > PREVIEW_BYTES,
+            "the body has to exceed the preview"
+        );
+        let rows =
+            crate::mcp::search_page(vec![search_result_for_preview(body.clone(), false)], query);
+        assert_eq!(
+            rows[0]["content"],
+            json!(crate::memory::normalize::truncate_content(
+                body,
+                PREVIEW_BYTES
+            )),
+            "no lexical evidence keeps the prefix for {query:?}"
+        );
+    }
+
+    let prefix_term = "needle";
+    let body_with_equal_coverage = format!(
+        "{prefix_term} short intro.\n\n{prefix_term} later paragraph.\n\n{}",
+        "filler ".repeat(100)
+    );
+    assert!(
+        crate::memory::normalize::truncate_content(body_with_equal_coverage.clone(), PREVIEW_BYTES)
+            .contains(prefix_term),
+        "the fixture has to put the term in the prefix"
+    );
+    let rows = crate::mcp::search_page(
+        vec![search_result_for_preview(
+            body_with_equal_coverage.clone(),
+            false,
+        )],
+        prefix_term,
+    );
+    assert_eq!(
+        rows[0]["content"],
+        json!(crate::memory::normalize::truncate_content(
+            body_with_equal_coverage,
+            PREVIEW_BYTES
+        )),
+        "equal coverage is not an improvement and keeps the prefix"
+    );
+}
+
 #[test]
 fn every_listing_previews_not_just_search_and_context() {
     let (_temp, server) = test_server(McpOptions::default());
@@ -6933,10 +7237,10 @@ fn a_mixed_page_is_not_told_that_every_row_was_found_by_meaning() {
     let output = crate::mcp::output::SearchOutput::new(
         vec![observation(1, true, false), observation(2, false, true)],
         ProjectEnvelope::default(),
-        false,
+        "",
+        crate::mcp::output::SearchEnd::Complete,
         &Default::default(),
         None,
-        false,
         Vec::new(),
     );
     let hint = output.hint.expect("a page the stage touched says so");

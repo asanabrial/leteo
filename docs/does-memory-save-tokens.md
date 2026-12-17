@@ -290,6 +290,13 @@ measured fetch cost, and the one-preview arm would need fetches of about 1,027
 bytes/4 tokens to lose its advantage. The fixture is synthetic, not the private
 store's ten-query sample, and cannot say what an agent would choose to fetch.
 
+The late-paragraph search preview (#760) leaves this fixture unchanged: the row
+whose evidence lies past the preview (`row-three-late`) has one oversized
+paragraph, so it falls back to the prefix in both runs. Before and after that
+change, all four arms hit 6/7 with the same page/fetch split — `three` 3/3,
+`one` 0/6, `titles` 0/6 and `omit-repeated` 1/5 — the same extra calls (3, 6, 6,
+5), the same costs, and the same ranks and row count.
+
 ```bash
 cargo build --release
 python3 tools/memory-bench/session_cost.py \

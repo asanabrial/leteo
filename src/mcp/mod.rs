@@ -1232,6 +1232,13 @@ impl From<MatchMode> for SearchMode {
 /// characters, and the agent was told it had been shown more than it had.
 pub(crate) const PREVIEW_BYTES: usize = 400;
 
+/// What a search preview starts with when it shows a passage from later in the
+/// body rather than the opening bytes.
+///
+/// The other end is [`normalize::TRUNCATED_MARKER`], so both ends say text was
+/// omitted and both markers come out of [`PREVIEW_BYTES`].
+pub(crate) const SEARCH_OMITTED_PREFIX: &str = "... ";
+
 /// How many rows of a search page carry a body.
 ///
 /// A ten-row page of 400-byte previews was the whole of the gap the session

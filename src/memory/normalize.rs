@@ -1155,6 +1155,14 @@ const MIN_HEADLINE_CHARS: usize = 12;
 /// [`extract_learnings`] already uses to decide a bullet is a sentence.
 const MIN_HEADLINE_WORDS: usize = 4;
 
+/// What a cut preview ends with, and the fifteen bytes it takes from the
+/// budget rather than adding beside it.
+///
+/// Shared with search's late-paragraph excerpt, which ends with the same
+/// marker after its own leading omission marker, so one string says a preview
+/// is not the whole memory on every listing.
+pub(crate) const TRUNCATED_MARKER: &str = "... [truncated]";
+
 pub fn truncate_content(mut value: String, max_bytes: usize) -> String {
     if value.len() <= max_bytes {
         return value;
@@ -1168,15 +1176,14 @@ pub fn truncate_content(mut value: String, max_bytes: usize) -> String {
     // agents know to fetch the whole memory rather than answer from what they
     // can see. A budget that is not the number quoted to the reader is a budget
     // nobody can plan against.
-    const MARKER: &str = "... [truncated]";
-    if max_bytes <= MARKER.len() {
+    if max_bytes <= TRUNCATED_MARKER.len() {
         // No room to say anything about the cut; the text itself is all there
         // is space for.
         truncate_bytes(&mut value, max_bytes);
         return value;
     }
-    truncate_bytes(&mut value, max_bytes - MARKER.len());
-    value.push_str(MARKER);
+    truncate_bytes(&mut value, max_bytes - TRUNCATED_MARKER.len());
+    value.push_str(TRUNCATED_MARKER);
     value
 }
 

@@ -7,11 +7,14 @@ No real store and no `~/.leteo` are touched: every database here is built under
 starting a binary.
 """
 
+import contextlib
+import io
 import pathlib
 import re
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import opening_coverage as oc
 
@@ -259,14 +262,18 @@ class Reading(unittest.TestCase):
 
 
 class Scoring(unittest.TestCase):
-    def row(self, target, v1, v2=(20, 21), v3=(30,), v4=(40,), first=False, error=None):
-        return {
+    def row(self, target, v1, v2=(20, 21), v3=(30,), v4=(40,), first=False, error=None,
+            session_id="s1", prompt_id=1, created_at="2026-01-02 10:00:00", **overrides):
+        row = {
             "project": "alpha", "target": target, "search_error": error, "is_first": first,
+            "session_id": session_id, "prompt_id": prompt_id, "created_at": created_at,
             "v1": list(v1), "v2": list(v2), "v3": list(v3), "v4": list(v4),
             "v1_whole": 100, "v1_titles_bytes": 50, "also_bytes": 30, "verdict_bytes": 30,
             "directive_bytes": 40, "v2_bytes": 10, "v3_bytes": 20, "v4_bytes": 30, "v4_unknown": False,
             "recency": {str(count): {"ids": list(v2), "bytes": 10} for count in oc.RECENCY},
         }
+        row.update(overrides)
+        return row
 
     def test_an_empty_or_failed_search_is_not_a_hit_and_leaves_the_denominator(self):
         summary = oc.summarise([
@@ -292,6 +299,130 @@ class Scoring(unittest.TestCase):
         sizes = oc.summarise([self.row(1, (1,)), self.row(None, ())])
         self.assertEqual(sizes["bytes"]["thirty_whole"], 100.0)
         self.assertEqual(sizes["bytes"]["thirty_also"], 30.0)
+
+    def test_opening_cost_paid_once(self):
+        rows = [
+            self.row(10, (1,), v1_whole=1000, v1_titles_bytes=300, v2_bytes=150,
+                     first=True, session_id="long", prompt_id=1, created_at="2026-01-01 10:00:00"),
+            self.row(20, (1,), v1_whole=1000, v1_titles_bytes=300, v2_bytes=150,
+                     session_id="long", prompt_id=2, created_at="2026-01-01 11:00:00"),
+            self.row(30, (1,), v1_whole=1000, v1_titles_bytes=300, v2_bytes=150,
+                     session_id="long", prompt_id=3, created_at="2026-01-01 12:00:00"),
+            self.row(40, (1,), v1_whole=200, v1_titles_bytes=100, v2_bytes=50,
+                     first=True, session_id="short", prompt_id=4, created_at="2026-01-02 10:00:00"),
+        ]
+        summary = oc.summarise(rows)
+        self.assertEqual(summary["bytes"]["thirty_titles"], 250.0,
+                         "the existing per-prompt mean still weights the long session three times")
+        self.assertEqual(summary["bytes"]["thirty_whole"], 800.0)
+        sv = summary["session_view"]
+        self.assertEqual((sv["sessions"], sv["single_prompt_sessions"], sv["later"]), (2, 1, 2))
+        self.assertEqual(sv["bytes"]["thirty_titles"], 200.0,
+                         "each session's opening titles are charged once")
+        self.assertEqual(sv["bytes"]["thirty_whole"], 600.0,
+                         "whole block bytes are per session and kept apart from title bytes")
+        self.assertEqual(sv["bytes"]["ten"], 100.0)
+
+    def test_a_later_memory_does_not_earn_a_hit_for_a_frozen_opening(self):
+        rows = [
+            self.row(7, (1,), v2=(2,), v3=(), v4=(4,), first=True, session_id="s1",
+                     prompt_id=1, created_at="2026-01-01 10:00:00"),
+            self.row(8, (8,), v2=(8,), v3=(), v4=(4,), session_id="s1",
+                     prompt_id=2, created_at="2026-01-01 11:00:00"),
+        ]
+        summary = oc.summarise(rows)
+        self.assertEqual(summary["nonfirst"]["thirty"], 1)
+        self.assertEqual(summary["nonfirst"]["ten"], 1)
+        sv = summary["session_view"]
+        self.assertEqual(sv["targets"]["thirty"], 0)
+        self.assertEqual(sv["targets"]["ten"], 0)
+        self.assertEqual(sv["pairs"]["ten"]["gained"], 0)
+
+    def test_paired_counts_show_a_loss_and_a_gain_with_equal_coverage(self):
+        rows = [
+            self.row(99, (1,), v2=(2,), v3=(), v4=(2,), first=True, session_id="s1",
+                     prompt_id=1, created_at="2026-01-01 10:00:00"),
+            self.row(1, (1,), v2=(2,), v3=(), v4=(2,), session_id="s1",
+                     prompt_id=2, created_at="2026-01-01 11:00:00"),
+            self.row(2, (1,), v2=(2,), v3=(), v4=(2,), session_id="s1",
+                     prompt_id=3, created_at="2026-01-01 12:00:00"),
+            self.row(3, (1,), v2=(2,), v3=(), v4=(2,), session_id="s1",
+                     prompt_id=4, created_at="2026-01-01 13:00:00"),
+        ]
+        sv = oc.summarise(rows)["session_view"]
+        self.assertEqual(sv["coverage"]["thirty"], 1 / 3)
+        self.assertEqual(sv["coverage"]["ten"], 1 / 3)
+        self.assertEqual(sv["coverage"]["first_prompt"], 1 / 3)
+        for name in ("thirty", "ten", "first_prompt"):
+            self.assertEqual(sv["targets"][name], 1)
+        for name in ("ten", "first_prompt"):
+            self.assertEqual(
+                {key: sv["pairs"][name][key] for key in ("rows", "retained", "lost", "gained", "missed")},
+                {"rows": 3, "retained": 0, "lost": 1, "gained": 1, "missed": 1},
+            )
+
+    def test_unknown_and_empty_denominators_are_reported_explicitly(self):
+        rows = [
+            self.row(99, (1,), v4=(1,), first=True, session_id="a1", prompt_id=1,
+                     created_at="2026-01-01 10:00:00"),
+            self.row(None, (1,), v4=(1,), session_id="a1", prompt_id=2, created_at="2026-01-01 11:00:00"),
+            self.row(5, (1,), v4=(1,), error="query too long", session_id="a1",
+                     prompt_id=3, created_at="2026-01-01 12:00:00"),
+            self.row(1, (1,), v4=(1,), session_id="a1", prompt_id=4, created_at="2026-01-01 13:00:00"),
+            self.row(99, (1,), v4=(), v4_unknown=True, first=True, session_id="b1",
+                     prompt_id=5, created_at="2026-01-02 10:00:00"),
+            self.row(2, (1,), v4=(), v4_unknown=True, session_id="b1",
+                     prompt_id=6, created_at="2026-01-02 11:00:00"),
+        ]
+        sv = oc.summarise(rows)["session_view"]
+        self.assertEqual((sv["later"], sv["scored"], sv["empty"], sv["errors"]), (4, 2, 1, 1))
+        self.assertEqual((sv["first_prompt_known"], sv["first_prompt_unknown"]), (1, 1))
+        self.assertEqual((sv["first_prompt_known_sessions"], sv["first_prompt_unknown_sessions"]), (1, 1))
+        self.assertEqual(sv["denominators"]["thirty"], 2)
+        self.assertEqual(sv["denominators"]["first_prompt"], 1)
+        self.assertEqual((sv["targets"]["thirty"], sv["coverage"]["thirty"]), (1, 0.5))
+        self.assertEqual((sv["targets"]["first_prompt"], sv["coverage"]["first_prompt"]), (1, 1.0))
+        self.assertEqual(sv["bytes"]["first_prompt"], 30.0)
+        empty = oc.summarise([
+            self.row(99, (1,), first=True, session_id="c1", prompt_id=7, created_at="2026-01-03 10:00:00")
+        ])["session_view"]
+        self.assertEqual((empty["single_prompt_sessions"], empty["later"], empty["scored"]), (1, 0, 0))
+        self.assertIsNone(empty["coverage"]["thirty"])
+        self.assertIsNone(empty["coverage"]["first_prompt"])
+        self.assertEqual(empty["pairs"]["ten"]["rows"], 0)
+        self.assertEqual(empty["bytes"]["thirty_titles"], 50.0)
+
+    def test_print_report_keeps_prompt_output_and_adds_paired_project_cohorts(self):
+        rows = [
+            self.row(1, (1,), v2=(2,), v4=(2,), first=True, session_id="a1", prompt_id=1,
+                     created_at="2026-01-01 10:00:00", project="alpha"),
+            self.row(2, (1,), v2=(2,), v4=(2,), session_id="a1", prompt_id=2,
+                     created_at="2026-01-01 11:00:00", project="alpha"),
+            self.row(9, (9,), v2=(9,), v4=(9,), first=True, session_id="b1", prompt_id=3,
+                     created_at="2026-01-02 10:00:00", project="beta"),
+        ]
+        overall = oc.summarise(rows)
+        report = {
+            "prompts": len(rows), "sessions": overall["session_view"]["sessions"],
+            "projects": ["alpha", "beta"], "seed": 519,
+            "search": {}, "current": {},
+            "overall": overall, "by_project": oc.per_project(rows),
+        }
+        buf = io.StringIO()
+        with mock.patch.object(oc.search_config, "describe", lambda search: "test search"), \
+                contextlib.redirect_stdout(buf):
+            oc.print_report(report)
+        text = buf.getvalue()
+        self.assertIn("Coverage and bytes per prompt:", text)
+        self.assertIn("Prompt-time fragment means:", text)
+        tail = text.split("Session-paired view", 1)
+        self.assertEqual(len(tail), 2)
+        paired = tail[1]
+        self.assertIn("Paired counts against the observed opening", paired)
+        self.assertIn("Title bytes per session, charged once", paired)
+        for cohort in ("overall", "alpha", "beta"):
+            self.assertIn(f"  {cohort:<24}", paired)
+        self.assertIn("— means a zero denominator", paired)
 
 
 class Invariants(unittest.TestCase):
@@ -368,6 +499,43 @@ class Wiring(unittest.TestCase):
         self.assertEqual(summary["first_prompt_known"], 0)
         self.assertIsNone(summary["coverage"]["first_prompt"])
         self.assertEqual(summary["bytes"]["first_prompt"], 0.0)
+
+    def test_measure_freezes_session_choices_at_its_first_prompt(self):
+        sample = {
+            "projects": ["alpha"],
+            "prompts": [
+                {"id": 1, "session_id": "s1", "project": "alpha", "content": "first",
+                 "created_at": "2026-01-02 10:00:00", "is_first": True},
+                {"id": 2, "session_id": "s1", "project": "alpha", "content": "second",
+                 "created_at": "2026-01-02 11:00:00", "is_first": False},
+            ],
+        }
+        observations = [
+            observation(7, created_at="2026-01-01 10:00:00"),
+            observation(8, created_at="2026-01-02 10:30:00"),
+        ]
+
+        def block_of(prompt):
+            return block(also=(7,)) if prompt["id"] == 1 else block(also=(7, 8))
+
+        def target_of(prompt, limit):
+            if limit == oc.FIRST_PROMPT_LIMIT:
+                return {"results": [{"id": 7, "kind": "decision", "title": "hit"}], "error": None}
+            found = 7 if prompt["id"] == 1 else 8
+            return {"results": [{"id": found, "kind": "decision", "title": "hit"}], "error": None}
+
+        rows = oc.measure(sample, {}, observations, block_of, target_of)
+        by_id = {row["prompt_id"]: row for row in rows}
+        self.assertEqual(by_id[2]["v1"], [7, 8], "the prompt-time list sees the later block")
+        self.assertEqual(by_id[2]["frozen"]["thirty"], [7])
+        self.assertEqual(by_id[2]["frozen"]["ten"], [7])
+        self.assertEqual(by_id[2]["frozen"]["first_prompt"], [7])
+        summary = oc.summarise(rows)
+        self.assertEqual(summary["nonfirst"]["thirty"], 1)
+        self.assertEqual(summary["nonfirst"]["ten"], 1)
+        sv = summary["session_view"]
+        self.assertEqual((sv["targets"]["thirty"], sv["targets"]["ten"], sv["targets"]["first_prompt"]),
+                         (0, 0, 0))
 
     def test_the_first_prompt_byte_mean_excludes_unknown_sessions(self):
         sample = {

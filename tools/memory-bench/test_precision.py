@@ -27,15 +27,35 @@ from precision import (  # noqa: E402
     compare,
     corpora_from,
     limits_from,
+    print_report,
     rank_worse,
     resolution,
     search_arguments,
 )
 
 
-def row(limit=10, kind="short", q="a question", project="alpha-api", rank=1, size=100, mode=None):
+def row(
+    limit=10,
+    kind="short",
+    q="a question",
+    project="alpha-api",
+    rank=1,
+    size=100,
+    cost=10,
+    unit="tokens",
+    mode=None,
+):
     return dict(
-        kind=kind, q=q, project=project, limit=limit, mode=mode, rank=rank, results=20, bytes=size
+        kind=kind,
+        q=q,
+        project=project,
+        limit=limit,
+        mode=mode,
+        rank=rank,
+        results=20,
+        bytes=size,
+        cost=cost,
+        unit=unit,
     )
 
 
@@ -120,6 +140,88 @@ class Drops(unittest.TestCase):
         self.assertEqual(report["drops"], [])
         self.assertEqual(report["limits"][0]["base_bytes"], 400)
         self.assertEqual(report["limits"][0]["head_bytes"], 100)
+
+    def test_cost_includes_misses(self):
+        base = [
+            row(q="first", rank=1, cost=10),
+            row(q="second", rank=2, cost=20),
+            row(q="missed", rank=None, cost=30),
+        ]
+        head = [
+            row(q="first", rank=1, cost=10),
+            row(q="second", rank=2, cost=20),
+            row(q="missed", rank=None, cost=30),
+        ]
+        report = compare("ratchet", base, head, (10,))
+        line = report["limits"][0]
+        self.assertEqual(line["base_cost"], 60)
+        self.assertEqual(line["base_first_hits"], 1)
+        self.assertEqual(line["base_cost_per_first_hit"], 60)
+        self.assertEqual(line["head_cost"], 60)
+        self.assertEqual(line["head_first_hits"], 1)
+        self.assertEqual(line["head_cost_per_first_hit"], 60)
+
+    def test_no_first_place_hits_report_cost_as_unavailable(self):
+        base = [row(q="second", rank=2, cost=10), row(q="missed", rank=None, cost=20)]
+        head = [row(q="second", rank=2, cost=15), row(q="missed", rank=None, cost=25)]
+        report = compare("ratchet", base, head, (10,))
+        line = report["limits"][0]
+        self.assertEqual(line["base_cost"], 30)
+        self.assertEqual(line["head_cost"], 40)
+        self.assertEqual(line["base_first_hits"], 0)
+        self.assertIsNone(line["base_cost_per_first_hit"])
+        self.assertIsNone(line["head_cost_per_first_hit"])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            print_report(report)
+        text = output.getvalue()
+        self.assertIn("unavailable (no first-place hits)", text)
+        self.assertIn("not task cost", text)
+
+    def test_builds_measured_in_different_units_are_refused(self):
+        base = [row(rank=1, cost=10, unit="tokens (tiktoken cl100k_base)")]
+        head = [row(rank=1, cost=10, unit="~tokens (bytes/4, tiktoken not available)")]
+        with self.assertRaises(CannotRun) as raised:
+            compare("ratchet", base, head, (10,))
+        self.assertIn("cost units", str(raised.exception))
+
+    def test_each_limit_keeps_its_own_cost_and_regression_decision(self):
+        base = [
+            row(q="q1", limit=10, rank=1, cost=10),
+            row(q="q2", limit=20, rank=1, cost=40),
+        ]
+        head = [
+            row(q="q1", limit=10, rank=1, cost=12),
+            row(q="q2", limit=20, rank=2, cost=40),
+        ]
+        report = compare("ratchet", base, head, (10, 20))
+        ten, twenty = report["limits"]
+        self.assertEqual((ten["base_cost"], ten["base_first_hits"]), (10, 1))
+        self.assertEqual((ten["head_cost"], ten["head_first_hits"]), (12, 1))
+        self.assertEqual((ten["base_cost_per_first_hit"], ten["head_cost_per_first_hit"]), (10, 12))
+        self.assertEqual((twenty["base_cost"], twenty["base_first_hits"]), (40, 1))
+        self.assertEqual(twenty["base_cost_per_first_hit"], 40)
+        self.assertEqual(twenty["head_cost"], 40)
+        self.assertEqual(twenty["head_first_hits"], 0)
+        self.assertIsNone(twenty["head_cost_per_first_hit"])
+        self.assertEqual(len(report["drops"]), 2, report["drops"])
+        self.assertTrue(all("limit 20" in drop for drop in report["drops"]), report["drops"])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            print_report(report)
+        text = output.getvalue()
+        self.assertIn("10/1 -> 12/1 tokens", text)
+        self.assertIn("10.0 -> 12.0", text)
+        self.assertIn("40/0", text)
+        self.assertIn("unavailable (no first-place hits)", text)
+
+    def test_an_estimate_is_labelled_in_the_text_report(self):
+        base = [row(rank=1, cost=10, unit="~tokens (bytes/4, tiktoken not available)")]
+        report = compare("ratchet", base, base, (10,))
+        output = io.StringIO()
+        with redirect_stdout(output):
+            print_report(report)
+        self.assertIn("(estimate)", output.getvalue())
 
 
 class CommandLine(unittest.TestCase):

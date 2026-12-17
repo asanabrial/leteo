@@ -14,6 +14,14 @@ It exits 1 when hit@1 or MRR is lower on the second binary at any scored limit,
 reported and not judged: a smaller reply is the point of most of the changes
 this is meant to guard, and the byte ceilings in `floors.json` already bound it.
 
+The same reply text is also counted for a second reported figure: total search
+reply text cost over every question at a limit, misses included, divided by the
+number of rank-one hits. The unit comes from `session_cost.make_counter`, so a
+run with tiktoken reports tokens and one without reports an explicitly labelled
+~tokens (bytes/4) estimate; paired runs with different units are refused. This
+is search reply text only, not structured payloads or later calls, and never a
+task-level cost. Like reply bytes, it is reported and never a gate.
+
 Two corpora are measured, and each says what one query is worth in it:
 
 - `corpus.py`, the one the ratchet gates on: 117 queries, so one query moves
@@ -46,6 +54,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 import quality  # noqa: E402  (the path above has to be set first)
+import session_cost  # noqa: E402
 from mcpclient import MCP, PROJECTS, call_json, rank, save_corpus  # noqa: E402
 from scoring import summarise  # noqa: E402
 
@@ -82,6 +91,7 @@ def measure(corpora, limits):
     the first corpus's memories.
     """
     state = os.environ["BENCH_STATE"]
+    count_text, unit = session_cost.make_counter()
     measured = {}
     for name in corpora:
         module = importlib.import_module(CORPORA[name])
@@ -122,6 +132,8 @@ def measure(corpora, limits):
                             rank=rank(found, ids[question["target"]]),
                             results=len(found),
                             bytes=len(text.encode()),
+                            cost=count_text(text),
+                            unit=unit,
                         )
                     )
         finally:
@@ -176,16 +188,51 @@ def resolution(queries):
     return 1.0 / queries if queries else 0.0
 
 
+def single_unit(rows, side):
+    units = {row.get("unit") for row in rows}
+    if not units or None in units:
+        raise CannotRun(f"the {side} run has a measurement without a cost unit")
+    if len(units) != 1:
+        raise CannotRun(f"the {side} run mixed cost units: {sorted(units)}")
+    return units.pop()
+
+
+def cost_per_first_hit(total, hits):
+    """Total measured reply cost per rank-one hit, or None when no hits."""
+    return total / hits if hits else None
+
+
+def format_cost_per_hit(value):
+    return "unavailable (no first-place hits)" if value is None else f"{value:.1f}"
+
+
 def compare(name, base, head, limits):
     """One corpus's report, and the drops that make the command fail."""
     pairs = paired(base, head)
-    report = {"corpus": name, "queries": 0, "limits": [], "moved": [], "drops": []}
+    base_unit = single_unit(base, "base")
+    head_unit = single_unit(head, "head")
+    if base_unit != head_unit:
+        raise CannotRun(
+            f"the two runs measured different cost units: base {base_unit!r}, head {head_unit!r}"
+        )
+    report = {
+        "corpus": name,
+        "queries": 0,
+        "cost_unit": base_unit,
+        "limits": [],
+        "moved": [],
+        "drops": [],
+    }
     for limit in limits:
         at = [(b, h) for b, h in pairs if b["limit"] == limit]
         if not at:
             raise CannotRun(f"no question was measured at limit {limit} for {name}")
         before = summarise([b for b, _ in at])
         after = summarise([h for _, h in at])
+        base_cost = sum(b["cost"] for b, _ in at)
+        head_cost = sum(h["cost"] for _, h in at)
+        base_first_hits = sum(1 for b, _ in at if b["rank"] == 1)
+        head_first_hits = sum(1 for _, h in at if h["rank"] == 1)
         report["queries"] = before["n"]
         report["limits"].append(
             dict(
@@ -194,6 +241,12 @@ def compare(name, base, head, limits):
                 head=after,
                 base_bytes=statistics.mean(b["bytes"] for b, _ in at),
                 head_bytes=statistics.mean(h["bytes"] for _, h in at),
+                base_cost=base_cost,
+                head_cost=head_cost,
+                base_first_hits=base_first_hits,
+                head_first_hits=head_first_hits,
+                base_cost_per_first_hit=cost_per_first_hit(base_cost, base_first_hits),
+                head_cost_per_first_hit=cost_per_first_hit(head_cost, head_first_hits),
             )
         )
         for b, h in at:
@@ -226,6 +279,8 @@ def place(rank):
 
 def print_report(report):
     queries = report["queries"]
+    unit = report["cost_unit"]
+    estimate = " (estimate)" if unit.startswith("~") else ""
     print(
         f"{report['corpus']} corpus: {queries} queries "
         f"(smallest hit@1 change it can show: 1/{queries} = {resolution(queries) * 100:.2f} points)"
@@ -236,6 +291,14 @@ def print_report(report):
             f"  limit {line['limit']:>2}  hit@1 {before['hit1']:.3f} -> {after['hit1']:.3f}  "
             f"MRR {before['mrr']:.3f} -> {after['mrr']:.3f}  "
             f"mean reply {line['base_bytes']:.0f} -> {line['head_bytes']:.0f} bytes"
+        )
+        print(
+            f"          first-place reply cost total/hits: "
+            f"{line['base_cost']:,.0f}/{line['base_first_hits']} -> "
+            f"{line['head_cost']:,.0f}/{line['head_first_hits']} {unit}; per hit: "
+            f"{format_cost_per_hit(line['base_cost_per_first_hit'])} -> "
+            f"{format_cost_per_hit(line['head_cost_per_first_hit'])}{estimate}; "
+            f"search reply text, misses included, not task cost"
         )
     for moved in report["moved"]:
         direction = "lost" if rank_worse(moved["base"], moved["head"]) else "gained"

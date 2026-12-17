@@ -432,7 +432,7 @@ class PreviewFollowup(unittest.TestCase):
         fetches = []
 
         def search(_query):
-            return self.page(rows)
+            return sc.preview_reply_parts(self.page(rows))
 
         def fetch(ident):
             fetches.append(ident)
@@ -450,6 +450,31 @@ class PreviewFollowup(unittest.TestCase):
         self.assertEqual(sc.summarize_preview_arm("three", three)["extra_calls"], 0)
         self.assertEqual(sc.summarize_preview_arm("one", one)["extra_calls"], 1)
         self.assertEqual(sc.summarize_preview_arm("one", one)["hits"], 1)
+
+    def test_page_uses_supplied_wire_text_without_reserializing(self):
+        rows = [self.row(1, "wire evidence")]
+        payload = self.page(rows)
+        _, structured = sc.preview_reply_parts(payload)
+        raw_text = "actual reply text with wire evidence"
+        labels = [{"id": "t", "query": "q", "target": 1, "evidence": "wire evidence"}]
+        result = sc.run_preview_arm("three", labels, lambda _q: (raw_text, structured),
+                                    lambda _i: ("", ""), len)
+        self.assertEqual(result[0]["outcome"], "page")
+        self.assertEqual(result[0]["page_text_cost"], len(raw_text))
+        self.assertNotEqual(len(raw_text), len(sc.preview_reply_parts(payload)[0]))
+
+    def test_titles_arm_removes_every_preview_and_charges_fetch(self):
+        rows = [self.row(1, "row one title-hit"), self.row(2, "row two body")]
+        labels = [{"id": "title", "query": "q", "target": 1, "evidence": "title-hit"}]
+        search = lambda _q: sc.preview_reply_parts(self.page(rows))
+        fetch = lambda ident: sc.preview_reply_parts({"observation": {"id": ident, "content": "title-hit"}})
+        three = sc.run_preview_arm("three", labels, search, fetch, len)
+        titles = sc.run_preview_arm("titles", labels, search, fetch, len)
+        self.assertEqual(three[0]["outcome"], "page")
+        self.assertEqual(titles[0]["outcome"], "fetch")
+        self.assertEqual(sc.summarize_preview_arm("titles", titles)["extra_calls"], 1)
+        self.assertLess(titles[0]["page_text_cost"], three[0]["page_text_cost"])
+        self.assertNotIn("content", sc.arm_page(self.page(rows), "titles", set())["results"][0])
 
     def test_missing_targets_and_evidence_outside_previews(self):
         rows = [
@@ -472,7 +497,7 @@ class PreviewFollowup(unittest.TestCase):
         fetches = []
 
         def search(_query):
-            return self.page(rows)
+            return sc.preview_reply_parts(self.page(rows))
 
         def fetch(ident):
             fetches.append(ident)
@@ -513,7 +538,7 @@ class PreviewFollowup(unittest.TestCase):
         ]
 
         def search(_query):
-            return self.page(rows)
+            return sc.preview_reply_parts(self.page(rows))
 
         def fetch(ident):
             text = json.dumps({"observation": {"id": ident, "content": "fetch-phrase"}}, separators=(",", ":"))
@@ -562,6 +587,112 @@ class PreviewFollowup(unittest.TestCase):
         self.assertGreater(memories["row-three"]["content"].index("latephrasethree"), 400)
         self.assertNotIn("previewfixture", memories["unrelated"]["content"])
         self.assertIn("repeated-row-one", labels)
+
+
+class PreviewCli(unittest.TestCase):
+    """The --preview-followup CLI path, including failed replies and serializer drift."""
+
+    class StubMcp:
+        def __init__(self, fail_tool=None, bad_search_serializer=False):
+            self.fail_tool = fail_tool
+            self.bad_search_serializer = bad_search_serializer
+            self.saved = 0
+
+        def reply(self, payload, raw_text=None):
+            text = raw_text if raw_text is not None else sc.preview_reply_parts(payload)[0]
+            return {"result": {"content": [{"type": "text", "text": text}],
+                               "structuredContent": payload}}
+
+        def request(self, method, params):
+            if method == "initialize":
+                return {"result": {"instructions": ""}}
+            if method != "tools/call":
+                raise AssertionError(f"unexpected request {method}")
+            name, arguments = params["name"], params.get("arguments", {})
+            if name == "mem_save":
+                self.saved += 1
+                return self.reply({"observation": {"id": self.saved}})
+            if name == self.fail_tool:
+                return {"result": {"isError": True, "content": [{"type": "text", "text": "boom"}]}}
+            memories = {i + 1: m for i, m in enumerate(sc.PREVIEW_FIXTURE_MEMORIES)}
+            if name == "mem_search":
+                rows = []
+                for ident in range(1, 6):
+                    row = {"id": ident, "type": "discovery", "title": memories[ident]["title"]}
+                    if ident <= 3:
+                        row["content"] = memories[ident]["content"]
+                        row["content_truncated"] = True
+                    rows.append(row)
+                payload = {"project": sc.PREVIEW_FIXTURE_PROJECT, "project_source": "dir_basename",
+                           "count": len(rows), "results": rows}
+                return self.reply(payload, "different text" if self.bad_search_serializer else None)
+            if name == "mem_get_observation":
+                ident = arguments["id"]
+                content = memories[ident]["content"] if ident in memories else ""
+                return self.reply({"observation": {"id": ident, "content": content},
+                                   "directory": "/tmp"})
+            raise AssertionError(f"unexpected tool {name}")
+
+        def notify(self, method):
+            pass
+
+        def close(self):
+            pass
+
+    class FakeEngine:
+        created = []
+
+        def __init__(self, name, binary, store, work, project, **kwargs):
+            self.bin = "leteo"
+            self.cwd = work
+            self.env = {}
+            self.failures = []
+            PreviewCli.FakeEngine.created.append(self)
+
+        def mcp_cmd(self):
+            return []
+
+        def refuse_failed_measurement(self):
+            if self.failures:
+                sys.exit("measurement failed, no result printed:\n  " + "\n  ".join(self.failures))
+
+    def run_main(self, *extra, fail_tool=None, bad_search_serializer=False):
+        PreviewCli.FakeEngine.created = []
+        buf = io.StringIO()
+        stub = lambda cmd, cwd, env: PreviewCli.StubMcp(fail_tool, bad_search_serializer)
+        with mock.patch.object(sc, "Engine", PreviewCli.FakeEngine), \
+                mock.patch.object(sc, "empty_store", lambda work, binary: work / "seed.db"), \
+                mock.patch.object(sc, "Mcp", stub), \
+                mock.patch.object(sc.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="leteo 0.0 test\n")):
+            with contextlib.redirect_stdout(buf):
+                try:
+                    result = sc.main(["--preview-followup", *extra])
+                except SystemExit as exited:
+                    return exited, buf.getvalue(), None
+        return None, buf.getvalue(), result
+
+    def test_cli_runs_the_fixture_and_writes_json(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        out = d / "report.json"
+        exited, printed, _ = self.run_main("--json", str(out))
+        self.assertIsNone(exited)
+        self.assertIn("Synthetic preview follow-up fixture", printed)
+        report = json.loads(out.read_text())
+        self.assertEqual(report["version"], "leteo 0.0 test")
+        self.assertEqual(set(report["arms"]), {"three", "one", "titles", "omit-repeated"})
+        self.assertEqual(PreviewCli.FakeEngine.created[-1].failures, [])
+
+    def test_failed_replies_and_serializer_drift_are_refused_before_reporting(self):
+        for kwargs in ({"fail_tool": "mem_search"}, {"fail_tool": "mem_get_observation"},
+                       {"bad_search_serializer": True}):
+            with self.subTest(**kwargs):
+                exited, printed, _ = self.run_main(**kwargs)
+                self.assertIsNotNone(exited, "a failed or drifted reply must stop the run")
+                message = str(exited.code)
+                self.assertNotEqual(exited.code, 0)
+                self.assertIn("measurement failed, no result printed", message)
+                self.assertIn("leteo: ", message)
+                self.assertEqual(printed, "")
 
 
 if __name__ == "__main__":

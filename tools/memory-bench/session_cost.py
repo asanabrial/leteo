@@ -816,7 +816,11 @@ PREVIEW_FIXTURE_LABELS = (
 
 
 def preview_reply_parts(payload):
-    """Both reply forms with one serializer, so arms differ only in page fields."""
+    """Serialize a page the way the server's text and structured content arrive.
+
+    The live runner checks these bytes against `call_parts` on every real reply,
+    so a serializer change fails closed instead of being counted as a saving.
+    """
     return (
         json.dumps(payload, separators=(",", ":"), ensure_ascii=False),
         json.dumps(payload, ensure_ascii=False),
@@ -879,16 +883,22 @@ def reply_has_evidence(text, structured, evidence):
 def run_preview_arm(arm, labels, search, fetch, count):
     """Replay labelled targets under one arm against real or stub MCP replies.
 
-    Each target requires its literal evidence phrase. A page without the phrase
-    pays one `mem_get_observation` when the target id is present; evidence
-    missing after that fetch is a miss, never a saving.
+    `search(query)` returns the actual `(text, structured)` reply pair, and
+    `fetch(id)` returns the actual pair for `mem_get_observation`. Each target
+    requires its literal evidence phrase. A page without the phrase pays one
+    fetch when the target id is present; evidence missing after that fetch is a
+    miss, never a saving.
     """
     seen = set()
     rows = []
     for label in labels:
-        payload = search(label["query"])
+        raw_text, raw_structured = search(label["query"])
+        payload = json.loads(raw_structured)
         page = arm_page(payload, arm, seen)
-        text, structured = preview_reply_parts(page)
+        if page == payload:
+            text, structured = raw_text, raw_structured
+        else:
+            text, structured = preview_reply_parts(page)
         page_text, page_structured = count(text), count(structured)
         ids = [row.get("id") for row in page.get("results", [])]
         fetched = False
@@ -1001,6 +1011,20 @@ def print_preview_report(report):
                       f"{arm['break_even_fetch_total']:,.1f}{estimate}")
 
 
+def preview_wire_parts(eng, tool, resp):
+    """Real reply parts, refused if the server no longer matches the arm serializer."""
+    try:
+        text, structured = call_parts(resp, tool)
+        if preview_reply_parts(json.loads(structured)) != (text, structured):
+            eng.failures.append(
+                f"leteo: {tool} reply forms differed from the preview fixture serializer")
+            return None
+    except (ReplyFailed, ValueError) as failure:
+        eng.failures.append(f"leteo: {failure}")
+        return None
+    return text, structured
+
+
 def save_preview_fixture(mcp, project):
     ids = {}
     for mem in PREVIEW_FIXTURE_MEMORIES:
@@ -1028,23 +1052,14 @@ def run_preview_followup(args, count, unit, work):
         labels = [dict(label, target=ids[label["target"]]) for label in PREVIEW_FIXTURE_LABELS]
 
         def search(query):
-            try:
-                _, structured = call_parts(
-                    mcp.request("tools/call", {"name": "mem_search",
-                                               "arguments": {"query": query, "limit": 10}}), "mem_search")
-            except ReplyFailed as failure:
-                eng.failures.append(f"leteo: {failure}")
-                return {}
-            return json.loads(structured)
+            parts = preview_wire_parts(eng, "mem_search", mcp.request(
+                "tools/call", {"name": "mem_search", "arguments": {"query": query, "limit": 10}}))
+            return parts if parts is not None else ("", "{}")
 
         def fetch(ident):
-            try:
-                return call_parts(
-                    mcp.request("tools/call", {"name": "mem_get_observation", "arguments": {"id": ident}}),
-                    "mem_get_observation")
-            except ReplyFailed as failure:
-                eng.failures.append(f"leteo: {failure}")
-                return "", ""
+            parts = preview_wire_parts(eng, "mem_get_observation", mcp.request(
+                "tools/call", {"name": "mem_get_observation", "arguments": {"id": ident}}))
+            return parts if parts is not None else ("", "")
 
         report = preview_report(labels, search, fetch, count, unit)
     finally:

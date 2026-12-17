@@ -266,8 +266,9 @@ arms: three previews (shipped), one preview, titles only, and repeated previews
 omitted when the same simulated session already showed an identical preview for
 an unchanged id, project, revision and caveats. Evidence absent after the fetch
 is a miss, not a saving. This replays a fetch rule, not agent behaviour; text
-and structured reply forms are counted separately with the same serializer per
-arm.
+and structured reply forms are counted separately, and the fixture checks its
+page serializer against the live `call_parts` reply forms so a mismatch is
+refused rather than reported.
 
 On 2026-12-17 against the release binary from `44c4521`, with bytes/4 estimates
 because tiktoken was not installed (a different unit from the tiktoken figures

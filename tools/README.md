@@ -414,6 +414,13 @@ position holds. `--only real|synthetic` replays one source. The columns are
 columns are ignored. `session_cost_data/labels.example.tsv` is a synthetic
 example; `--build-fixture OUT.db` writes the store it was labelled against, the
 comparison corpus in write order, so the ids line up (a test holds them to it).
+Two `--labels ... --json` results can be compared offline with
+`--compare BEFORE.json AFTER.json` (and `--json OUT.json` for the report). Each
+case carries a digest of the original labelled fields, and both results must
+have the same case set, labels, expected ids, sources and unit; changed prompts
+at a reused id, duplicate ids, failed hooks and older results without a digest
+are refused. The paired report lists only case ids, outcome counts, gains and
+losses and cost differences, never prompts or memory content.
 `bench_any.py` reruns Engram with its opt-in `match_mode: "any"`, which agents
 only get if they ask for it.
 

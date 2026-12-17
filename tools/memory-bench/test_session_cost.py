@@ -43,6 +43,21 @@ def tiny_store(path, rows=()):
     c.close()
 
 
+def case_item(case_id, label, best, injected, tokens=0, bytes_=0, *, prompt=None, source="synthetic", **extra):
+    original = {"id": case_id, "created_at": "2026-01-01 00:00:00", "project": "p", "source": source,
+                "prompt": f"PROMPT-CONTENT-{case_id}" if prompt is None else prompt,
+                "label": label, "best": best}
+    item = {"id": case_id, "label": label, "best": best, "source": source, "rc": 0,
+            "injected": injected, "tokens": tokens, "bytes": bytes_, "ms": 1,
+            "visible": f"SECRET-MEMORY-CONTENT-{case_id}", "input_digest": sc.input_digest(original)}
+    item.update(extra)
+    return item
+
+
+def replay_report(items, unit="tokens", score=None):
+    return {"unit": unit, "score": sc.score(items) if score is None else score, "items": items}
+
+
 class Counting(unittest.TestCase):
     def test_a_hook_is_counted_by_its_additional_context_alone(self):
         out = json.dumps({"systemMessage": "for the user", "hookSpecificOutput": {"additionalContext": "for the model"}})
@@ -157,6 +172,47 @@ class Labels(unittest.TestCase):
         ])
         self.assertIsNone(silent["precision"])
         self.assertEqual((silent["named"], silent["named_right"]), (0, 0))
+
+    def test_equal_totals_reveal_changed_cases(self):
+        before_items = [
+            case_item("neutral-a", "neutral", [], [], 0, 0),
+            case_item("neutral-b", "neutral", [], [9], 40, 100),
+            case_item("related-a", "related", [1], [1], 50, 120),
+            case_item("related-b", "related", [1], [2], 50, 120),
+            case_item("related-silent", "related", [1], [], 0, 0),
+        ]
+        after_items = [
+            {**before_items[0], "injected": [9], "tokens": 40, "bytes": 100},
+            {**before_items[1], "injected": [], "tokens": 0, "bytes": 0},
+            {**before_items[2], "injected": [2]},
+            {**before_items[3], "injected": [1]},
+            before_items[4],
+        ]
+        before, after = replay_report(before_items), replay_report(after_items)
+        self.assertEqual(sc.score(before_items), sc.score(after_items),
+                         "swapping two neutral and two related outcomes preserves every aggregate total")
+        report = sc.compare_replays(before, after)
+        self.assertEqual([(c["id"], c["from"], c["to"]) for c in report["gains"]],
+                         [("neutral-b", "spoke", "silent"), ("related-b", "wrong", "correct")])
+        self.assertEqual([(c["id"], c["from"], c["to"]) for c in report["losses"]],
+                         [("neutral-a", "silent", "spoke"), ("related-a", "correct", "wrong")])
+        self.assertEqual((report["unchanged"], report["cases"]), (1, 5))
+        self.assertEqual(report["counts"]["before"]["related_wrong"], 1)
+        self.assertEqual(report["counts"]["before"]["related_silent"], 1)
+        for key in ("tokens_total", "tokens_neutral", "bytes_total", "bytes_neutral"):
+            self.assertEqual(report["cost"][key]["delta"], 0, key)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sc.print_paired_report(report)
+        text = buf.getvalue()
+        for case_id in ("neutral-a", "neutral-b", "related-a", "related-b"):
+            self.assertIn(case_id, text)
+        self.assertIn("gains: 2", text)
+        self.assertIn("losses: 2", text)
+        self.assertNotIn("SECRET-MEMORY-CONTENT", text)
+        self.assertNotIn("SECRET-MEMORY-CONTENT", json.dumps(report))
+        self.assertNotIn("PROMPT-CONTENT", text)
+        self.assertNotIn("PROMPT-CONTENT", json.dumps(report))
 
     def test_the_example_labels_name_the_memories_the_fixture_builder_writes(self):
         # The fixture is the comparison corpus in write order, so id N is the
@@ -362,6 +418,140 @@ class HookFailure(unittest.TestCase):
         msg, out = self.run_failing(d, stub, ["--labels", str(d / "l.tsv")])
         self.assertIn("prompt 'ok thanks' exited 3: boom: labels", msg)
         self.assertEqual(out, "")
+
+    def test_paired_report_refuses_a_replay_that_recorded_a_failed_hook(self):
+        good = case_item("c1", "neutral", [], [])
+        failed = {**good, "rc": 3}
+        with self.assertRaisesRegex(sc.ReplayError, "failed hook"):
+            sc.compare_replays(replay_report([good]), replay_report([failed]))
+        bad_score = replay_report([good], score={**sc.score([good]), "hook_failures": 1})
+        with self.assertRaisesRegex(sc.ReplayError, "failed hook"):
+            sc.compare_replays(replay_report([good]), bad_score)
+
+
+class PairedReplay(unittest.TestCase):
+    """The offline comparator over two labelled replay JSON results."""
+
+    def test_wrong_suggestion_and_silence_are_distinct_outcomes(self):
+        before = [
+            case_item("correct", "related", [1], [1]),
+            case_item("wrong", "related", [1], [2]),
+            case_item("silent", "related", [1], []),
+        ]
+        after = [
+            {**before[0], "injected": []},
+            {**before[1], "injected": []},
+            {**before[2], "injected": [2]},
+        ]
+        report = sc.compare_replays(replay_report(before), replay_report(after))
+        self.assertEqual((report["counts"]["before"]["related_wrong"],
+                          report["counts"]["before"]["related_silent"],
+                          report["counts"]["after"]["related_wrong"],
+                          report["counts"]["after"]["related_silent"]), (1, 1, 1, 2))
+        self.assertEqual([(c["id"], c["from"], c["to"]) for c in report["gains"]],
+                         [("wrong", "wrong", "silent")])
+        self.assertEqual([(c["id"], c["from"], c["to"]) for c in report["losses"]],
+                         [("correct", "correct", "silent"), ("silent", "silent", "wrong")])
+        self.assertEqual(sc.case_outcome(before[1]), "wrong")
+        self.assertEqual(sc.case_outcome(before[2]), "silent")
+
+    def test_rejects_reused_ids_with_changed_inputs_duplicate_ids_and_case_sets(self):
+        base = case_item("c1", "related", [1], [1])
+        other = case_item("c2", "neutral", [], [])
+        report = replay_report([base, other])
+        with self.subTest("changed prompt at reused id"):
+            changed = case_item("c1", "related", [1], [1], prompt="PROMPT-CONTENT-other")
+            with self.assertRaisesRegex(sc.ReplayError, "input fields"):
+                sc.compare_replays(report, replay_report([changed, other]))
+        for field, value, message in (
+                ("label", "neutral", "changed its label"),
+                ("best", [2], "changed its expected ids"),
+                ("source", "real", "changed its source")):
+            with self.subTest(field=field):
+                changed = {**base, field: value}
+                if field == "label":
+                    changed["best"] = []
+                with self.assertRaisesRegex(sc.ReplayError, message):
+                    sc.compare_replays(report, replay_report([changed, other]))
+        with self.subTest("duplicate id"):
+            with self.assertRaisesRegex(sc.ReplayError, "duplicate case id"):
+                sc.compare_replays(report, replay_report([base, base]))
+        with self.subTest("mismatched case set"):
+            with self.assertRaisesRegex(sc.ReplayError, "different case sets"):
+                sc.compare_replays(report, replay_report([base]))
+        with self.subTest("incompatible units"):
+            with self.assertRaisesRegex(sc.ReplayError, "incompatible units"):
+                sc.compare_replays(report, replay_report([base, other], unit="bytes/4"))
+        with self.subTest("older result without a digest"):
+            old = {k: v for k, v in base.items() if k != "input_digest"}
+            with self.assertRaisesRegex(sc.ReplayError, "lacks an input_digest"):
+                sc.compare_replays(replay_report([old, other]), report)
+        with self.subTest("incomplete input"):
+            with self.assertRaisesRegex(sc.ReplayError, "incomplete"):
+                sc.compare_replays({"unit": "tokens", "items": [base]}, report)
+            with self.assertRaisesRegex(sc.ReplayError, "incomplete"):
+                missing_field = replay_report([base, {k: v for k, v in other.items() if k != "tokens"}],
+                                              score=report["score"])
+                sc.compare_replays(missing_field, report)
+
+    def test_identical_replays_report_no_changes(self):
+        items = [case_item("neutral", "neutral", [], []),
+                 case_item("spoke", "neutral", [], [3], 20, 50),
+                 case_item("correct", "related", [1], [1], 30, 70),
+                 case_item("wrong", "related", [1], [2], 30, 70),
+                 case_item("silent", "related", [1], [], 0, 0)]
+        report = sc.compare_replays(replay_report(items), replay_report(list(items)))
+        self.assertEqual((report["gains"], report["losses"], report["unchanged"]), ([], [], 5))
+        self.assertEqual(report["counts"]["before"], report["counts"]["after"])
+        for cost in report["cost"].values():
+            self.assertEqual((cost["before"], cost["after"], cost["delta"]),
+                             (cost["before"], cost["before"], 0))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sc.print_paired_report(report)
+        self.assertIn("no changed cases", buf.getvalue())
+        self.assertNotIn("SECRET-MEMORY-CONTENT", buf.getvalue())
+        self.assertNotIn("SECRET-MEMORY-CONTENT", json.dumps(report))
+        self.assertNotIn("PROMPT-CONTENT", buf.getvalue())
+        self.assertNotIn("PROMPT-CONTENT", json.dumps(report))
+
+    def test_compare_cli_reads_two_replay_json_files_and_writes_the_report(self):
+        d = pathlib.Path(tempfile.mkdtemp())
+        before = [case_item("c1", "neutral", [], [7], 20, 50)]
+        after = [{**before[0], "injected": []}]
+        before_path, after_path, out_path = d / "before.json", d / "after.json", d / "paired.json"
+        before_path.write_text(json.dumps(replay_report(before)))
+        after_path.write_text(json.dumps(replay_report(after)))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sc.main(["--compare", str(before_path), str(after_path), "--json", str(out_path)])
+        self.assertIn("c1  neutral: spoke -> silent", buf.getvalue())
+        self.assertIn("c1", buf.getvalue())
+        self.assertNotIn("SECRET-MEMORY-CONTENT", buf.getvalue())
+        self.assertNotIn("PROMPT-CONTENT", buf.getvalue())
+        saved = json.loads(out_path.read_text())
+        self.assertEqual([c["id"] for c in saved["gains"]], ["c1"])
+        self.assertNotIn("SECRET-MEMORY-CONTENT", out_path.read_text())
+        self.assertNotIn("PROMPT-CONTENT", out_path.read_text())
+        with self.subTest("unreadable input"):
+            with self.assertRaises(SystemExit) as caught:
+                sc.main(["--compare", str(d / "missing.json"), str(after_path)])
+            self.assertIn("cannot read before replay", str(caught.exception.code))
+
+    def test_replay_attaches_a_stable_digest_of_the_original_input_fields(self):
+        def hook(_kind, _sid, **kwargs):
+            text = "- #1 [x] title\n"
+            return json.dumps({"hookSpecificOutput": {"additionalContext": text}}), "", 0, 1
+
+        d = pathlib.Path(tempfile.mkdtemp())
+        engine = SimpleNamespace(db=None, cwd=d / "work", hook=hook)
+        item = {"id": "c1", "created_at": "2026-01-01 00:00:00", "project": "p",
+                "source": "synthetic", "prompt": "ask #1", "label": "related", "best": [1]}
+        result = sc.replay(engine, [item], len)
+        self.assertEqual(result[0]["input_digest"], sc.input_digest(item))
+        changed = dict(item, prompt="ask differently #1")
+        changed_result = sc.replay(engine, [changed], len)
+        self.assertNotEqual(result[0]["input_digest"], changed_result[0]["input_digest"])
 
 
 class FailedReply(unittest.TestCase):

@@ -255,6 +255,48 @@ keeps the id and title `mem_get_observation` needs. **Five was not spent on
 anything the fixture asked for**: it buys bodies for two rows and 18.8 tokens
 per search, and no query in the fixture set reads past the third.
 
+#### Following the reads a shorter page causes
+
+To price the reads a shorter page can cause, `session_cost.py --preview-followup`
+writes five synthetic memories and one outside the query into a temporary store
+through real `mem_save` calls, runs real `mem_search` pages and charges one real
+`mem_get_observation` whenever a labelled target's literal evidence phrase is
+not in the page and its id is present. Ranking and metadata are fixed across four
+arms: three previews (shipped), one preview, titles only, and repeated previews
+omitted when the same simulated session already showed an identical preview for
+an unchanged id, project, revision and caveats. Evidence absent after the fetch
+is a miss, not a saving. This replays a fetch rule, not agent behaviour; text
+and structured reply forms are counted separately, and the fixture checks its
+page serializer against the live `call_parts` reply forms so a mismatch is
+refused rather than reported.
+
+On 2026-12-17 against the release binary from `44c4521`, with bytes/4 estimates
+because tiktoken was not installed (a different unit from the tiktoken figures
+above):
+
+```
+arm            hits  extra calls  text/hit  structured/hit  total/hit  break-even mean fetch cost
+three          6/7   3            704.0     722.8           1,426.8    -
+one            6/7   6            595.5     614.5           1,210.0    1,026.7
+titles         6/7   6            467.2     486.2           953.3      1,540.0
+omit-repeated  6/7   5            473.0     491.5           964.5      1,980.0
+```
+
+The break-even mean fetch cost is the mean reply cost per extra fetch at which an
+arm equals three previews. All four arms hit 6 of 7 labelled targets and miss the
+target absent from the page; an arm with zero hits reports unavailable instead
+of zero. In this fixture the shorter arms stayed cheaper per evidence hit at the
+measured fetch cost, and the one-preview arm would need fetches of about 1,027
+bytes/4 tokens to lose its advantage. The fixture is synthetic, not the private
+store's ten-query sample, and cannot say what an agent would choose to fetch.
+
+```bash
+cargo build --release
+python3 tools/memory-bench/session_cost.py \
+    --leteo-bin target/release/leteo --preview-followup --workdir /tmp \
+    --json /tmp/preview-followup.json
+```
+
 ### The tool list, corrected
 
 An earlier version of this page put the `tools/list` array at 19 tools, 47,781 bytes and about 12,000 tokens, and called it 78% of the fixed cost. Two things were wrong. The count: the agent profile has **20** tools (the default profile has 23). And the measure: the array holds more than the model is sent. A client shows the model each tool's name, description and input schema. The **output schema** of each tool is in the array too, and the model is not sent it. Counted properly:

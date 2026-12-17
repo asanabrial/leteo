@@ -770,7 +770,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                 // the leading rows and titles only after them. `--full` is the
                 // one way to ask for every body whole, because a single memory
                 // can be 50,000 bytes and a terminal is a context window too.
-                print_json(&crate::mcp::search_page(found))?;
+                print_json(&crate::mcp::search_page(found, &query))?;
             }
         }
         Command::Prompt {

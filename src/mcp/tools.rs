@@ -608,13 +608,20 @@ impl LeteoMcpServer {
             _ => None,
         };
 
+        let end = if clamped {
+            SearchEnd::Clamped
+        } else if more {
+            SearchEnd::More
+        } else {
+            SearchEnd::Complete
+        };
         let mut found = SearchOutput::new(
             results,
             envelope,
-            clamped,
+            &params.query,
+            end,
             &caveats,
             elsewhere,
-            more,
             corrections,
         );
         let applied = store.effective_search_limit(limit);

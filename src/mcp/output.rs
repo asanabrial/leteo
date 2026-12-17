@@ -1246,11 +1246,13 @@ fn search_row(
     result: SearchResult,
     rank: usize,
     envelope_project: Option<&str>,
+    query: &str,
 ) -> (SearchHit, bool, bool) {
     let (partial, semantic) = (result.partial, result.semantic);
     let mut observation = ObservationOutput::from(result.observation);
     if rank < crate::mcp::SEARCH_PREVIEW_ROWS {
-        observation = observation.preview();
+        (observation.content, observation.content_truncated) =
+            search_preview_of(observation.content, query, semantic);
     } else {
         observation.content = String::new();
         observation.content_truncated = false;
@@ -1262,17 +1264,119 @@ fn search_row(
     )
 }
 
+/// A leading row's preview, preferring a complete late paragraph whose
+/// distinct query-term coverage beats the prefix.
+///
+/// A literal match past the 400-byte cut used to be invisible while the row
+/// ranked first on those same words, which sent the agent to a second read for
+/// text the page could show. The excerpt is a whole paragraph from the body,
+/// never a spliced sentence, so a negation or condition around the match stays
+/// with it. The highest-coverage paragraph wins before the budget check: an
+/// oversized winner keeps the prefix rather than falling to a less relevant
+/// paragraph that happens to fit. Semantic-only rows and queries with no
+/// content terms keep the prefix too, because no lexical passage is evidence
+/// for them.
+fn search_preview_of(content: String, query: &str, semantic: bool) -> (String, bool) {
+    if semantic || content.len() <= PREVIEW_BYTES {
+        return preview_of(content);
+    }
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return preview_of(content);
+    }
+    let prefix = normalize::truncate_content(content.clone(), PREVIEW_BYTES);
+    let prefix_body = prefix
+        .strip_suffix(normalize::TRUNCATED_MARKER)
+        .unwrap_or(&prefix);
+    let prefix_coverage = coverage(&words_in(prefix_body), &terms);
+    let mut winner: Option<(&str, usize)> = None;
+    for paragraph in paragraphs(&content) {
+        let covered = coverage(&words_in(paragraph), &terms);
+        if winner.is_none_or(|(_, best)| covered > best) {
+            winner = Some((paragraph, covered));
+        }
+    }
+    if let Some((paragraph, covered)) = winner
+        && covered > prefix_coverage
+        && SEARCH_OMITTED_PREFIX.len() + paragraph.len() + 1 + normalize::TRUNCATED_MARKER.len()
+            <= PREVIEW_BYTES
+    {
+        return (
+            format!(
+                "{SEARCH_OMITTED_PREFIX}{paragraph} {}",
+                normalize::TRUNCATED_MARKER
+            ),
+            true,
+        );
+    }
+    (prefix, true)
+}
+
+/// Complete paragraphs separated by blank lines, with only edge whitespace
+/// trimmed so the excerpt stays a verbatim slice of the body.
+fn paragraphs(content: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        if line.trim().is_empty() {
+            let paragraph = content[start..line_start].trim();
+            if !paragraph.is_empty() {
+                found.push(paragraph);
+            }
+            start = offset;
+        }
+    }
+    let paragraph = content[start..].trim();
+    if !paragraph.is_empty() {
+        found.push(paragraph);
+    }
+    found
+}
+
+/// The query's content terms as lowercase alphanumeric word tokens, so a term
+/// matches a paragraph once without rescanning the paragraph for each term.
+fn query_terms(query: &str) -> Vec<Vec<String>> {
+    normalize::content_terms(query)
+        .into_iter()
+        .map(|term| {
+            normalize::unquote_fts_term(&term)
+                .split(|character: char| !character.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>()
+        })
+        .filter(|term: &Vec<String>| !term.is_empty())
+        .collect()
+}
+
+fn words_in(text: &str) -> std::collections::HashSet<String> {
+    text.split(|character: char| !character.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+fn coverage(words: &std::collections::HashSet<String>, terms: &[Vec<String>]) -> usize {
+    terms
+        .iter()
+        .filter(|term| term.iter().all(|word| words.contains(word)))
+        .count()
+}
+
 /// The page `leteo search` prints: the tool's rows, as JSON.
 ///
 /// As JSON rather than as [`SearchHit`] so the terminal and the tool cannot
 /// drift apart without a test failing, and so the CLI does not have to grow a
 /// second copy of the preview rule.
-pub(crate) fn search_page(results: Vec<SearchResult>) -> Vec<serde_json::Value> {
+pub(crate) fn search_page(results: Vec<SearchResult>, query: &str) -> Vec<serde_json::Value> {
     results
         .into_iter()
         .enumerate()
         .map(|(rank, result)| {
-            let (observation, partial, semantic) = search_row(result, rank, None);
+            let (observation, partial, semantic) = search_row(result, rank, None, query);
             serde_json::to_value(SearchResultOutput {
                 observation,
                 partial,
@@ -1308,6 +1412,13 @@ pub(super) struct SearchOutput {
     pub(super) clamped: Vec<ClampedLimit>,
 }
 
+/// How the page ended, so the hint order and the store cap stay one fact.
+pub(super) enum SearchEnd {
+    Complete,
+    More,
+    Clamped,
+}
+
 impl SearchOutput {
     /// `clamped` says the store's own maximum, not the caller's `limit`, is
     /// what ended this list.
@@ -1329,10 +1440,10 @@ impl SearchOutput {
     pub(super) fn new(
         value: Vec<SearchResult>,
         project_context: ProjectEnvelope,
-        clamped: bool,
+        query: &str,
+        end: SearchEnd,
         caveats: &std::collections::BTreeMap<String, Vec<crate::memory::model::Caveat>>,
         elsewhere: Option<(String, usize, usize)>,
-        more: bool,
         corrections: Vec<crate::store::Correction>,
     ) -> Self {
         let widened = value.iter().any(|result| result.partial);
@@ -1347,7 +1458,7 @@ impl SearchOutput {
                     .cloned()
                     .unwrap_or_default();
                 let (mut observation, partial, semantic) =
-                    search_row(result, rank, Some(&envelope_project));
+                    search_row(result, rank, Some(&envelope_project), query);
                 observation.caveats = said.into_iter().map(Into::into).collect();
                 SearchResultOutput {
                     observation,
@@ -1377,9 +1488,9 @@ impl SearchOutput {
             Some(SEMANTIC_MATCH_HINT.to_owned())
         } else if widened {
             Some(PARTIAL_MATCH_HINT.to_owned())
-        } else if clamped {
+        } else if matches!(end, SearchEnd::Clamped) {
             Some(clamped_hint(results.len()))
-        } else if more {
+        } else if matches!(end, SearchEnd::More) {
             Some(MORE_MATCHED_HINT.to_owned())
         } else {
             None

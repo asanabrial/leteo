@@ -392,6 +392,11 @@ pub struct UpdateOutcome {
     /// the caller measures from its own `content`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_cut: Option<usize>,
+    /// What storing that edited body took out of it, for the same reason: the
+    /// fragment the caller sent can complete a credential with the words around
+    /// it, or land in a body that has held one since before they were redacted.
+    #[serde(skip)]
+    pub edited_removed: Option<crate::memory::normalize::Removed>,
     /// Set when the call asked for what was already stored, so nothing was
     /// written: `revision_count` and `updated_at` did not move, and no version
     /// was recorded.

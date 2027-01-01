@@ -611,10 +611,11 @@ fn readable(value: &str) -> String {
     strip_invisible(&strip_nul(&redacted)).into_owned()
 }
 
-/// What a write takes out of the texts it was given without being asked to.
+/// What a write takes out of a text without being asked to.
 ///
 /// One answer for every reply that reports it, so a new kind of removal reaches
-/// all of them or none.
+/// all of them or none. What was inside a `<private>` span is not in it: that
+/// was asked for.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Removed {
     pub invisible: usize,
@@ -622,15 +623,30 @@ pub struct Removed {
     pub credentials: Vec<&'static str>,
 }
 
+impl Removed {
+    /// Adds what another text of the same write lost, each kind still once.
+    pub fn extend(&mut self, other: Self) {
+        self.invisible += other.invisible;
+        for kind in other.credentials {
+            if !self.credentials.contains(&kind) {
+                self.credentials.push(kind);
+            }
+        }
+    }
+}
+
+/// What storing these texts will take out of them.
+///
+/// They have to be the texts as they arrived: one that [`strip_private`] has
+/// been over has nothing left to report. Credentials are looked for where it
+/// looks for them, once the characters nobody can see are gone.
 pub fn removed<'a>(texts: impl IntoIterator<Item = &'a str>) -> Removed {
     let mut all = Removed::default();
     for text in texts {
-        all.invisible += invisible_characters(text);
-        for kind in crate::memory::secrets::kinds_in(&readable(text)) {
-            if !all.credentials.contains(&kind) {
-                all.credentials.push(kind);
-            }
-        }
+        all.extend(Removed {
+            invisible: invisible_characters(text),
+            credentials: crate::memory::secrets::kinds_in(&readable(text)),
+        });
     }
     all
 }
@@ -1982,7 +1998,8 @@ is per host",
 
     #[test]
     fn a_credential_split_by_a_character_nobody_sees_is_still_one() {
-        let (kind, value) = crate::memory::secrets::samples().remove(4);
+        let kind = "GitHub token";
+        let value = crate::memory::secrets::sample(kind);
         let split = format!("{}\u{200B}{}", &value[..12], &value[12..]);
         assert_eq!(strip_private(&split), format!("[REDACTED: {kind}]"));
         assert_eq!(

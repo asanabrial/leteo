@@ -310,7 +310,8 @@ fn an_import_keeps_no_known_credential_in_any_text() {
         })
         .unwrap();
 
-    let (kind, credential) = crate::memory::secrets::samples().remove(0);
+    let kind = "Slack webhook";
+    let credential = crate::memory::secrets::sample(kind);
     let mut data = source.export().unwrap();
     let text = format!("sent to {credential} nightly");
     data.sessions[0].summary = Some(text.clone());

@@ -990,10 +990,12 @@ impl Store {
         // text, so this is the only place that length exists; a full-body write
         // measures its own cut from the text it sent.
         let mut edited_cut = None;
+        let mut edited_removed = None;
         let content = if let Some(find) = input.find.as_deref() {
             let edited = current
                 .content
                 .replacen(find, input.replace.as_deref().unwrap_or(""), 1);
+            edited_removed = Some(normalize::removed([edited.as_str()]));
             let stripped = normalize::strip_private(&edited);
             edited_cut = (stripped.len() > max_length).then_some(stripped.len());
             normalize::truncate_content(stripped, max_length)
@@ -1052,6 +1054,7 @@ impl Store {
                 observation: current,
                 replaced: None,
                 edited_cut: None,
+                edited_removed,
                 unchanged: true,
             });
         }
@@ -1211,6 +1214,7 @@ impl Store {
             observation,
             replaced,
             edited_cut,
+            edited_removed,
             unchanged: false,
         })
     }

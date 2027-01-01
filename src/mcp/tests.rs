@@ -805,7 +805,8 @@ fn a_credential_is_redacted_by_every_writing_tool_and_named_by_kind() {
             .create_session("credentials", "leteo", "C:/workspace")
             .unwrap();
     }
-    let (kind, value) = crate::memory::secrets::samples().remove(0);
+    let kind = "Slack webhook";
+    let value = crate::memory::secrets::sample(kind);
     let text = format!("The alerts are sent to {value} from the nightly job");
     let told = |tool: &str, hint: Option<&str>| {
         let hint = hint.unwrap_or_default();
@@ -838,6 +839,41 @@ fn a_credential_is_redacted_by_every_writing_tool_and_named_by_kind() {
             .unwrap()
             .0;
         told("mem_update", updated.hint.as_deref());
+    }
+
+    // The fragment alone is no credential; with the words already there it is.
+    let (start, end) = value.split_at(value.len() - 20);
+    for (stored, edit) in [
+        (
+            format!("The alerts go to {start}"),
+            json!({"find": start, "replace": value}),
+        ),
+        (
+            format!("The alerts go to {start}HERE"),
+            json!({"find": "HERE", "replace": end}),
+        ),
+    ] {
+        let prepared = server
+            .mem_update(Parameters(
+                serde_json::from_value(json!({
+                    "id": id, "expected_project": "leteo", "content": stored,
+                }))
+                .unwrap(),
+            ))
+            .unwrap()
+            .0;
+        assert!(
+            !prepared.hint.unwrap_or_default().contains("Redacted"),
+            "half an address is not one"
+        );
+        let mut edit = edit;
+        edit["id"] = json!(id);
+        edit["expected_project"] = json!("leteo");
+        let edited = server
+            .mem_update(Parameters(serde_json::from_value(edit).unwrap()))
+            .unwrap()
+            .0;
+        told("mem_update by fragment", edited.hint.as_deref());
     }
 
     let other = server

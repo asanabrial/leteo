@@ -289,14 +289,12 @@ impl LeteoMcpServer {
             .title
             .as_deref()
             .and_then(crate::memory::normalize::title_cut);
-        let removed = crate::memory::normalize::removed(
-            [
-                params.title.as_deref(),
-                params.content.as_deref(),
-                params.replace.as_deref(),
-            ]
-            .into_iter()
-            .flatten(),
+        // `replace` is not here for the reason the cut is not: what it became is
+        // only known to the store, and comes back on the outcome.
+        let mut removed = crate::memory::normalize::removed(
+            [params.title.as_deref(), params.content.as_deref()]
+                .into_iter()
+                .flatten(),
         );
         let outcome = store
             .update_observation_with_replaced(
@@ -322,8 +320,10 @@ impl LeteoMcpServer {
             observation: updated,
             replaced,
             edited_cut,
+            edited_removed,
             unchanged,
         } = outcome;
+        removed.extend(edited_removed.unwrap_or_default());
         let content_cut = content_cut.or(edited_cut);
         let stored_bytes = updated.content.len();
         let stored_title = updated.title.len();

@@ -280,7 +280,11 @@ fn model_visible_tokens(server: &LeteoMcpServer) -> usize {
 /// the tree that set it, `session_cost.py`'s spaced-JSON count read 5,332 for
 /// the same tools, against 6,008 on 0.6.1. Raising the ceiling is a deliberate
 /// edit beside the change that needs it, never an accident of prose.
-const MODEL_VISIBLE_TOOLS_CEILING: usize = 5_125;
+///
+/// It went from 5,125 to 5,140 for `match_mode`, whose old sentence read as if
+/// the default gave up when one word was missing: agents sent `any` in 48 of 86
+/// recorded searches, and that mode ranked worse.
+const MODEL_VISIBLE_TOOLS_CEILING: usize = 5_140;
 
 #[test]
 fn the_model_visible_tool_list_stays_under_its_recorded_ceiling() {

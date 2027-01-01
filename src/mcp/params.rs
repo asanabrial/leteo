@@ -232,7 +232,7 @@ pub(super) struct SearchParams {
     /// twenty, and now it says so.
     #[schemars(range(min = 1, max = 20))]
     pub(super) limit: Option<usize>,
-    /// `all` already relaxes if no memory has every word. `any` skips that,
+    /// `all`, the default, relaxes if none has every word. `any` skips that,
     /// matches any one word and may miss what `all` finds.
     #[serde(default)]
     pub(super) match_mode: MatchMode,

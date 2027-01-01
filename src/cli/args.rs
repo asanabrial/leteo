@@ -94,7 +94,7 @@ pub enum Command {
         /// fill a context window.
         #[arg(long)]
         full: bool,
-        /// `all` already relaxes if no memory has every word. `any` skips that,
+        /// `all`, the default, relaxes if none has every word. `any` skips that,
         /// matches any one word and may miss what `all` finds.
         #[arg(long, value_enum, default_value_t = MatchMode::All)]
         match_mode: MatchMode,

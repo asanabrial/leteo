@@ -53,6 +53,11 @@ All notable changes to Leteo are documented in this file.
   read one by one, about 15 had been instructions for a single piece of work.
   They now say that a preference is what will still hold in another task, at 22
   bytes a session. Whether agents follow it is not yet measured (#813).
+- **The notice that a memory is due reaches somebody who can act on it.** The
+  line at the start of a session goes to the person and named an agent's tool;
+  it now says to ask the agent. An agent that opens a due memory is told to
+  check it, correct it and set its next date, where it used to get the state
+  alone. No agent had ever worked through that queue (#814).
 
 ## [0.8.0] - 2027-01-01
 

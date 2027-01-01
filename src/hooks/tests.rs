@@ -3877,13 +3877,10 @@ fn every_surface_says_a_busy_store_the_same_way() {
 
 /// A session opening says when memories have come round for a reread.
 ///
-/// The review dates were computed, migrated and indexed, and nothing ever said
-/// the queue existed. `mem_review` reads it; the skill listed that tool among
-/// the nineteen without ever saying when to reach for it; no hook named it; the
-/// command line has no equivalent. On a real store 269 memories carry a review
-/// date and the first falls due in 34 days — at which point nothing would have
-/// mentioned it. A window nothing opens is the same defect `policy` had when
-/// its own window could never fire.
+/// The review dates were computed, migrated and indexed, and nothing said so: a
+/// window nothing opens is the same defect `policy` had when its own window
+/// could never fire. The line is read by the person, and it named a tool only an
+/// agent has, so the queue stayed as unread as before.
 ///
 /// Said once, as a session opens, for the reason the pending verdicts are:
 /// every prompt would nag, and never is where this was.
@@ -3924,7 +3921,7 @@ fn a_session_opening_says_which_memories_have_come_round() {
     assert_eq!(store.count_review_due(Some("hook-project")).unwrap(), 0);
     let quiet = start_session(&mut store, temp.path());
     assert!(
-        !quiet.contains("mem_review"),
+        !quiet.contains("due for a reread"),
         "a store with nothing due says nothing about the queue: {quiet}"
     );
 
@@ -3939,8 +3936,8 @@ fn a_session_opening_says_which_memories_have_come_round() {
     assert_eq!(store.count_review_due(Some("hook-project")).unwrap(), 1);
     let said = start_session(&mut store, temp.path());
     assert!(
-        said.contains("mem_review"),
-        "a memory that has come round is named at the opening, with the tool that reads it: {said}"
+        said.contains("due for a reread. Ask your agent"),
+        "a memory that has come round is named at the opening, with what to do: {said}"
     );
 
     // And the count is the store's own, not a number the line invented: the

@@ -6629,6 +6629,7 @@ fn no_sentence_an_agent_reads_carries_the_source_it_was_written_in() {
             "nothing extracted hint",
             crate::mcp::output::NOTHING_EXTRACTED_HINT.to_owned(),
         ),
+        ("due hint", crate::mcp::output::DUE_HINT.to_owned()),
         (
             "unnamed summary hint",
             crate::mcp::output::UNNAMED_SUMMARY_HINT.to_owned(),
@@ -10644,6 +10645,72 @@ fn memory_in(session: &str, project: &str, title: &str, content: &str) -> AddObs
     }
 }
 
+/// The state alone said a memory was due and not what to do about it.
+#[test]
+fn opening_a_due_memory_says_how_to_settle_it_and_then_stops_saying_so() {
+    let (_temp, server) = test_server(McpOptions::default());
+    let (due, replaced) = {
+        let mut store = server.lock_store().unwrap();
+        store.enroll_project("leteo").unwrap();
+        store.create_session("s1", "leteo", "C:/repo").unwrap();
+        let mut save = |title: &str| {
+            store
+                .add_observation(AddObservation {
+                    session_id: "s1".to_owned(),
+                    kind: "decision".to_owned(),
+                    title: title.to_owned(),
+                    content: format!("{title}, with its reasons"),
+                    tool_name: None,
+                    project: Some("leteo".to_owned()),
+                    scope: "project".to_owned(),
+                    topic_key: None,
+                    prompt_sync_id: None,
+                })
+                .unwrap()
+                .observation
+        };
+        let due = save("Cache the sessions in Redis");
+        let replaced = save("Deploy from a laptop");
+        let newer = save("Deploy from the pipeline");
+        supersede(&mut store, &newer, &replaced);
+        (due, replaced)
+    };
+    let hint = |id: i64| {
+        server
+            .mem_get_observation(Parameters(GetObservationParams {
+                id,
+                include_history: false,
+            }))
+            .unwrap()
+            .0
+            .hint
+            .unwrap_or_default()
+    };
+    assert_eq!(hint(due.id), "", "not due yet");
+
+    make_due(&server, due.id);
+    make_due(&server, replaced.id);
+    let said = hint(due.id);
+    assert!(said.contains("mem_update"), "{said}");
+    assert!(said.contains("mark_reviewed"), "{said}");
+    assert!(
+        !hint(replaced.id).contains("due for a reread"),
+        "a replaced memory is not worth correcting"
+    );
+
+    server
+        .mem_review(Parameters(
+            serde_json::from_value(json!({
+                "action": "mark_reviewed",
+                "expected_project": "leteo",
+                "observation_id": due.id,
+            }))
+            .unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(hint(due.id), "", "its next date is set");
+}
+
 fn make_due(server: &LeteoMcpServer, id: i64) {
     server
         .lock_store()
@@ -11642,7 +11709,7 @@ fn a_tool_whose_caveat_lookup_failed_says_so_and_still_answers() {
     assert_eq!(context.hint, None);
     assert_eq!(reviewed.hint, None);
     assert_eq!(timeline.hint, None);
-    assert_eq!(read.hint, None);
+    assert_eq!(read.hint.as_deref(), Some(crate::mcp::output::DUE_HINT));
     assert_eq!(saved.hint, None);
 
     {

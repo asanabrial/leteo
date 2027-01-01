@@ -245,6 +245,21 @@ mod tests {
 
     use Interface::{English, Spanish};
 
+    /// The person reads these lines, and no `mem_` tool is theirs to call.
+    #[test]
+    fn no_line_about_a_reread_names_a_tool_of_the_agents() {
+        for language in Interface::ALL {
+            for count in [1, 3, 7] {
+                let said = due(language, count).unwrap();
+                assert!(!said.contains("mem_"), "{language:?}: {said}");
+                assert!(
+                    said.contains("agent") || said.contains("Agent") || said.contains("axente"),
+                    "{language:?} does not say who can do it: {said}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_span_is_said_in_the_largest_unit_that_still_reads() {
         assert_eq!(span(English, 1), "a minute");

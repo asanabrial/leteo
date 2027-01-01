@@ -162,8 +162,8 @@ const ENGLISH: Lines = Lines {
         "{name} remembers {count} memories here.",
     ),
     due: Counted::same(
-        "{name} has 1 memory due for a reread. Open the queue with mem_review.",
-        "{name} has {count} memories due for a reread. Open the queue with mem_review.",
+        "{name} has 1 memory due for a reread. Ask your agent to check it.",
+        "{name} has {count} memories due for a reread. Ask your agent to check them.",
     ),
     restored: Counted::same(
         "{name} held the thread: 1 memory restored.",
@@ -204,8 +204,8 @@ const SPANISH: Lines = Lines {
         "{name} recuerda {count} memorias de aquí.",
     ),
     due: Counted::same(
-        "{name} tiene 1 memoria que toca releer. Abre la cola con mem_review.",
-        "{name} tiene {count} memorias que tocan releer. Abre la cola con mem_review.",
+        "{name} tiene 1 memoria que toca releer. Pide a tu agente que la repase.",
+        "{name} tiene {count} memorias que tocan releer. Pide a tu agente que las repase.",
     ),
     restored: Counted::same(
         "{name} mantuvo el hilo: 1 memoria recuperada.",
@@ -247,8 +247,8 @@ const PORTUGUESE: Lines = Lines {
         "{name} lembra-se de {count} memórias daqui.",
     ),
     due: Counted::same(
-        "{name} tem 1 memória para reler. Abre a fila com mem_review.",
-        "{name} tem {count} memórias para reler. Abre a fila com mem_review.",
+        "{name} tem 1 memória para reler. Pede ao teu agente que a reveja.",
+        "{name} tem {count} memórias para reler. Pede ao teu agente que as reveja.",
     ),
     restored: Counted::same(
         "{name} segurou o fio: 1 memória recuperada.",
@@ -290,8 +290,8 @@ const FRENCH: Lines = Lines {
         "{name} se souvient de {count} souvenirs d'ici.",
     ),
     due: Counted::same(
-        "{name} a 1 souvenir à relire. Ouvre la file avec mem_review.",
-        "{name} a {count} souvenirs à relire. Ouvre la file avec mem_review.",
+        "{name} a 1 souvenir à relire. Demande à ton agent de le vérifier.",
+        "{name} a {count} souvenirs à relire. Demande à ton agent de les vérifier.",
     ),
     restored: Counted::same(
         "{name} a tenu le fil : 1 souvenir récupéré.",
@@ -333,8 +333,8 @@ const GERMAN: Lines = Lines {
         "{name} erinnert sich hier an {count} Erinnerungen.",
     ),
     due: Counted::same(
-        "{name} hat 1 Erinnerung zum Nachlesen fällig. Öffne die Liste mit mem_review.",
-        "{name} hat {count} Erinnerungen zum Nachlesen fällig. Öffne die Liste mit mem_review.",
+        "{name} hat 1 Erinnerung zum Nachlesen fällig. Bitte deinen Agenten, sie zu prüfen.",
+        "{name} hat {count} Erinnerungen zum Nachlesen fällig. Bitte deinen Agenten, sie zu prüfen.",
     ),
     restored: Counted::same(
         "{name} hat den Faden gehalten: 1 Erinnerung zurückgeholt.",
@@ -376,8 +376,8 @@ const ITALIAN: Lines = Lines {
         "{name} ricorda {count} memorie di qui.",
     ),
     due: Counted::same(
-        "{name} ha 1 memoria da rileggere. Apri la coda con mem_review.",
-        "{name} ha {count} memorie da rileggere. Apri la coda con mem_review.",
+        "{name} ha 1 memoria da rileggere. Chiedi al tuo agente di ricontrollarla.",
+        "{name} ha {count} memorie da rileggere. Chiedi al tuo agente di ricontrollarle.",
     ),
     restored: Counted::same(
         "{name} ha tenuto il filo: 1 memoria recuperata.",
@@ -419,8 +419,8 @@ const ROMANIAN: Lines = Lines {
         "{name} își amintește {count} memorii de aici.",
     ),
     due: Counted::same(
-        "{name} are 1 memorie de recitit. Deschide coada cu mem_review.",
-        "{name} are {count} memorii de recitit. Deschide coada cu mem_review.",
+        "{name} are 1 memorie de recitit. Roagă agentul să o verifice.",
+        "{name} are {count} memorii de recitit. Roagă agentul să le verifice.",
     ),
     restored: Counted::same(
         "{name} a ținut firul: 1 memorie recuperată.",
@@ -462,8 +462,8 @@ const CATALAN: Lines = Lines {
         "{name} recorda {count} memòries d'aquí.",
     ),
     due: Counted::same(
-        "{name} té 1 memòria per rellegir. Obre la cua amb mem_review.",
-        "{name} té {count} memòries per rellegir. Obre la cua amb mem_review.",
+        "{name} té 1 memòria per rellegir. Demana al teu agent que la repassi.",
+        "{name} té {count} memòries per rellegir. Demana al teu agent que les repassi.",
     ),
     restored: Counted::same(
         "{name} ha mantingut el fil: 1 memòria recuperada.",
@@ -505,8 +505,8 @@ const GALICIAN: Lines = Lines {
         "{name} lembra {count} memorias de aquí.",
     ),
     due: Counted::same(
-        "{name} ten 1 memoria para reler. Abre a cola con mem_review.",
-        "{name} ten {count} memorias para reler. Abre a cola con mem_review.",
+        "{name} ten 1 memoria para reler. Pídelle ao teu axente que a repase.",
+        "{name} ten {count} memorias para reler. Pídelle ao teu axente que as repase.",
     ),
     restored: Counted::same(
         "{name} mantivo o fío: 1 memoria recuperada.",
@@ -548,8 +548,8 @@ const BASQUE: Lines = Lines {
         "{name}k hemengo {count} memoria gogoratzen ditu.",
     ),
     due: Counted::same(
-        "{name}k berrirakurtzeko memoria 1 du. Ireki ilara mem_review erabiliz.",
-        "{name}k berrirakurtzeko {count} memoria ditu. Ireki ilara mem_review erabiliz.",
+        "{name}k berrirakurtzeko memoria 1 du. Eskatu zure agenteari berrikusteko.",
+        "{name}k berrirakurtzeko {count} memoria ditu. Eskatu zure agenteari berrikusteko.",
     ),
     restored: Counted::same(
         "{name}k haria eutsi du: memoria 1 berreskuratuta.",
@@ -591,8 +591,8 @@ const DUTCH: Lines = Lines {
         "{name} herinnert zich hier {count} herinneringen.",
     ),
     due: Counted::same(
-        "{name} heeft 1 herinnering om te herlezen. Open de wachtrij met mem_review.",
-        "{name} heeft {count} herinneringen om te herlezen. Open de wachtrij met mem_review.",
+        "{name} heeft 1 herinnering om te herlezen. Vraag je agent die na te kijken.",
+        "{name} heeft {count} herinneringen om te herlezen. Vraag je agent ze na te kijken.",
     ),
     restored: Counted::same(
         "{name} hield de draad vast: 1 herinnering teruggehaald.",
@@ -636,12 +636,12 @@ const POLISH: Lines = Lines {
         many: "{name} pamięta stąd {count} wspomnień.",
     },
     due: Counted {
-        one: "{name} ma 1 wspomnienie do ponownego przeczytania. Otwórz kolejkę przez \
-              mem_review.",
-        few: "{name} ma {count} wspomnienia do ponownego przeczytania. Otwórz kolejkę przez \
-              mem_review.",
-        many: "{name} ma {count} wspomnień do ponownego przeczytania. Otwórz kolejkę przez \
-               mem_review.",
+        one: "{name} ma 1 wspomnienie do ponownego przeczytania. Poproś agenta, \
+              żeby je sprawdził.",
+        few: "{name} ma {count} wspomnienia do ponownego przeczytania. Poproś agenta, \
+              żeby je sprawdził.",
+        many: "{name} ma {count} wspomnień do ponownego przeczytania. Poproś agenta, \
+              żeby je sprawdził.",
     },
     restored: Counted {
         one: "{name} utrzymał wątek: 1 wspomnienie odzyskane.",
@@ -694,8 +694,8 @@ const SWEDISH: Lines = Lines {
         "{name} minns {count} minnen härifrån.",
     ),
     due: Counted::same(
-        "{name} har 1 minne att läsa om. Öppna kön med mem_review.",
-        "{name} har {count} minnen att läsa om. Öppna kön med mem_review.",
+        "{name} har 1 minne att läsa om. Be din agent att kontrollera det.",
+        "{name} har {count} minnen att läsa om. Be din agent att kontrollera dem.",
     ),
     restored: Counted::same(
         "{name} höll tråden: 1 minne återhämtat.",

@@ -200,11 +200,12 @@ without rewriting the rest, `mem_update` takes `find` and `replace`, and a
 ## WHEN A MEMORY COMES ROUND FOR A REREAD
 
 A decision, a policy or a preference is saved with a date to look at it again.
-When the session's opening block says memories are due, call `mem_review` with
-`action: "list"`, read the ones that still matter, and mark each with
-`action: "mark_reviewed"` (with its project as `expected_project`) once you have — that is what winds the clock on. A
-memory whose answer has changed is a `mem_update` or a new save under the same
-`topic_key`, not a note to yourself.
+When `mem_get_observation` says the memory it opened is due, check it against
+what is true now before you rely on it. If it has changed, correct it with
+`mem_update` or a new save under the same `topic_key`. Then `mem_review` with
+`action: "mark_reviewed"`, and its project as `expected_project`, sets the next
+date. The person is told how many are due as a session opens: when they ask you
+to go through them, `action: "list"` is the queue.
 
 ## AT THE END OF A SESSION
 

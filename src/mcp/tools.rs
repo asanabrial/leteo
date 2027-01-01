@@ -720,6 +720,17 @@ impl LeteoMcpServer {
         drop(store);
 
         let mut hint = caveats_note;
+        // Not for one that was replaced: its caveat already says what to read.
+        if observation.state() == "needs_review"
+            && !caveats
+                .iter()
+                .any(|caveat| caveat.verb == crate::memory::model::CaveatVerb::SupersededBy)
+        {
+            crate::mcp::output::append_hint(
+                &mut hint,
+                Some(crate::mcp::output::DUE_HINT.to_owned()),
+            );
+        }
         crate::mcp::output::append_hint(&mut hint, removed_files_note(&observation));
         let directory = observation.directory.clone();
         let mut observation = ObservationOutput::from(observation);

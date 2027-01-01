@@ -375,8 +375,13 @@ fn a_refusal_carries_its_code_as_text_at_every_revision() {
     }
 }
 
-/// One `mem_review` listing, asked by a server started in `directory`.
-fn review_listing_in(database: &std::path::Path, directory: &std::path::Path) -> serde_json::Value {
+/// What one tool answers, asked by a server started in `directory`.
+fn tool_result_in(
+    database: &std::path::Path,
+    directory: &std::path::Path,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
     let mut child = Command::new(env!("CARGO_BIN_EXE_leteo"))
         .arg("--database")
         .arg(database)
@@ -403,7 +408,7 @@ fn review_listing_in(database: &std::path::Path, directory: &std::path::Path) ->
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "mem_review", "arguments": {"action": "list"}}
+            "params": {"name": tool, "arguments": arguments}
         }
     ]);
     let stdin = child.stdin.as_mut().expect("open stdin");
@@ -461,7 +466,12 @@ fn the_review_queue_of_a_directory_with_no_project_is_the_whole_store() {
         )
         .expect("make both memories due");
 
-    let reply = review_listing_in(&database, &workspace);
+    let reply = tool_result_in(
+        &database,
+        &workspace,
+        "mem_review",
+        json!({"action": "list"}),
+    );
 
     assert_ne!(reply["isError"], json!(true), "{reply}");
     assert_eq!(
@@ -469,4 +479,125 @@ fn the_review_queue_of_a_directory_with_no_project_is_the_whole_store() {
         json!(2),
         "both projects' memories are due and no project narrows the list: {reply}"
     );
+}
+
+/// A direct read of memory `id`, asked by a server started in `directory`.
+fn hint_of(database: &std::path::Path, directory: &std::path::Path, id: i64) -> serde_json::Value {
+    tool_result_in(
+        database,
+        directory,
+        "mem_get_observation",
+        json!({"id": id}),
+    )["structuredContent"]["hint"]
+        .clone()
+}
+
+#[test]
+fn an_opened_memory_names_the_files_it_cites_that_the_repository_removed() {
+    let temp = tempfile::tempdir().expect("create temporary directory");
+    let repository = temp.path().join("alpha");
+    std::fs::create_dir_all(repository.join("src/deep")).expect("create the repository");
+    let git = |arguments: &[&str]| {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&repository)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/nowhere",
+            ])
+            .args(arguments)
+            .status()
+            .expect("run git");
+        assert!(status.success());
+    };
+    git(&["init", "--quiet"]);
+    std::fs::write(repository.join("src/kept.rs"), "").unwrap();
+    std::fs::write(repository.join("src/inner.rs"), "inner").unwrap();
+    std::fs::write(repository.join("src/.gitignore"), "build/\n").unwrap();
+    let gone = ["a", "b", "c", "d", "e", "gone", "y", "z"].map(|name| format!("src/{name}.rs"));
+    for path in &gone {
+        std::fs::write(repository.join(path), path).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "everything"]);
+    git(&["mv", "src/e.rs", "src/deep/e.rs"]);
+    std::fs::remove_file(repository.join("src/inner.rs")).unwrap();
+    std::fs::write(repository.join("src/deep/inner.rs"), "rewritten").unwrap();
+    for path in gone.iter().filter(|path| *path != "src/e.rs") {
+        std::fs::remove_file(repository.join(path)).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "less"]);
+
+    let database = temp.path().join("citations.db");
+    let save = |title: &str, body: &str, more: &[&str]| -> i64 {
+        let output = Command::new(env!("CARGO_BIN_EXE_leteo"))
+            .arg("--database")
+            .arg(&database)
+            .args(["save", title, body])
+            .args(more)
+            .output()
+            .expect("run leteo save");
+        assert!(output.status.success(), "{output:?}");
+        rusqlite::Connection::open(&database)
+            .unwrap()
+            .query_row("SELECT MAX(id) FROM observations", [], |row| row.get(0))
+            .unwrap()
+    };
+    let here = ["--project", "alpha"];
+    let whole = save(
+        "All of it is here",
+        "See `src/kept.rs:12`, `inner.rs`, `deep/inner.rs`, `src/build/out.rs`, `src/never.rs` and `and/or`.",
+        &here,
+    );
+    let moved = save(
+        "Some of it moved",
+        "`src/kept.rs` calls `src/e.rs`, `src/b.rs:3`, `c.rs`, `src/never.rs`, `src/d.rs` and `src/a.rs`.",
+        &here,
+    );
+    let one = save(
+        "The cache lives in `src/gone.rs`",
+        "It expires hourly.",
+        &here,
+    );
+    let elsewhere = save(
+        "Another repository",
+        "See `src/z.rs`.",
+        &["--project", "beta"],
+    );
+    let personal = save(
+        "A habit",
+        "See `src/y.rs`.",
+        &["--project", "alpha", "--scope", "personal"],
+    );
+
+    let ask = |id| hint_of(&database, &repository, id);
+    assert_eq!(ask(whole), json!(null));
+    let said = ask(moved);
+    let said = said.as_str().expect("the missing files are named");
+    assert!(
+        said.contains("in this repository: src/e.rs, src/b.rs, c.rs and 2 more."),
+        "{said}"
+    );
+    let said = ask(one);
+    let said = said.as_str().expect("a title cites too");
+    assert!(said.contains("in this repository: src/gone.rs."), "{said}");
+    assert_eq!(
+        ask(elsewhere),
+        json!(null),
+        "another project's files are not looked for here"
+    );
+    assert_eq!(ask(personal), json!(null));
+    assert_eq!(
+        hint_of(&database, temp.path(), one),
+        json!(null),
+        "outside the repository there is nothing to look in"
+    );
+
+    // A git that cannot answer: an unread listing would pass for an empty one.
+    std::fs::write(repository.join(".git/index"), "not an index").unwrap();
+    assert_eq!(ask(one), json!(null));
 }

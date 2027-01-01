@@ -34,6 +34,21 @@ impl LeteoMcpServer {
     }
 }
 
+/// What to say of the files a memory cites and this repository no longer has.
+///
+/// Said here and not in a listing: this is the memory about to be relied on,
+/// and a listing would spend the sentence on rows nobody opens. Silent for a
+/// memory that is not about this repository, by the rule `doctor` uses.
+fn removed_files_note(memory: &Observation) -> Option<String> {
+    if memory.scope != "project" || memory.deleted_at.is_some() {
+        return None;
+    }
+    let directory = std::env::current_dir().ok()?;
+    let project = normalize::project(memory.project.as_deref()?);
+    let root = crate::store::checkout_of(&detect_current_project(), &directory, &project).ok()?;
+    crate::citations::removed_files_note(&root, &format!("{}\n{}", memory.title, memory.content))
+}
+
 /// The session a read is recorded under, or empty when none can be told.
 ///
 /// Both reading tools ask here. Searches used to be recorded with no session at
@@ -705,6 +720,8 @@ impl LeteoMcpServer {
             crate::mcp::output::read_caveats_of(&store, &observation.sync_id);
         drop(store);
 
+        let mut hint = caveats_note;
+        crate::mcp::output::append_hint(&mut hint, removed_files_note(&observation));
         let directory = observation.directory.clone();
         let mut observation = ObservationOutput::from(observation);
         observation.caveats = caveats.into_iter().map(Into::into).collect();
@@ -714,7 +731,7 @@ impl LeteoMcpServer {
             storage_truncation: None,
             title_storage_truncation: None,
             replaced_bytes: None,
-            hint: caveats_note,
+            hint,
             versions: versions.into_iter().map(Into::into).collect(),
         }))
     }

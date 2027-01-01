@@ -1402,35 +1402,14 @@ impl Store {
         };
 
         let detection = crate::project::detect_project(&scope.directory);
-        if detection.project.is_empty() {
-            return unable(detection.error_hint.unwrap_or_else(|| {
-                format!("no project is detected for {}", scope.directory.display())
-            }));
-        }
-        if detection.is_guess() {
-            return unable(format!(
-                "the project of {} is only a guess ({}), so it is not known to be the one whose memories would be read",
-                scope.directory.display(),
-                detection.warning.as_deref().unwrap_or_default()
-            ));
-        }
         let project = scope
             .project
             .as_deref()
             .map(normalize::project)
             .unwrap_or_else(|| detection.project.clone());
-        if project != detection.project {
-            return unable(format!(
-                "{} belongs to project {:?}, not {project:?}; run it from inside the repository of {project:?}",
-                scope.directory.display(),
-                detection.project
-            ));
-        }
-        let Some(root) = crate::project::repository_root(&scope.directory) else {
-            return unable(format!(
-                "{} is not inside a git repository",
-                scope.directory.display()
-            ));
+        let root = match checkout_of(&detection, &scope.directory, &project) {
+            Ok(root) => root,
+            Err(reason) => return unable(reason),
         };
 
         let memories = match self.project_memory_text(&project) {
@@ -1465,6 +1444,37 @@ impl Store {
         })?;
         rows.collect()
     }
+}
+
+/// The checkout that `project`'s citations can be tested against from
+/// `directory`, or why there is none.
+pub(crate) fn checkout_of(
+    detection: &crate::project::ProjectDetection,
+    directory: &Path,
+    project: &str,
+) -> Result<PathBuf, String> {
+    if detection.project.is_empty() {
+        return Err(detection
+            .error_hint
+            .clone()
+            .unwrap_or_else(|| format!("no project is detected for {}", directory.display())));
+    }
+    if detection.is_guess() {
+        return Err(format!(
+            "the project of {} is only a guess ({}), so it is not known to be the one whose memories would be read",
+            directory.display(),
+            detection.warning.as_deref().unwrap_or_default()
+        ));
+    }
+    if project != detection.project {
+        return Err(format!(
+            "{} belongs to project {:?}, not {project:?}; run it from inside the repository of {project:?}",
+            directory.display(),
+            detection.project
+        ));
+    }
+    crate::project::repository_root(directory)
+        .ok_or_else(|| format!("{} is not inside a git repository", directory.display()))
 }
 
 /// Whether a relation with this identifier is already stored.

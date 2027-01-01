@@ -1029,22 +1029,37 @@ pub(crate) fn refiled_scope_hint(asked: &str) -> String {
     )
 }
 
-/// What to say when a write removed characters the caller cannot see.
+/// What to say when a write stored less than it was given, and nobody asked it to.
 ///
 /// Invisible and bidirectional Unicode is stripped before storage because a
 /// memory is replayed into every future session, and a bidirectional override
-/// makes a line read differently from the bytes search indexes. Nothing is
+/// makes a line read differently from the bytes search indexes. A credential is
+/// replaced because the store is copied into backups and peers. Nothing is
 /// blocked and nothing is otherwise changed, so the note is the whole cost of
 /// the write going through rather than being refused.
-pub(crate) fn invisible_characters_hint(removed: usize) -> Option<String> {
-    (removed > 0).then(|| {
-        let verb = if removed == 1 {
+///
+/// It names the kind of credential and never the value: a reply is text that
+/// is kept too.
+pub(crate) fn removed_hint(removed: &crate::memory::normalize::Removed) -> Option<String> {
+    let mut said = Vec::new();
+    if removed.invisible > 0 {
+        let verb = if removed.invisible == 1 {
             "character was"
         } else {
             "characters were"
         };
-        format!("{removed} invisible or bidirectional {verb} removed before storing.")
-    })
+        said.push(format!(
+            "{} invisible or bidirectional {verb} removed before storing.",
+            removed.invisible
+        ));
+    }
+    if !removed.credentials.is_empty() {
+        said.push(format!(
+            "Redacted before storing: {}. Leteo does not keep credentials; say where it is kept instead.",
+            removed.credentials.join(", ")
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// What to say when a search matched nothing.

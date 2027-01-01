@@ -576,8 +576,8 @@ pub fn normalized_hash(content: &str) -> String {
     hex::encode(Sha256::digest(normalized.as_bytes()))
 }
 
-/// Sanitizes text on its way into the store: redacts `<private>` sections,
-/// removes NUL bytes, which SQLite's full-text parser cannot survive, and
+/// Sanitizes text on its way into the store: redacts `<private>` sections and
+/// the credentials [`crate::memory::secrets`] knows, removes NUL bytes, which SQLite's full-text parser cannot survive, and
 /// removes the characters nobody can see.
 ///
 /// The invisible characters are here rather than at each door because a memory
@@ -595,9 +595,44 @@ pub fn normalized_hash(content: &str) -> String {
 /// space, a bidi override, or a tag character on purpose. The only cost is
 /// that the caller is not told which character went; the reply says that some
 /// did.
+///
+/// Credentials go last, over the text as it will be read: a zero-width space in
+/// the middle of a token hides it from a pattern and not from whoever copies it
+/// out of the memory.
 pub fn strip_private(value: &str) -> String {
+    crate::memory::secrets::redact(&readable(value))
+        .trim()
+        .to_owned()
+}
+
+/// `value` without its `<private>` spans or anything nobody can see.
+fn readable(value: &str) -> String {
     let redacted = PRIVATE_TAGS.replace_all(value, "[REDACTED]");
-    strip_invisible(&strip_nul(&redacted)).trim().to_owned()
+    strip_invisible(&strip_nul(&redacted)).into_owned()
+}
+
+/// What a write takes out of the texts it was given without being asked to.
+///
+/// One answer for every reply that reports it, so a new kind of removal reaches
+/// all of them or none.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Removed {
+    pub invisible: usize,
+    /// The kinds of credential, each once, and never a value.
+    pub credentials: Vec<&'static str>,
+}
+
+pub fn removed<'a>(texts: impl IntoIterator<Item = &'a str>) -> Removed {
+    let mut all = Removed::default();
+    for text in texts {
+        all.invisible += invisible_characters(text);
+        for kind in crate::memory::secrets::kinds_in(&readable(text)) {
+            if !all.credentials.contains(&kind) {
+                all.credentials.push(kind);
+            }
+        }
+    }
+    all
 }
 
 /// Whether a character carries no visible glyph and must not be stored.
@@ -643,7 +678,7 @@ fn strip_invisible(value: &str) -> Cow<'_, str> {
 /// never going to be stored: reporting it as removed would say the store took
 /// something out of a memory that never carried it. The reply says how many
 /// went, so a caller can tell a body it typed from one a tool assembled.
-pub fn invisible_characters(value: &str) -> usize {
+fn invisible_characters(value: &str) -> usize {
     PRIVATE_TAGS
         .replace_all(value, "")
         .chars()
@@ -1928,6 +1963,37 @@ is per host",
             suggest_topic_key("discovery", hidden, ""),
             "discovery/abcdef"
         );
+    }
+
+    /// A credential never reaches a stored field, tagged or not.
+    #[test]
+    fn a_known_credential_never_reaches_a_stored_field() {
+        for (kind, value) in crate::memory::secrets::samples() {
+            let raw = format!("use {value} here");
+            let kept = format!("use [REDACTED: {kind}] here");
+            assert_eq!(strip_private(&raw), kept);
+            assert_eq!(title(&raw), kept);
+            assert_eq!(stored_content(&raw, 1000).0, kept);
+            assert_eq!(session_summary(Some(&raw), 1000).as_deref(), Some(&*kept));
+            assert_eq!(judgment_text(Some(&raw), 1000).as_deref(), Some(&*kept));
+            assert_eq!(prompt_fields(&raw, None, 1000).0, kept);
+        }
+    }
+
+    #[test]
+    fn a_credential_split_by_a_character_nobody_sees_is_still_one() {
+        let (kind, value) = crate::memory::secrets::samples().remove(4);
+        let split = format!("{}\u{200B}{}", &value[..12], &value[12..]);
+        assert_eq!(strip_private(&split), format!("[REDACTED: {kind}]"));
+        assert_eq!(
+            removed([split.as_str(), value.as_str()]),
+            Removed {
+                invisible: 1,
+                credentials: vec![kind],
+            }
+        );
+        let tagged = format!("<private>{value}</private>");
+        assert_eq!(removed([tagged.as_str()]), Removed::default());
     }
 
     /// Joiners and direction marks are part of the text they sit in, and a

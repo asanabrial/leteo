@@ -14,6 +14,7 @@ fn a_replicated_memory_is_held_to_the_same_rules_as_one_typed_here() {
     // A peer sends the fields the way a peer has them: uppercase project,
     // a topic key with spaces, a private tag, and a body past the cap.
     let long = "x".repeat(store.config.max_observation_length + 500);
+    let (_, credential) = crate::memory::secrets::samples().remove(0);
     let mutation = SyncMutation {
         seq: 9,
         target_key: "cloud".to_owned(),
@@ -25,7 +26,7 @@ fn a_replicated_memory_is_held_to_the_same_rules_as_one_typed_here() {
             "session_id": "s1",
             "type": "bug",
             "title": "Fixed the leak <private>secreto</private>",
-            "content": format!("<private>token</private>{long}"),
+            "content": format!("<private>token</private> {credential} {long}"),
             "project": "LETEO",
             "scope": "PROJECT",
             "topic_key": "Bug  Pool Leak",
@@ -47,6 +48,10 @@ fn a_replicated_memory_is_held_to_the_same_rules_as_one_typed_here() {
         "private tags are stripped"
     );
     assert!(!stored.content.contains("token"), "in the body too");
+    assert!(
+        !stored.content.contains(&credential),
+        "and a credential nobody tagged"
+    );
     assert!(
         stored.content.len() <= store.config.max_observation_length + 32,
         "the length cap applies: {} bytes",

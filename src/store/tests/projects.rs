@@ -281,6 +281,57 @@ fn an_imported_session_summary_is_redacted_and_inside_the_bound() {
     );
 }
 
+/// An export written before credentials were redacted carries them in every text
+/// it has, the replaced versions among them, and an import keeps none.
+#[test]
+fn an_import_keeps_no_known_credential_in_any_text() {
+    let (_temp, mut source) = store();
+    source.create_session("s1", "leteo", "C:/repo").unwrap();
+    source.end_session("s1", Some("closed")).unwrap();
+    let saved = source
+        .add_observation(observation("s1", "Alert channel", "first body"))
+        .unwrap()
+        .observation;
+    source
+        .update_observation(
+            saved.id,
+            None,
+            UpdateObservation {
+                content: Some("second body".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    source
+        .add_prompt(AddPrompt {
+            session_id: "s1".to_owned(),
+            content: "where do the alerts go?".to_owned(),
+            project: Some("leteo".to_owned()),
+        })
+        .unwrap();
+
+    let (kind, credential) = crate::memory::secrets::samples().remove(0);
+    let mut data = source.export().unwrap();
+    let text = format!("sent to {credential} nightly");
+    data.sessions[0].summary = Some(text.clone());
+    data.observations[0].title = text.clone();
+    data.observations[0].content = text.clone();
+    data.observation_versions[0].title = text.clone();
+    data.observation_versions[0].content = text.clone();
+    data.prompts[0].content = text;
+
+    let (_destination_temp, mut destination) = store();
+    destination.import(&data).unwrap();
+
+    let kept = destination.export_json(None).unwrap();
+    assert!(!kept.contains(&credential), "{kept}");
+    assert_eq!(
+        kept.matches(&format!("[REDACTED: {kind}]")).count(),
+        6,
+        "the summary, the memory, its earlier version and the prompt: {kept}"
+    );
+}
+
 /// A relation arrives through the same rules the replicated door applies: an
 /// out-of-range confidence becomes no confidence, and both texts are redacted
 /// and bounded.

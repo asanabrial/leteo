@@ -150,8 +150,7 @@ impl LeteoMcpServer {
         let content_cut =
             crate::memory::normalize::cut_length(&content, store.max_observation_length());
         let title_cut = crate::memory::normalize::title_cut(&params.title);
-        let invisible = crate::memory::normalize::invisible_characters(&params.title)
-            + crate::memory::normalize::invisible_characters(&content);
+        let removed = crate::memory::normalize::removed([params.title.as_str(), content.as_str()]);
         let outcome = store
             .add_observation_from(
                 AddObservation {
@@ -212,7 +211,7 @@ impl LeteoMcpServer {
         if let Some(shrink) = shrink {
             hints.push(shrink);
         }
-        hints.extend(crate::mcp::output::invisible_characters_hint(invisible));
+        hints.extend(crate::mcp::output::removed_hint(&removed));
         hints.extend(caveats_note);
         saved.hint = (!hints.is_empty()).then(|| hints.join(" "));
         Ok(Json(saved))
@@ -290,15 +289,15 @@ impl LeteoMcpServer {
             .title
             .as_deref()
             .and_then(crate::memory::normalize::title_cut);
-        let invisible = [
-            params.title.as_deref(),
-            params.content.as_deref(),
-            params.replace.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .map(crate::memory::normalize::invisible_characters)
-        .sum();
+        let removed = crate::memory::normalize::removed(
+            [
+                params.title.as_deref(),
+                params.content.as_deref(),
+                params.replace.as_deref(),
+            ]
+            .into_iter()
+            .flatten(),
+        );
         let outcome = store
             .update_observation_with_replaced(
                 params.id,
@@ -344,7 +343,7 @@ impl LeteoMcpServer {
         if let Some(shrink) = shrink {
             hints.push(shrink);
         }
-        hints.extend(crate::mcp::output::invisible_characters_hint(invisible));
+        hints.extend(crate::mcp::output::removed_hint(&removed));
         hints.extend(caveats_note);
         Ok(Json(UpdateOutput {
             observation: WrittenMemory::new(updated, caveats),
@@ -529,8 +528,8 @@ impl LeteoMcpServer {
         let content_cut =
             crate::memory::normalize::cut_length(&params.content, store.max_observation_length());
         let title_cut = crate::memory::normalize::title_cut(&params.title);
-        let invisible = crate::memory::normalize::invisible_characters(&params.title)
-            + crate::memory::normalize::invisible_characters(&params.content);
+        let removed =
+            crate::memory::normalize::removed([params.title.as_str(), params.content.as_str()]);
         let context = self.write_session(
             &mut store,
             None,
@@ -563,7 +562,7 @@ impl LeteoMcpServer {
                 title_cut,
                 stored_title,
             ),
-            hint: crate::mcp::output::invisible_characters_hint(invisible),
+            hint: crate::mcp::output::removed_hint(&removed),
         }))
     }
 
@@ -909,7 +908,7 @@ impl LeteoMcpServer {
         )?;
         let content_cut =
             crate::memory::normalize::cut_length(&params.content, store.max_observation_length());
-        let invisible = crate::memory::normalize::invisible_characters(&params.content);
+        let removed = crate::memory::normalize::removed([params.content.as_str()]);
         let prompt = store
             .add_prompt(AddPrompt {
                 session_id: context.id.clone(),
@@ -931,7 +930,7 @@ impl LeteoMcpServer {
             project_context: context.envelope,
             prompt: prompt.into(),
             storage_truncation: crate::mcp::output::storage_truncation(content_cut, stored_bytes),
-            hint: crate::mcp::output::invisible_characters_hint(invisible),
+            hint: crate::mcp::output::removed_hint(&removed),
         }))
     }
 
@@ -1075,11 +1074,7 @@ impl LeteoMcpServer {
         let summary_cut = params.summary.as_deref().and_then(|summary| {
             crate::memory::normalize::cut_length(summary, store.max_observation_length())
         });
-        let invisible = params
-            .summary
-            .as_deref()
-            .map(crate::memory::normalize::invisible_characters)
-            .unwrap_or(0);
+        let removed = crate::memory::normalize::removed(params.summary.as_deref());
         let session = store
             .end_session(&params.id, params.summary.as_deref())
             .map_err(store_error)?;
@@ -1089,7 +1084,7 @@ impl LeteoMcpServer {
             id: session.id,
             ended_at: session.ended_at.as_deref().map(crate::mcp::output::sent_at),
             storage_truncation: crate::mcp::output::storage_truncation(summary_cut, stored_bytes),
-            hint: crate::mcp::output::invisible_characters_hint(invisible),
+            hint: crate::mcp::output::removed_hint(&removed),
         }))
     }
 
@@ -1227,7 +1222,7 @@ impl LeteoMcpServer {
         );
         let content_cut =
             crate::memory::normalize::cut_length(&params.content, store.max_observation_length());
-        let invisible = crate::memory::normalize::invisible_characters(&params.content);
+        let removed = crate::memory::normalize::removed([params.content.as_str()]);
         let outcome = store
             .add_observation_from(
                 AddObservation {
@@ -1258,7 +1253,7 @@ impl LeteoMcpServer {
         }
         crate::mcp::output::append_hint(
             &mut saved.hint,
-            crate::mcp::output::invisible_characters_hint(invisible),
+            crate::mcp::output::removed_hint(&removed),
         );
         crate::mcp::output::append_hint(&mut saved.hint, caveats_note);
         Ok(Json(saved))

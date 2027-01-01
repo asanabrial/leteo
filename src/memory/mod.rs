@@ -1,6 +1,6 @@
 //! What a memory is, with no database in sight.
 //!
-//! These three answer the questions that have nothing to do with storage: what
+//! These answer the questions that have nothing to do with storage: what
 //! a valid memory looks like, what its fields mean once tidied, which kinds go
 //! stale, and what one memory may claim about another.
 //!
@@ -19,3 +19,4 @@
 pub mod model;
 pub mod normalize;
 pub mod rules;
+pub mod secrets;

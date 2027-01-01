@@ -6382,3 +6382,262 @@ fn a_personal_preference_saved_in_one_project_opens_another_projects_block() {
     );
     assert!(!context.contains("Only for project alpha"), "{context}");
 }
+
+/// A transcript as Claude Code writes one, with the rows that are not speech
+/// around the ones that are.
+fn transcript(directory: &Path, name: &str, rows: &[serde_json::Value]) -> String {
+    let path = directory.join(name);
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&row.to_string());
+        text.push('\n');
+    }
+    std::fs::write(&path, text).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn said_by_agent(text: &str, tokens: u64) -> serde_json::Value {
+    serde_json::json!({"type": "assistant", "message": {
+        "model": "claude-opus-5-6",
+        "content": [{"type": "text", "text": text}],
+        "usage": {"input_tokens": 1_000, "cache_read_input_tokens": tokens - 3_000,
+                  "cache_creation_input_tokens": 2_000, "output_tokens": 900_000},
+    }})
+}
+
+fn said_by_person(text: &str) -> serde_json::Value {
+    serde_json::json!({"type": "user", "message": {"content": text}})
+}
+
+#[test]
+fn a_heavy_conversation_is_said_to_the_person_once_a_step() {
+    let (temp, mut store) = store();
+    let prompt = |rows: &[serde_json::Value]| HookInput {
+        prompt: "carry on with the next thing".to_owned(),
+        transcript_path: Some(transcript(temp.path(), "now.jsonl", rows)),
+        ..input(temp.path())
+    };
+    let mut ask = |rows: &[serde_json::Value]| {
+        let outcome = run(&mut store, HookEvent::UserPromptSubmit, &prompt(rows)).unwrap();
+        assert!(
+            !outcome
+                .additional_context
+                .unwrap_or_default()
+                .contains("/clear"),
+            "only the person can clear, so the model is not told"
+        );
+        outcome.system_message.filter(|line| line.contains("🧳"))
+    };
+
+    assert_eq!(ask(&[said_by_agent("done", 199_999)]), None);
+    let line = ask(&[said_by_agent("done", 231_400)]).expect("past the threshold");
+    assert!(line.contains("231k tokens"), "{line}");
+    assert!(line.contains("/clear"), "{line}");
+    assert_eq!(ask(&[said_by_agent("done", 260_000)]), None, "same step");
+    // A subagent's rows and an error's zeros measure some other context.
+    let mut aside = said_by_agent("aside", 900_000);
+    aside["isSidechain"] = true.into();
+    let mut failed = said_by_agent("API error", 3_000);
+    failed["message"]["usage"] = serde_json::json!({"input_tokens": 0});
+    assert_eq!(
+        ask(&[said_by_agent("done", 260_000), aside, failed]),
+        None,
+        "neither is this conversation"
+    );
+    assert!(ask(&[said_by_agent("done", 300_000)]).is_some_and(|line| line.contains("300k")));
+
+    let compacted = serde_json::json!({"type": "system", "subtype": "compact_boundary"});
+    assert_eq!(
+        ask(&[said_by_agent("done", 550_000), compacted]),
+        None,
+        "what was measured before a compaction is gone"
+    );
+    run(&mut store, HookEvent::PostCompaction, &input(temp.path())).unwrap();
+    let again = HookInput {
+        prompt: "and this".to_owned(),
+        transcript_path: Some(transcript(
+            temp.path(),
+            "after.jsonl",
+            &[said_by_agent("done", 210_000)],
+        )),
+        ..input(temp.path())
+    };
+    let outcome = run(&mut store, HookEvent::UserPromptSubmit, &again).unwrap();
+    assert!(
+        outcome
+            .system_message
+            .is_some_and(|line| line.contains("210k"))
+    );
+}
+
+#[test]
+fn a_quiet_voice_and_an_unreadable_transcript_say_nothing_of_size() {
+    let (temp, mut store) = store();
+    let heavy = transcript(temp.path(), "t.jsonl", &[said_by_agent("done", 400_000)]);
+    let garbage = temp.path().join("garbage.jsonl");
+    std::fs::write(
+        &garbage,
+        b"\xff\xfe not json\n{\"type\":\"assistant\"}\n[]\n7\n",
+    )
+    .unwrap();
+    for path in [
+        garbage.to_string_lossy().into_owned(),
+        temp.path()
+            .join("missing.jsonl")
+            .to_string_lossy()
+            .into_owned(),
+        temp.path().to_string_lossy().into_owned(),
+    ] {
+        let asked = HookInput {
+            prompt: "a question".to_owned(),
+            transcript_path: Some(path.clone()),
+            ..input(temp.path())
+        };
+        let outcome = run(&mut store, HookEvent::UserPromptSubmit, &asked).unwrap();
+        assert!(outcome.prompt_saved, "{path}");
+        assert_eq!(outcome.system_message, None, "{path}");
+        assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    }
+
+    crate::settings::save(
+        temp.path(),
+        &crate::settings::Settings {
+            voice: crate::settings::Voice::Quiet,
+            ..crate::settings::Settings::default()
+        },
+    )
+    .unwrap();
+    let asked = HookInput {
+        prompt: "another question".to_owned(),
+        transcript_path: Some(heavy),
+        ..input(temp.path())
+    };
+    let outcome = run(&mut store, HookEvent::UserPromptSubmit, &asked).unwrap();
+    assert_eq!(outcome.system_message, None);
+}
+
+#[test]
+fn a_cleared_conversation_hands_its_last_exchange_to_the_next_one_once() {
+    let (temp, mut store) = store();
+    let elsewhere = TempDir::new().unwrap();
+    let command = said_by_person("<command-name>/clear</command-name>");
+    let result = serde_json::json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "content": "a tool said this"}]}});
+    let rows = [
+        said_by_person("an older question"),
+        said_by_agent("an older answer", 50_000),
+        said_by_person("does the cache expire? <private>hunter2</private>"),
+        said_by_agent("let me look", 50_000),
+        result,
+        said_by_agent(
+            &format!("Yes, after an hour. {}", "x".repeat(5_000)),
+            50_000,
+        ),
+        command,
+    ];
+    let path = transcript(temp.path(), "old.jsonl", &rows);
+    let stop = |reason: &str| HookInput {
+        reason: Some(reason.to_owned()),
+        transcript_path: Some(path.clone()),
+        ..input(temp.path())
+    };
+    let open = |directory: &Path, source: &str| HookInput {
+        session_id: "next-session".to_owned(),
+        source: Some(source.to_owned()),
+        ..input(directory)
+    };
+    let mut ending = |event, input: &HookInput| {
+        run(&mut store, event, input)
+            .unwrap()
+            .additional_context
+            .unwrap_or_default()
+            .split_once("## How the conversation before this one ended")
+            .map(|(_, rest)| rest.to_owned())
+    };
+
+    ending(HookEvent::SessionStop, &stop("prompt_input_exit"));
+    assert_eq!(
+        ending(HookEvent::SessionStart, &open(temp.path(), "clear")),
+        None,
+        "only a clear leaves a hand-over"
+    );
+
+    ending(HookEvent::SessionStop, &stop("clear"));
+    assert_eq!(
+        ending(HookEvent::SessionStart, &open(elsewhere.path(), "clear")),
+        None,
+        "another directory is another conversation"
+    );
+    assert_eq!(
+        ending(HookEvent::SessionStart, &open(temp.path(), "startup")),
+        None
+    );
+    let handed = ending(HookEvent::SessionStart, &open(temp.path(), "clear"))
+        .expect("the conversation that replaces it is told");
+    assert!(
+        handed.contains("does the cache expire? [REDACTED]"),
+        "{handed}"
+    );
+    assert!(handed.contains("Yes, after an hour."), "{handed}");
+    for absent in [
+        "hunter2",
+        "older",
+        "let me look",
+        "a tool said",
+        "command-name",
+    ] {
+        assert!(!handed.contains(absent), "{absent}: {handed}");
+    }
+    let answer = handed.split_once("The last answer was:\n\n> ").unwrap().1;
+    let answer = answer.split("\n\n").next().unwrap().trim_end();
+    assert!(answer.len() <= relay::ANSWERED_BYTES, "{}", answer.len());
+    assert_eq!(
+        ending(HookEvent::SessionStart, &open(temp.path(), "clear")),
+        None,
+        "and only once"
+    );
+}
+
+#[test]
+fn a_hand_over_nobody_came_for_in_time_is_not_used() {
+    let (temp, mut store) = store();
+    let path = transcript(
+        temp.path(),
+        "old.jsonl",
+        &[
+            said_by_person("a question"),
+            said_by_agent("an answer", 50_000),
+        ],
+    );
+    let stop = HookInput {
+        reason: Some("clear".to_owned()),
+        transcript_path: Some(path),
+        ..input(temp.path())
+    };
+    run(&mut store, HookEvent::SessionStop, &stop).unwrap();
+    let left: Vec<PathBuf> = std::fs::read_dir(temp.path().join("hooks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|suffix| suffix == "relay"))
+        .collect();
+    assert_eq!(left.len(), 1);
+    let mut relay: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&left[0]).unwrap()).unwrap();
+    relay["at"] = (relay["at"].as_i64().unwrap() - 121).into();
+    std::fs::write(&left[0], relay.to_string()).unwrap();
+
+    let open = HookInput {
+        session_id: "next-session".to_owned(),
+        source: Some("clear".to_owned()),
+        ..input(temp.path())
+    };
+    let context = run(&mut store, HookEvent::SessionStart, &open)
+        .unwrap()
+        .additional_context
+        .unwrap();
+    assert!(
+        !context.contains("How the conversation before"),
+        "{context}"
+    );
+    assert!(!left[0].exists());
+}

@@ -571,6 +571,37 @@ python3 tools/memory-bench/session_cost.py \
 
 Run it with a Python that has `tiktoken` for the figures above; without it the output says `~tokens (bytes/4)` and must not be compared with them. The output names the search it measured and refuses a configuration other than the shipped one unless `--allow-non-default` says the difference was meant; a reply that carries structured content is counted on rows of its own beside the text, and the session totals include both. The stores are copied with SQLite's backup API into a temporary directory and each engine runs there with its own `HOME`, data directory and port, so neither the originals nor a store in use are written. `--prompts`, `--queries` and `--saves` take your own inputs. To replay the per-prompt hook over a labelled sample instead, add `--labels labels.tsv`; the committed `session_cost_data/labels.example.tsv` shows the columns and is run against `--build-fixture`'s synthetic store. Two labelled replay JSON results can be paired with `--compare BEFORE.json AFTER.json`, which refuses changed inputs, failed hooks or incompatible units and reports changed case IDs, outcome counts and cost differences without printing prompts or memory content. `tools/memory-bench/bench_cost.py` prints the same hook costs beside its byte counts.
 
+## Where a month of tokens went
+
+*Measured on 2027-01-01 over the transcripts of one machine: 97,409 requests in 1,552 conversations and subagents, each token weighted by its price (1.25 or 2 to write it to the cache, 0.1 to read it from there, 5 to generate it).*
+
+The rounds above are short conversations of one question. This is about the long ones people really have, and it says that the question was too narrow:
+
+```
+  reading the conversation again     64%
+  writing it to the cache            23%
+  what the agent writes              13%
+
+  everything Leteo sends         under 1%
+```
+
+A request carries 231,000 tokens on average. What each idea for spending less would have saved of the whole:
+
+```
+  cleaning shell output without losing anything       under 0.1%
+  not sending the same result twice                       0.01%
+  not reading a file another conversation had read   at most 3%
+  all exploration before the first edit              at most 4.3%
+  compacting at 400,000 tokens instead of 1,000,000         11%
+  starting again at a person's prompt past 200,000    8 to 11%, a ceiling
+```
+
+**So compressing what a memory sends is not worth doing, and helping a conversation end is.** That is what the line past 200,000 tokens and the hand-over after `/clear` are for.
+
+Where this is weak. They are simulations over recorded sessions, not runs: nobody worked with the change on. The last row assumes that every such prompt could have started afresh, which is not true, so it is a ceiling and how much of it a person takes is unknown. The last two overlap and do not add up. Token counts of single results are estimated from their length; the shares of the first table are the client's own counts. And it is one person's use, mostly long sessions in one client.
+
+Starting again was cheaper than I assumed: of the files read before such a point, what was touched again after it came to 187 tokens at the median and 3,483 on average.
+
 ## Why the saving is small here, and where it would not be
 
 I sampled twelve of the fifty memories the block delivers and asked, one agent per memory, whether the repository could recover it — source, comments, tests, README, **and the full git history**.

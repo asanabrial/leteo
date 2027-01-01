@@ -18,7 +18,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "No, només les eines MCP",
     voice_question: "Quant ha de dir {name} en veu alta?",
     voice_all: "salutació, pistes, captures i recordatoris",
-    voice_reminders: "només el recordatori de desar",
+    voice_reminders: "només els recordatoris",
     voice_quiet: "res, ni tan sols el recordatori de desar",
     interface_question: "En quina llengua us ha de parlar Leteo?",
     machine_translation: "traducció automàtica",

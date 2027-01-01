@@ -1,0 +1,231 @@
+//! How large a conversation has become, and how the one before it ended.
+//!
+//! Reading the conversation again is 64% of what an agent costs, weighted by
+//! price over 97,409 requests of one month, and writing it to the cache another
+//! 23%; everything Leteo hands over is under 1%. So the saving is not in saying
+//! less. It is in a person starting again when the next task does not need the
+//! last one, and only the person can do that: the line here goes to them and
+//! never to the model.
+//!
+//! The other half is what makes starting again cheap to try. A stored summary is
+//! what one would hand over, and at the 334 points of that month where a
+//! conversation passed [`HEAVY_TOKENS`] only 73 had one, six hours old at the
+//! median. The last exchange is always there and costs no turn to write.
+//!
+//! Both read Claude Code's transcript, whose shape is not a published contract.
+//! Whatever does not parse is skipped and nothing is said, which is also what
+//! happens on every host that writes another format.
+
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::{Store, memory::normalize};
+
+/// The size at which a conversation is worth a word, in tokens.
+///
+/// Replayed over the same month, starting again at every prompt above this
+/// saved 8 to 11% of everything and above 300,000 it saved 8 to 9.5%. Claude
+/// Code compacts by itself near 367,000, so a later line would hardly be seen.
+pub(super) const HEAVY_TOKENS: u64 = 200_000;
+/// How much it has to grow before the line is worth repeating.
+pub(super) const HEAVY_STEP_TOKENS: u64 = 100_000;
+
+/// How much of the end of a transcript is read.
+///
+/// From a prompt back to the last answer's row is 46 KB at the 95th percentile
+/// and 344 KB at the 99th. The longest measured was 1.3 MB, and there the line
+/// waits for a later prompt rather than making every prompt read that much.
+const TAIL_BYTES: u64 = 512 * 1024;
+
+/// How long a cleared conversation waits for the one that replaces it.
+///
+/// The two hooks run seconds apart: 16 at the most over the clears recorded.
+const RELAY_SECONDS: i64 = 120;
+
+/// How much of the last question and of the last answer is handed over.
+///
+/// An answer is 1,130 bytes at the median and 2,089 at the 90th percentile.
+/// Small on purpose: after a real `/clear` the next conversation touched almost
+/// none of the files of the one before it, so most of the time this is read
+/// once and not used.
+pub(super) const ASKED_BYTES: usize = 400;
+pub(super) const ANSWERED_BYTES: usize = 2_100;
+
+/// The rows at the end of a transcript, newest first.
+///
+/// The first row of the tail is usually cut in half; it does not parse and is
+/// dropped with anything else that is not a row.
+fn rows_from_the_end(path: &Path) -> Vec<Value> {
+    let Some(tail) = tail_of(path) else {
+        return Vec::new();
+    };
+    tail.rsplit(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|row| row["isSidechain"] != true)
+        .collect()
+}
+
+fn tail_of(path: &Path) -> Option<Vec<u8>> {
+    // Asked before opening: the path comes from a payload, and opening a pipe
+    // would hang the prompt on whoever holds its other end.
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let mut file = std::fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(metadata.len().saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL_BYTES).read_to_end(&mut tail).ok()?;
+    Some(tail)
+}
+
+/// How many tokens the last request of this conversation carried.
+///
+/// Nothing right after a compaction: the last answer before the boundary
+/// measures a context that no longer exists.
+pub(super) fn context_tokens(transcript: &str) -> Option<u64> {
+    for row in rows_from_the_end(Path::new(transcript)) {
+        if row["subtype"] == "compact_boundary" {
+            return None;
+        }
+        if row["type"] != "assistant" {
+            continue;
+        }
+        let usage = &row["message"]["usage"];
+        let tokens: u64 = [
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]
+        .iter()
+        .filter_map(|field| usage[field].as_u64())
+        .sum();
+        // An error Claude Code writes in the agent's name carries zeros.
+        if tokens > 0 {
+            return Some(tokens);
+        }
+    }
+    None
+}
+
+/// The step a conversation of this size is on: zero below [`HEAVY_TOKENS`].
+pub(super) fn heavy_step(tokens: u64) -> u64 {
+    if tokens < HEAVY_TOKENS {
+        return 0;
+    }
+    1 + (tokens - HEAVY_TOKENS) / HEAVY_STEP_TOKENS
+}
+
+fn relay_path(store: &Store, directory: &str) -> Option<PathBuf> {
+    let name = hex::encode(Sha256::digest(directory.as_bytes()));
+    Some(
+        store
+            .database_path()
+            .parent()?
+            .join("hooks")
+            .join(format!("{name}.relay")),
+    )
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Relay {
+    transcript: String,
+    at: i64,
+}
+
+/// Leaves word of where a cleared conversation is written.
+///
+/// The path and not the text: what was said stays in the one file that already
+/// holds it.
+pub(super) fn leave(store: &Store, directory: &str, transcript: &str) -> std::io::Result<()> {
+    let Some(path) = relay_path(store, directory) else {
+        return Ok(());
+    };
+    let relay = Relay {
+        transcript: transcript.to_owned(),
+        at: chrono::Utc::now().timestamp(),
+    };
+    crate::files::replace_private(&path, &serde_json::to_vec(&relay)?)
+}
+
+/// What the conversation just cleared in this directory ended with, once.
+pub(super) fn take(store: &Store, directory: &str) -> Option<String> {
+    let path = relay_path(store, directory)?;
+    let written = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let relay: Relay = serde_json::from_slice(&written).ok()?;
+    let waited = chrono::Utc::now().timestamp() - relay.at;
+    if !(0..=RELAY_SECONDS).contains(&waited) {
+        return None;
+    }
+    last_exchange(Path::new(&relay.transcript))
+}
+
+fn last_exchange(transcript: &Path) -> Option<String> {
+    let mut asked = None;
+    let mut answered = None;
+    for row in rows_from_the_end(transcript) {
+        if row["isCompactSummary"] == true || row["subtype"] == "compact_boundary" {
+            break;
+        }
+        let Some(text) = spoken(&row) else { continue };
+        if row["type"] == "assistant" {
+            answered.get_or_insert(text);
+        } else {
+            asked = Some(text);
+            break;
+        }
+    }
+    if asked.is_none() && answered.is_none() {
+        return None;
+    }
+    let mut block = String::from(
+        "## How the conversation before this one ended\n\n\
+         The user cleared it a moment ago, so this may well be a new task: use it only if they \
+         carry on with the same work.\n",
+    );
+    for (label, text, limit) in [
+        ("They last asked", asked, ASKED_BYTES),
+        ("The last answer was", answered, ANSWERED_BYTES),
+    ] {
+        if let Some(text) = text {
+            let text = normalize::truncate_content(text, limit);
+            block.push_str(&format!("\n{label}:\n\n> {}\n", text.replace('\n', "\n> ")));
+        }
+    }
+    Some(block)
+}
+
+/// What a person or the agent said in this row, or nothing when the row is a
+/// tool's, the harness's or a command's.
+fn spoken(row: &Value) -> Option<String> {
+    let by_person = row["type"] == "user";
+    if !by_person && row["type"] != "assistant" {
+        return None;
+    }
+    if row["isMeta"] == true || row["message"]["model"] == "<synthetic>" {
+        return None;
+    }
+    let content = &row["message"]["content"];
+    let text = match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let text = normalize::strip_private(&text);
+    let not_theirs = by_person
+        && (normalize::is_harness_message(&text)
+            || ["<command-", "<local-command-", "[Request interrupted"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix)));
+    (!text.is_empty() && !not_theirs).then_some(text)
+}

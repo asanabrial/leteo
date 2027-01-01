@@ -4,6 +4,19 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **A word when a conversation has grown heavy, in Claude Code.** Past 200,000
+  tokens, and again every 100,000, the prompt hook tells the person the size and
+  that `/clear` is there. It goes to the person alone and costs the agent
+  nothing; `voice = quiet` silences it. Reading the conversation again was 64% of
+  the cost of a month of real use, and everything Leteo sends was under 1%
+  (#807).
+- **After `/clear`, the next conversation knows how the last one ended.** It
+  opens with the last question and the last answer, at most 2,500 bytes, marked
+  as something to use only if the work carries on. Claude Code only, because it
+  reads that client's transcript (#807).
+
 ### Fixed
 
 - **`leteo doctor` notices when one hook is missing.** One Leteo hook in an

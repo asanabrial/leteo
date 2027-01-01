@@ -116,6 +116,7 @@ const MARK_RESTORED: &str = "🧶";
 const MARK_RECALLS: &str = "🔎";
 const MARK_CAPTURED: &str = "😼";
 const MARK_DUE: &str = "📖";
+const MARK_HEAVY: &str = "🧳";
 
 fn say(mark: &str, template: &str) -> String {
     format!("{mark} {}", crate::i18n::fill(template, "name", NAME))
@@ -224,6 +225,12 @@ pub fn span(language: Interface, minutes: i64) -> String {
     crate::i18n::fill(counted.pick(language, count), "count", count)
 }
 
+/// In thousands, because nobody weighs a conversation by its last three digits.
+pub fn heavy(language: Interface, tokens: u64) -> String {
+    let line = say(MARK_HEAVY, voices::lines(language).heavy);
+    crate::i18n::fill(&line, "count", tokens / 1000)
+}
+
 pub fn nudge(language: Interface, project: &str, quiet_minutes: i64) -> String {
     let lines = voices::lines(language);
     let span = span(language, quiet_minutes);
@@ -303,6 +310,7 @@ mod tests {
             watching(language, 3312, 16),
             empty(language),
             nudge(language, "leteo", 45),
+            heavy(language, 231_400),
             remembers(language, 2).expect("a count of two is not silence"),
             restored(language, 2).expect("a count of two is not silence"),
             recalls(language, 2).expect("a count of two is not silence"),

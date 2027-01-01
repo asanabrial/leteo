@@ -17,7 +17,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "Nej, bara MCP-verktygen",
     voice_question: "Hur mycket ska {name} säga högt?",
     voice_all: "hälsning, tips, fångster och påminnelser",
-    voice_reminders: "bara påminnelsen om att spara",
+    voice_reminders: "bara påminnelserna",
     voice_quiet: "ingenting, inte ens påminnelsen om att spara",
     interface_question: "Vilket språk ska Leteo tala med dig på?",
     machine_translation: "maskinöversättning",

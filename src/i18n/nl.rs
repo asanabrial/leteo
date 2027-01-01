@@ -18,7 +18,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "Nee, alleen de MCP-gereedschappen",
     voice_question: "Hoeveel moet {name} hardop zeggen?",
     voice_all: "begroeting, tips, vangsten en herinneringen",
-    voice_reminders: "alleen de herinnering om op te slaan",
+    voice_reminders: "alleen de herinneringen",
     voice_quiet: "niets, zelfs niet de herinnering om op te slaan",
     interface_question: "In welke taal moet Leteo tegen je praten?",
     machine_translation: "machinevertaling",

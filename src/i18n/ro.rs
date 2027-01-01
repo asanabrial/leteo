@@ -18,7 +18,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "Nu, doar instrumentele MCP",
     voice_question: "Cât ar trebui să spună {name} cu voce tare?",
     voice_all: "salut, sugestii, capturi și mementouri",
-    voice_reminders: "doar mementoul de salvare",
+    voice_reminders: "doar mementourile",
     voice_quiet: "nimic, nici măcar mementoul de salvare",
     interface_question: "În ce limbă ar trebui să-ți vorbească Leteo?",
     machine_translation: "traducere automată",

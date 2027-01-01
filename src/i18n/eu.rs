@@ -18,7 +18,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "Ez, MCP tresnak bakarrik",
     voice_question: "Zenbat esan behar du {name}k ozen?",
     voice_all: "agurra, iradokizunak, harrapaketak eta oroigarriak",
-    voice_reminders: "gordetzeko oroigarria bakarrik",
+    voice_reminders: "oroigarriak bakarrik",
     voice_quiet: "ezer ez, ezta gordetzeko oroigarria ere",
     interface_question: "Zein hizkuntzatan hitz egin behar dizu Leteok?",
     machine_translation: "itzulpen automatikoa",

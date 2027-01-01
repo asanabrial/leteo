@@ -35,6 +35,9 @@ const NOT_READS: &[&str] = &[
     // The same fixture writes that `.git/config`; the path reaches this scanner
     // as one joined path, which the `.git` entry above does not excuse.
     ".git/config",
+    // `mcp_protocol.rs` spoils the index of a repository it made, for a git that
+    // cannot answer. Seen only in a checkout that is not a worktree.
+    ".git/index",
 ];
 
 fn include_patterns(manifest: &str) -> Vec<String> {

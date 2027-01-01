@@ -18,6 +18,8 @@ the file, with their notices, which is most of its 220 KB.
 
 `search.json` draws the order of the steps in `Store::search_limited`, in
 `src/store/search.rs`. A change to that order is a change to this file. Two
-things are left out to keep it readable: a query that is a stored topic key is
-answered by that key first, and any step that finds rows ends the search, while
-only the first and the last are drawn reaching the page.
+things are left out to keep it readable. A query that is a stored topic key is
+answered by that key first. And a step that finds rows ends the search, though
+only the first and the last are drawn reaching the page; the one exception is
+the closest memories by words, whose rows are merged with the ones found by
+meaning, as the picture shows.

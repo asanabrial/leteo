@@ -86,9 +86,9 @@ pushes down a strong one. The reply says which kind of match each row is.
 ## Does it pay for itself?
 
 Measured rather than asserted, and against the alternatives. On 0.5.0, on a
-question the code cannot answer: **three right answers out of
-three with Leteo, none out of three without memory.** The first measurement, in
-August, said four out of four against none out of three.
+question the code cannot answer: **three right answers out of three with Leteo,
+none out of three without memory.** The first measurement, in August, said four
+out of four against none out of three.
 
 That is what having a memory buys, not what Leteo buys. Engram, server-memory,
 claude-mem, mem0 and basic-memory were loaded with the same memories and asked
@@ -102,12 +102,13 @@ memory, Leteo at 5% fewer, which is no effect. Two sets of three Leteo runs on
 the same day differ from each other by more than most of those gaps.
 
 Where Leteo does lead is in finding the right memory on the first try, which is
-[a separate measurement](docs/comparison.md), repeated on 0.8.0: 0.98 against 0.95 for the next
-engine and 0.64 for Engram. Since 0.5.0 its replies there are 23% shorter, it
-answers 4 of the 16 questions that have no answer instead of 6, and it finds
-nothing for 1 of the other 56, where it used to find something for all. Each
-engine searches with its own code; Leteo's run had the semantic stage on and its memory language detected per memory, and the
-page states that beside the numbers rather than leaving it to be guessed.
+[a separate measurement](docs/comparison.md), repeated on 0.8.0: 0.98 against
+0.95 for the next engine and 0.64 for Engram. Since 0.5.0 its replies there are
+23% shorter, it answers 4 of the 16 questions that have no answer instead of 6,
+and it finds nothing for 1 of the other 56, where it used to find something for
+all. Each engine searches with its own code; Leteo's run had the semantic stage
+on and its memory language detected per memory, and the page states that beside
+the numbers rather than leaving it to be guessed.
 
 ### What 0.8.0 changed
 
@@ -122,9 +123,10 @@ The same 86 searches agents had made on one machine, replayed with 0.7.0 and wit
 | Tokens of one modelled session | 14,284 | 14,402 (0.8% more) |
 
 So a search shows more of what was asked for and costs a little less, and **a
-whole session costs about the same**: 0.8.0 also asks the agent every ten prompts what
-is worth saving, and that spends what the searches save.
-[The conditions are here](docs/does-memory-save-tokens.md#measured-again-on-080-against-070).
+whole session costs about the same**: 0.8.0 also asks the agent every ten
+prompts what is worth saving, and that spends what the searches save. [The
+conditions are
+here](docs/does-memory-save-tokens.md#measured-again-on-080-against-070).
 
 [*does memory save tokens?*](docs/does-memory-save-tokens.md) shows every run of
 both months and all six engines, both baselines, what a session costs before the

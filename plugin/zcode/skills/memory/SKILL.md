@@ -50,7 +50,7 @@ Call `mem_save` IMMEDIATELY after any of these:
 - The user accepts a recommendation ("go with that", "perfect", or the
   equivalent in their language)
 - The user rejects an option ("no, better X")
-- The user states a preference or constraint
+- The user states a preference or constraint that will hold in other tasks
 
 ### Self-check after EVERY task
 > "Did we just decide something, fix a bug, learn something non-obvious, or
@@ -78,6 +78,11 @@ user preferences that way instead of filing them under one project. A
 contradictory preference is proposed as a conflict pair like any other memory:
 settle it with `mem_judge` in the same turn. A `personal` memory is never sent
 by cloud replication.
+
+A preference is what will still hold in another task. "Reply to this thread in
+English" or "this is the last round" is an instruction for the task in hand: it
+belongs in the session summary, if anywhere. One that ends on a known day says
+so in its title: "No releases until 2027-01-15".
 
 ## HOW TO WRITE A MEMORY
 

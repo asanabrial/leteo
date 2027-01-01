@@ -10822,6 +10822,104 @@ fn a_save_without_a_session_falls_back_to_the_manual_one_when_nothing_is_live() 
     );
 }
 
+/// The uses recorded after the first `seen`, as `(kind, session)`.
+fn uses_after(server: &LeteoMcpServer, seen: usize) -> Vec<(String, String)> {
+    let rows = server.lock_store().unwrap().memory_use_rows();
+    rows.into_iter()
+        .skip(seen)
+        .map(|(session, _, kind)| (kind, session))
+        .collect()
+}
+
+/// Searches one memory and fetches it, and answers what was recorded for both.
+fn read_and_record(server: &LeteoMcpServer, id: i64, search: serde_json::Value) -> [String; 2] {
+    let seen = server.lock_store().unwrap().memory_use_rows().len();
+    let found = server
+        .mem_search(Parameters(serde_json::from_value(search).unwrap()))
+        .unwrap()
+        .0;
+    assert_eq!(found.count, 1, "{found:?}");
+    server
+        .mem_get_observation(Parameters(
+            serde_json::from_value(json!({ "id": id })).unwrap(),
+        ))
+        .unwrap();
+    let recorded = uses_after(server, seen);
+    let [(searched, by_search), (fetched, by_fetch)] = recorded.as_slice() else {
+        panic!("one search and one fetch: {recorded:?}");
+    };
+    assert_eq!((searched.as_str(), fetched.as_str()), ("search", "fetch"));
+    [by_search.clone(), by_fetch.clone()]
+}
+
+/// A search and the fetch that follows it are recorded under one session.
+///
+/// Searches were recorded with an empty one, so nothing could tell which of
+/// them led to the memory an agent then read.
+#[test]
+fn a_search_and_a_fetch_are_recorded_under_the_session_the_hook_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_temp, server) = test_server(McpOptions {
+        default_project: Some("leteo".to_owned()),
+        ..McpOptions::default()
+    });
+    let id = {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("manual-save-leteo", "leteo", "C:/repo")
+            .unwrap();
+        store
+            .add_observation(AddObservation {
+                session_id: "manual-save-leteo".to_owned(),
+                kind: "discovery".to_owned(),
+                title: "Zarandajas del colector".to_owned(),
+                content: "El cuerpo de la memoria.".to_owned(),
+                project: Some("leteo".to_owned()),
+                scope: "project".to_owned(),
+                tool_name: None,
+                topic_key: None,
+                prompt_sync_id: None,
+            })
+            .unwrap()
+            .observation
+            .id
+    };
+    let ask = || json!({ "query": "zarandajas" });
+    let none = [String::new(), String::new()];
+
+    assert_eq!(read_and_record(&server, id, ask()), none, "only synthetic");
+
+    open_hook_session(&server, "stale", "leteo", directory.path());
+    age_session(
+        &server,
+        "stale",
+        crate::store::PROMPT_ATTRIBUTION_MINUTES + 1,
+    );
+    assert_eq!(read_and_record(&server, id, ask()), none, "stale");
+
+    open_hook_session(&server, "finished", "leteo", directory.path());
+    server
+        .lock_store()
+        .unwrap()
+        .end_session("finished", None)
+        .unwrap();
+    assert_eq!(read_and_record(&server, id, ask()), none, "ended");
+
+    open_hook_session(&server, "agent-session", "leteo", directory.path());
+    let live = ["agent-session".to_owned(), "agent-session".to_owned()];
+    for search in [
+        ask(),
+        json!({ "query": "zarandajas", "all_projects": true }),
+        json!({ "query": "zarandajas", "project": "leteo" }),
+    ] {
+        assert_eq!(
+            read_and_record(&server, id, search.clone()),
+            live,
+            "{search}"
+        );
+    }
+}
+
 #[test]
 fn the_session_a_save_joins_is_the_latest_active_one_and_never_a_manual_one() {
     let directory = tempfile::tempdir().unwrap();
@@ -11771,15 +11869,7 @@ fn a_search_and_a_fetch_each_leave_their_ids_as_uses() {
     assert_eq!(searched, expected, "{rows:?}");
     assert_eq!(of_kind("fetch"), vec![fetched], "{rows:?}");
     assert!(
-        rows.iter()
-            .filter(|(_, _, kind)| *kind == "search")
-            .all(|(session, _, _)| session.is_empty()),
-        "a search is not tied to a conversation: {rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .filter(|(_, _, kind)| *kind == "fetch")
-            .all(|(session, _, _)| session == "leteo"),
-        "the fetch is attributed to the live session: {rows:?}"
+        rows.iter().all(|(session, _, _)| session == "leteo"),
+        "the search and the fetch belong to the live session: {rows:?}"
     );
 }

@@ -1753,9 +1753,10 @@ pub(super) struct ObservationResultOutput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) replaced_bytes: Option<usize>,
     /// Set when the replacement was under half the body it replaced, naming the
-    /// read that returns the previous text, and when the relation graph could
-    /// not be read, so `observation` carries no caveats because none were
-    /// looked up and not because none exist.
+    /// read that returns the previous text, when the relation graph could not
+    /// be read, so `observation` carries no caveats because none were looked up
+    /// and not because none exist, and when the memory cites files that
+    /// this repository has since deleted or moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) hint: Option<String>,
     /// The titles and bodies earlier writes replaced, newest first. Empty

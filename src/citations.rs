@@ -25,6 +25,16 @@ pub const EXAMPLE_IDS: usize = 10;
 /// check that says it could not run rather than a `doctor` that never returns.
 const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long each git question may take while an agent waits for a memory.
+///
+/// A git that is slow, or a history that is long, costs the sentence and not the
+/// memory: the longest of the three reads this repository's history in under 50
+/// milliseconds.
+const OPENED_GIT_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// How many missing files an opened memory names before it counts the rest.
+const NAMED_FILES: usize = 3;
+
 /// The shortest abbreviation of a commit this reads. Git's own default is seven.
 const SHORTEST_ABBREVIATION: usize = 7;
 const FULL_HASH: usize = 40;
@@ -298,19 +308,27 @@ pub enum PathVerdict {
     Unreadable,
 }
 
+/// Whether `cited` is `file`, or the end of it from some directory on.
+fn is_written_as(file: &str, cited: &str) -> bool {
+    file.strip_suffix(cited)
+        .is_some_and(|before| before.is_empty() || before.ends_with('/'))
+}
+
 /// Looks for a path from [`paths_in`] in the checkout at `root`.
 ///
 /// A name with no directory in it is written that way because the memory was
 /// about the file and not its place: measured on a real store, 115 of the
 /// roughly 190 paths that did not exist where written were such names (`mod.rs`,
 /// `store.rs`), most of them present further down. It resolves at the root, as
-/// before, or when `tracked_names` holds a file of that name anywhere.
-pub fn judge_path(root: &Path, path: &str, tracked_names: Option<&HashSet<String>>) -> PathVerdict {
+/// before, or when a file of that name is `tracked` anywhere. A path written from
+/// further in, `store/search.rs` for `src/store/search.rs`, is the same habit:
+/// 31 of the 131 paths once reported missing here were such.
+pub fn judge_path(root: &Path, path: &str, tracked: Option<&[String]>) -> PathVerdict {
     let relative: PathBuf = path.split('/').collect();
     match root.join(&relative).try_exists() {
         Ok(true) => PathVerdict::Present,
         Ok(false)
-            if !path.contains('/') && tracked_names.is_some_and(|names| names.contains(path)) =>
+            if tracked.is_some_and(|files| files.iter().any(|file| is_written_as(file, path))) =>
         {
             PathVerdict::Present
         }
@@ -361,7 +379,11 @@ pub fn resolving_commits(root: &Path, hashes: &[String]) -> Result<Vec<bool>, St
 /// ways, so a name git would otherwise quote comes back as it went in. A path
 /// that is tracked is never reported, which is what keeps a committed file under
 /// an ignored-looking directory a citation.
-pub fn ignored_paths(root: &Path, paths: &[String]) -> Result<HashSet<String>, String> {
+pub fn ignored_paths(
+    root: &Path,
+    paths: &[String],
+    timeout: Duration,
+) -> Result<HashSet<String>, String> {
     if paths.is_empty() {
         return Ok(HashSet::new());
     }
@@ -371,7 +393,7 @@ pub fn ignored_paths(root: &Path, paths: &[String]) -> Result<HashSet<String>, S
         root,
         &["check-ignore", "--stdin", "-z"],
         input,
-        GIT_TIMEOUT,
+        timeout,
         &[0, 1],
     )?;
     Ok(output
@@ -381,32 +403,47 @@ pub fn ignored_paths(root: &Path, paths: &[String]) -> Result<HashSet<String>, S
         .collect())
 }
 
-/// The base name of every file the repository tracks, from one `ls-files`.
-///
-/// Separators are normalised before the base name is taken, so a listing with
-/// either one gives the same set.
-pub fn tracked_base_names(root: &Path) -> Result<HashSet<String>, String> {
+/// Every file the repository tracks, from one `ls-files`.
+fn tracked_files(root: &Path, timeout: Duration) -> Result<Vec<String>, String> {
     let output = crate::project::run_git_with_input(
         root,
         &["ls-files", "-z"],
         String::new(),
-        GIT_TIMEOUT,
+        timeout,
         &[0],
     )?;
-    Ok(base_names(&output))
+    Ok(listed(&output))
 }
 
-/// The base names in a NUL-separated listing, whichever separator its paths use.
-fn base_names(listing: &str) -> HashSet<String> {
+/// The files named like one of `cited` that a commit of this branch deleted or
+/// moved away.
+fn removed_files(root: &Path, cited: &[&str], timeout: Duration) -> Result<Vec<String>, String> {
+    let anywhere: Vec<String> = cited
+        .iter()
+        .map(|path| format!(":(top,glob)**/{path}"))
+        .collect();
+    let mut arguments = vec![
+        "log",
+        "-z",
+        "--format=",
+        "--name-only",
+        // A memory that cites both names of a rename would otherwise be answered
+        // with a rename, which is no deletion of the first.
+        "--no-renames",
+        "--diff-filter=D",
+        "--",
+    ];
+    arguments.extend(anywhere.iter().map(String::as_str));
+    crate::project::run_git_with_input(root, &arguments, String::new(), timeout, &[0])
+        .map(|output| listed(&output))
+}
+
+/// The paths of a NUL-separated listing, with `/` whichever separator it uses.
+fn listed(listing: &str) -> Vec<String> {
     listing
         .split('\0')
+        .map(|name| name.trim_start_matches('\n').replace('\\', "/"))
         .filter(|name| !name.is_empty())
-        .filter_map(|name| {
-            name.replace('\\', "/")
-                .rsplit('/')
-                .next()
-                .map(str::to_owned)
-        })
         .collect()
 }
 
@@ -430,6 +467,101 @@ pub fn parse_batch_check(output: &str, expected: usize) -> Result<Vec<bool>, Str
         ));
     }
     Ok(answers)
+}
+
+/// What the checkout says of a list of cited paths.
+struct JudgedPaths<'a> {
+    verdicts: HashMap<&'a str, PathVerdict>,
+    ignored: usize,
+    ignore_rules_unreadable: Option<String>,
+    tracked_files_unreadable: Option<String>,
+}
+
+/// The one rule for whether a cited path is missing, for the report over a
+/// whole project and for one opened memory.
+fn judge_paths<'a>(root: &Path, paths: &'a [String], timeout: Duration) -> JudgedPaths<'a> {
+    // What git ignores is a build output or a scratch file, not a statement
+    // about the repository's content: `target/release/leteo.exe` is never in a
+    // checkout and was counted stale on a real store. If git cannot say, the
+    // paths are judged as they stand and the report says it could not.
+    let (ignored, ignore_rules_unreadable) = match ignored_paths(root, paths, timeout) {
+        Ok(ignored) => (ignored, None),
+        Err(reason) => (HashSet::new(), Some(reason)),
+    };
+    let considered: Vec<&String> = paths.iter().filter(|p| !ignored.contains(*p)).collect();
+    // The listing of tracked files is only worth a process when something is not
+    // where it was written, which is what it exists to look further for.
+    let wants_tracked = considered
+        .iter()
+        .any(|path| judge_path(root, path, None) == PathVerdict::Missing);
+    let (tracked, tracked_files_unreadable) = if wants_tracked {
+        match tracked_files(root, timeout) {
+            Ok(names) => (Some(names), None),
+            Err(reason) => (None, Some(reason)),
+        }
+    } else {
+        (None, None)
+    };
+    JudgedPaths {
+        verdicts: considered
+            .iter()
+            .map(|path| (path.as_str(), judge_path(root, path, tracked.as_deref())))
+            .collect(),
+        ignored: ignored.len(),
+        ignore_rules_unreadable,
+        tracked_files_unreadable,
+    }
+}
+
+/// What to say of the files an opened memory cites that this repository once had
+/// and has no longer, or nothing when there is none.
+///
+/// Missing is not enough to speak. Replayed over the 561 memories of a real
+/// project, 120 cited something that was not there, and 83 of those 131 paths
+/// had never been: a file of another repository, a script nobody committed, an
+/// example. History tells them apart, and a warning that is wrong most of the
+/// time teaches an agent to skip it.
+///
+/// Nothing too when git could not answer, for the same reason.
+pub fn removed_files_note(root: &Path, text: &str) -> Option<String> {
+    // Asked of the filesystem first, so that a memory whose files are all here
+    // starts no process.
+    let absent: Vec<String> = std::panic::catch_unwind(|| paths_in(text))
+        .ok()?
+        .into_iter()
+        .filter(|path| judge_path(root, path, None) == PathVerdict::Missing)
+        .collect();
+    if absent.is_empty() {
+        return None;
+    }
+    let judged = judge_paths(root, &absent, OPENED_GIT_TIMEOUT);
+    if judged.ignore_rules_unreadable.is_some() || judged.tracked_files_unreadable.is_some() {
+        return None;
+    }
+    let missing: Vec<&str> = absent
+        .iter()
+        .map(String::as_str)
+        .filter(|path| judged.verdicts.get(path) == Some(&PathVerdict::Missing))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let removed = removed_files(root, &missing, OPENED_GIT_TIMEOUT).ok()?;
+    let gone: Vec<&str> = missing
+        .into_iter()
+        .filter(|path| removed.iter().any(|file| is_written_as(file, path)))
+        .collect();
+    if gone.is_empty() {
+        return None;
+    }
+    let named = gone[..gone.len().min(NAMED_FILES)].join(", ");
+    let rest = match gone.len().saturating_sub(NAMED_FILES) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "Cited here and since deleted or moved in this repository: {named}{rest}. Check the code before relying on what this memory says of it."
+    ))
 }
 
 /// What a project's memories cite and what of it no longer resolves.
@@ -492,33 +624,8 @@ pub fn assess(root: &Path, memories: &[(i64, String)]) -> Result<Assessment, Str
         .map(|(hash, _)| hash.as_str())
         .collect();
 
-    // What git ignores is a build output or a scratch file, not a statement
-    // about the repository's content: `target/release/leteo.exe` is never in a
-    // checkout and was counted stale on a real store. If git cannot say, the
-    // paths are judged as they stand and the report says it could not.
-    let (ignored, ignore_rules_unreadable) = match ignored_paths(root, &paths) {
-        Ok(ignored) => (ignored, None),
-        Err(reason) => (HashSet::new(), Some(reason)),
-    };
-    let considered: Vec<&String> = paths.iter().filter(|p| !ignored.contains(*p)).collect();
-    // The listing of tracked files is only worth a process when some bare name
-    // is not at the root, which is what it exists to look further for.
-    let wants_tracked = considered
-        .iter()
-        .any(|path| !path.contains('/') && judge_path(root, path, None) == PathVerdict::Missing);
-    let (tracked, tracked_files_unreadable) = if wants_tracked {
-        match tracked_base_names(root) {
-            Ok(names) => (Some(names), None),
-            Err(reason) => (None, Some(reason)),
-        }
-    } else {
-        (None, None)
-    };
-    let verdicts: HashMap<&str, PathVerdict> = considered
-        .iter()
-        .map(|path| (path.as_str(), judge_path(root, path, tracked.as_ref())))
-        .collect();
-    let counted = |wanted: PathVerdict| verdicts.values().filter(|v| **v == wanted).count();
+    let judged = judge_paths(root, &paths, GIT_TIMEOUT);
+    let counted = |wanted: PathVerdict| judged.verdicts.values().filter(|v| **v == wanted).count();
 
     let stale: BTreeSet<i64> = cited
         .iter()
@@ -530,7 +637,7 @@ pub fn assess(root: &Path, memories: &[(i64, String)]) -> Result<Assessment, Str
                 || citations
                     .paths
                     .iter()
-                    .any(|path| verdicts.get(path.as_str()) == Some(&PathVerdict::Missing))
+                    .any(|path| judged.verdicts.get(path.as_str()) == Some(&PathVerdict::Missing))
         })
         .map(|(id, _)| *id)
         .collect();
@@ -539,14 +646,15 @@ pub fn assess(root: &Path, memories: &[(i64, String)]) -> Result<Assessment, Str
         memories_read: memories.len(),
         commits: hashes.len(),
         missing_commits: missing_commits.len(),
-        paths: considered
+        paths: judged
+            .verdicts
             .len()
             .saturating_sub(counted(PathVerdict::NotAPath)),
         missing_paths: counted(PathVerdict::Missing),
         unreadable_paths: counted(PathVerdict::Unreadable),
-        ignored_paths: ignored.len(),
-        ignore_rules_unreadable,
-        tracked_files_unreadable,
+        ignored_paths: judged.ignored,
+        ignore_rules_unreadable: judged.ignore_rules_unreadable,
+        tracked_files_unreadable: judged.tracked_files_unreadable,
         stale: stale.into_iter().collect(),
     })
 }
@@ -568,11 +676,11 @@ impl Assessment {
         }
         if let Some(reason) = &self.tracked_files_unreadable {
             notes.push_str(&format!(
-                "The tracked files could not be listed ({reason}), so a file name with no directory was looked for at the repository root only. "
+                "The tracked files could not be listed ({reason}), so a file was looked for only where its path was written. "
             ));
         }
         let limits = format!(
-            "{notes}Nothing was hidden, changed or written. A commit resolves whenever git holds the object, reachable or not, so a dangling one passes, and a shallow clone cannot see older history; paths are looked for in the current checkout only, so one that exists on another branch reads as missing, and a file name with no directory resolves when the repository root has it or any tracked file carries that name"
+            "{notes}Nothing was hidden, changed or written. A commit resolves whenever git holds the object, reachable or not, so a dangling one passes, and a shallow clone cannot see older history; paths are looked for in the current checkout only, so one that exists on another branch reads as missing, and a path written from further in, or a file name alone, resolves when any tracked file ends with it"
         );
         let unreadable = if self.unreadable_paths > 0 {
             format!(
@@ -843,7 +951,7 @@ mod tests {
     #[test]
     fn a_bare_name_resolves_when_any_tracked_file_carries_it() {
         let temp = TempDir::new().unwrap();
-        let tracked: HashSet<String> = ["mod.rs".to_owned()].into();
+        let tracked = ["mod.rs", "src/store/search.rs"].map(str::to_owned);
         assert_eq!(
             judge_path(temp.path(), "mod.rs", Some(&tracked)),
             PathVerdict::Present
@@ -856,6 +964,16 @@ mod tests {
             judge_path(temp.path(), "src/mod.rs", Some(&tracked)),
             PathVerdict::Missing,
             "a path with a directory is not rescued by a file of that name elsewhere"
+        );
+        assert_eq!(
+            judge_path(temp.path(), "store/search.rs", Some(&tracked)),
+            PathVerdict::Present,
+            "but it is by the same path written from further in"
+        );
+        assert_eq!(
+            judge_path(temp.path(), "re/search.rs", Some(&tracked)),
+            PathVerdict::Missing,
+            "which starts at a directory and not in the middle of its name"
         );
     }
 
@@ -935,9 +1053,9 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_is_reduced_to_base_names_whatever_its_separators() {
-        let names = base_names("src/a/mod.rs\0src\\b\\store.rs\0top.md\0");
-        let expected: HashSet<String> = ["mod.rs", "store.rs", "top.md"].map(str::to_owned).into();
+    fn a_listing_is_read_whatever_its_separators() {
+        let names = listed("src/a/mod.rs\0\nsrc\\b\\store.rs\0top.md\0");
+        let expected = ["src/a/mod.rs", "src/b/store.rs", "top.md"];
         assert_eq!(names, expected);
     }
 
@@ -990,9 +1108,9 @@ mod tests {
             crate::project::GIT_SPAWNS.with(std::cell::Cell::get) - before
         };
         assert_eq!(
-            spawned(&[(1, "see `src/gone.rs`".to_owned())]),
+            spawned(&[(1, "see `untracked.md`".to_owned())]),
             1,
-            "the tracked files are listed only when a bare name needs them"
+            "the tracked files are listed only when something is not where it was written"
         );
         assert_eq!(spawned(&few), 3, "cat-file, check-ignore, ls-files");
         assert_eq!(

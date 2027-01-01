@@ -527,7 +527,9 @@ it just made. Beside
 it reports what it stored or dropped and why it could not make a vector. Run
 inside a repository, `doctor --citations` also lists the memories of that
 project that cite a commit or a backticked path which no longer resolves; it
-runs `git`, so it is opt-in, and it only reports.
+runs `git`, so it is opt-in, and it only reports. An agent that opens one
+memory is told there and then which files it cites have since been deleted or
+moved, when git's history of this repository says so.
 `export` and `import` move a store between machines, and `obsidian-export`
 writes it into a vault as Markdown:
 

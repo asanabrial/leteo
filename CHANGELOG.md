@@ -16,6 +16,13 @@ All notable changes to Leteo are documented in this file.
   opens with the last question and the last answer, at most 2,500 bytes, marked
   as something to use only if the work carries on. Claude Code only, because it
   reads that client's transcript (#807).
+- **An opened memory says which files it cites are gone.** `mem_get_observation`
+  names the files that a commit of this repository deleted or moved, at most
+  three, and asks to check the code first. It stays silent about a file this
+  repository never had, which was most of what was missing: 120 of 561 memories
+  of one project cite a file that is not there, and the sentence is for about 3
+  in 100. It adds about 55 ms when the history has to be read and 1 ms
+  otherwise (#808).
 
 ### Fixed
 
@@ -24,6 +31,9 @@ All notable changes to Leteo are documented in this file.
   that had lost `session-start` opened every session without its memories and
   nothing said so. It now names each hook that `setup` writes for that agent and
   the file does not hold, and the command that puts it back (#799).
+- **`doctor --citations` finds a file by a shortened path.** `store/search.rs`
+  written for `src/store/search.rs` was reported as gone; 31 of the 131 paths it
+  listed for one project were such (#808).
 
 ## [0.8.0] - 2027-01-01
 

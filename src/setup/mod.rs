@@ -1090,11 +1090,15 @@ pub const ZCODE_HOOK_REGISTRATIONS: &[HookRegistration] =
 /// behind for somebody who renamed the binary; being wrong in the other costs
 /// somebody else's work.
 pub(super) fn runs_a_leteo_hook(command: &str) -> bool {
-    HOOK_EVENTS.iter().any(|registration| {
-        command
-            .match_indices(&format!("hook {}", registration.slug))
-            .any(|(at, _)| names_the_leteo_binary(&command[..at]))
-    })
+    HOOK_EVENTS
+        .iter()
+        .any(|registration| runs_this_leteo_hook(command, registration))
+}
+
+fn runs_this_leteo_hook(command: &str, registration: &HookRegistration) -> bool {
+    command
+        .match_indices(&format!("hook {}", registration.slug))
+        .any(|(at, _)| names_the_leteo_binary(&command[..at]))
 }
 
 /// Whether what precedes a `hook <slug>` is Leteo's own binary.
@@ -1564,7 +1568,7 @@ pub fn hook_health(options: &SetupOptions) -> Vec<HookHealth> {
                 .hooks
                 .filter(|path| file_registers_leteo_hooks(path));
             let bundled = installed_plugin_hooks(&environment, adapter);
-            let issue = if configured.is_some() && bundled.is_some() {
+            let not_running = if configured.is_some() && bundled.is_some() {
                 Some(format!(
                     "{} runs every Leteo hook twice: they are registered both by \
                      the plugin bundle and by `leteo setup {} --hooks`. Remove \
@@ -1593,6 +1597,14 @@ pub fn hook_health(options: &SetupOptions) -> Vec<HookHealth> {
                         )
                     })
             };
+            // A bundle registers every hook by itself, so beside one there is
+            // nothing for the configuration to be missing.
+            let missing = configured
+                .as_deref()
+                .filter(|_| bundled.is_none())
+                .and_then(|path| missing_hooks_issue(adapter, path));
+            let issues: Vec<String> = not_running.into_iter().chain(missing).collect();
+            let issue = (!issues.is_empty()).then(|| issues.join(" "));
             HookHealth {
                 agent: adapter.slug,
                 display_name: adapter.display_name,
@@ -1804,6 +1816,39 @@ fn dsh_configured_commands(text: &str) -> Vec<PathBuf> {
                 .map(|value| PathBuf::from(value.replace("''", "'")))
         })
         .collect()
+}
+
+/// What a configuration that holds some of Leteo's hooks lacks of the ones setup
+/// writes for that agent.
+///
+/// One hook used to be enough for `doctor` to call the agent configured. On one
+/// machine `session-start` had gone from both Claude Code profiles and the other
+/// four had not: none of 203 sessions in a month opened with its memories, and
+/// `doctor` answered healthy all along.
+fn missing_hooks_issue(adapter: &AgentAdapter, path: &Path) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let missing: Vec<&str> = adapter
+        .hook_registrations
+        .iter()
+        .filter(|registration| !runs_this_leteo_hook(&text, registration))
+        .map(|registration| registration.slug)
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let (noun, verb) = if missing.len() == 1 {
+        ("hook", "is")
+    } else {
+        ("hooks", "are")
+    };
+    Some(format!(
+        "{}: the {} {noun} {verb} missing from {}, so Leteo does nothing at that \
+         point. Run `leteo setup {} --hooks` to write what is missing.",
+        adapter.display_name,
+        missing.join(", "),
+        path.display(),
+        adapter.slug
+    ))
 }
 
 fn file_registers_leteo_hooks(path: &Path) -> bool {

@@ -230,7 +230,7 @@ Four questions, three runs each, four arms, **forty-eight runs**. The answers we
     no memory      6/12             273,831              6/9       153,778
 ```
 
-Tokens per right answer charges every run of an arm, wrong ones included, as `agent_cost.py` does. The plain average of a run, right or wrong, by question and over the four:
+Tokens per right answer charges every run of an arm, wrong ones included, as `agent_cost.py` does. The plain average of a run, right or wrong, by question and over the four. It is a mean; where the prose below gives one figure for an arm on one question, that is the median:
 
 ```
                    hard      memory    memory or code    no answer       all four
@@ -246,9 +246,27 @@ Tokens per right answer charges every run of an arm, wrong ones included, as `ag
 
 **server-memory was the cheapest by far on the second question**, 20,093 tokens against Leteo's 48,590: its search returns whole memories, the first query hit, and there was nothing left to fetch. The same habit is what makes it expensive elsewhere. One reply came to 938,632 characters, and the client cut it or wrote it to a file instead of showing it.
 
-**Sending the first memory whole would not fix that question for real use.** It would save the turn that opens the memory. But in 87 searches from real sessions on one machine only one turn would have gone, because in 31 of the 37 turns that open a memory the agent also does something else. That turn is 151,000 tokens. What is added to a reply is read again on every later turn, a median of 183 of them, so more than about ten tokens added to each search costs more than it saves. An upper bound on the cost: it takes no account of compaction. In a run of four turns, like these, the same change would win.
+**Each of these runs is one question in a conversation of its own, and real ones are longer.** A reply is read again on every later turn, and here there are two or three. [Real searches](#seventy-real-searches-on-the-three-engines) had a median of 27 after them.
 
 **When nothing has the answer, having a memory costs more than not having one.** Every arm said so correctly, and the arm without memory said it for the least.
+
+### Seventy real searches, on the three engines
+
+**2027-01-01.** The questions above are short conversations, so they cannot say what a reply weighs in a long one. These are the 70 `mem_search` calls that agents made inside one project between 2026-11-23 and 2027-01-01 on one machine, in ten projects, repeated on the three engines over the same memories of each project. Turns are counted up to the next compaction or the end: a median of 27, a mean of 61.
+
+```
+                                                   Leteo     Engram    server-memory
+  searches that returned something                 70/70      12/70        2/70
+  memories the agent then opened, in the reply     54/64       7/64        2/64
+  tokens of a reply, mean                            792        161          44
+  the replies, times the turns that read them  2,898,779    461,983     152,796
+```
+
+**The other two are cheap here because they return nothing.** The median query has seven words. Of the 60 with five or more, Engram answered 6 and server-memory none.
+
+**This favours Leteo, and it is not a comparison of what their users would spend.** The queries were written by agents reading Leteo's tool description, and half of them ask for any of the words, which the other two do not offer. An agent with Engram would use fewer words and would ask again after an empty reply, and neither is counted. The memories opened were chosen from what Leteo had listed. The store is today's, so a search can find what was saved after it. The stores are private, so none of it can be re-run from the repository.
+
+**Sending the first memory whole costs more than it saves.** It would have won the second question above. In these searches it applies to 62 of 70, when the memory is at most 2,500 bytes, and adds a median of 193 tokens: 675,674 once the later turns have read them. What it can save is the turn that opens the memory, and of 37 such turns the agent did something else as well in 31. Only one turn in 87 searches would have gone, and it was worth 151,000 tokens, because a turn of a long conversation reads all of it again. The cost is an upper bound: when the agent opens that memory anyway, its text is not extra.
 
 ### What the wrong memories cost
 

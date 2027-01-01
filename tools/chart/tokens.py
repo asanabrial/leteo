@@ -89,6 +89,7 @@ AVERAGE, EACH, WIDE, VMAX = 250.0, 560.0, 200.0, 300_000.0
 FIRST, GAP = 134, 40
 PANEL, PITCH, NARROW = 166.0, 177.0, 92.0
 SECOND, TIGHT = 384, 30
+SHORTEST = 5.0  # a bar any shorter would lose its rounded end
 
 THEMES = {
     "tokens.svg": dict(bg="#ffffff", edge="#d8dee6", title="#0f172a", text="#334155", soft="#5b6b7f",
@@ -126,7 +127,7 @@ def note():
     return (
         f"Without the hard question every engine is right {right} of {runs}: "
         f"{rest[OURS][2]:,} tokens an answer for {OURS}, {others}.",
-        "One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three "
+        "Long conversations were not measured. An earlier round of six engines on Leteo 0.5.0, not drawn, had three "
         "engines spend less than Leteo.",
     )
 
@@ -145,7 +146,7 @@ def describe():
         for i, question in enumerate(QUESTIONS)
     )
     return (
-        f"Right answers and tokens, {RUNS} runs of one agent on four questions, three runs each: two only the memory "
+        f"Right answers and tokens, {RUNS} runs of one agent, each a short conversation with one of four questions, three runs each: two only the memory "
         f"answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is "
         f"right. {said} Average tokens by question. {split} {' '.join(note())}"
     )
@@ -155,12 +156,12 @@ def render(c):
     out = []
     add = out.append
 
-    def text(x, y, words, size=12, fill="text", weight=400, anchor="start"):
-        add(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" font-weight="{weight}" fill="{c[fill]}" '
-            f'text-anchor="{anchor}">{words}</text>')
+    def text(x, y, words, size=12, fill="text", weight=400):
+        add(f'<text x="{x:.1f}" y="{y:.1f}" font-size="{size}" font-weight="{weight}" fill="{c[fill]}">'
+            f'{words}</text>')
 
     def bar(x, y, length, height, colour, hollow=False):
-        length = max(length, 5.0)
+        length = max(length, SHORTEST)
         shape = (f'M{x} {y - height / 2}H{x + length - 3:.1f}a3 3 0 0 1 3 3v{height - 6}'
                  f'a3 3 0 0 1 -3 3H{x}z')
         paint = f'fill="none" stroke="{colour}" stroke-width="1.5"' if hollow else f'fill="{colour}"'
@@ -171,7 +172,7 @@ def render(c):
         f'font-family="{SANS}" role="img" aria-label="{describe()}">')
     add(f'<rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="12" fill="{c["bg"]}" stroke="{c["edge"]}"/>')
     text(28, 38, "Does the agent get the answer, and what does it cost?", 19, "title", 650)
-    text(28, 60, f"{RUNS} runs · same agent, same questions, same memories · Leteo 0.8.0, Engram 3.7.2, "
+    text(28, 60, f"{RUNS} short conversations of one question · same agent and memories · Leteo 0.8.0, Engram 3.7.2, "
                  "server-memory 2026.8.31", 12.5, "soft")
 
     text(28, 96, "All four questions", 13, "title", 650)
@@ -211,7 +212,7 @@ def render(c):
             length = value / most * NARROW
             bar(x, y, length, 12, c["ours"] if arm[0] == OURS else c["other"], hollow=not all(graded))
             said = f"{value / 1000:.0f}k" + (" ★" if best else "")
-            text(x + max(length, 5.0) + 6, y + 4.5, said, 12, "title", 700 if best else 400)
+            text(x + max(length, SHORTEST) + 6, y + 4.5, said, 12, "title", 700 if best else 400)
 
     for i, line in enumerate(note()):
         text(28, H - 36 + 17 * i, line, 11, "text" if i == 0 else "soft")

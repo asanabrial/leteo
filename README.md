@@ -120,12 +120,13 @@ pushes down a strong one. The reply says which kind of match each row is.
 ## Does it pay for itself?
 
 The same agent was asked the same four questions, three times each, with each
-engine's own tools and the same memories:
+engine's own tools and the same memories. Each was a short conversation with one
+question:
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/tokens-dark.svg" />
-    <img width="880" alt="Right answers and tokens, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens a question on average, 74,827 tokens per right answer. server-memory: 10 of 12 right, 195,370 tokens a question on average, 234,444 tokens per right answer. Engram: 9 of 12 right, 137,228 tokens a question on average, 182,971 tokens per right answer. no memory: 6 of 12 right, 136,915 tokens a question on average, 273,831 tokens per right answer. Average tokens by question. only in memory, hard: Leteo 149,433 (3 of 3 right), server-memory 550,103 (1 of 3 right), Engram 345,763 (0 of 3 right), no memory 240,105 (0 of 3 right); cheapest that was always right, Leteo. only in memory: Leteo 48,599 (3 of 3 right), server-memory 20,083 (3 of 3 right), Engram 60,760 (3 of 3 right), no memory 205,168 (0 of 3 right); cheapest that was always right, server-memory. also in the code: Leteo 45,383 (3 of 3 right), server-memory 126,958 (3 of 3 right), Engram 59,862 (3 of 3 right), no memory 69,989 (3 of 3 right); cheapest that was always right, Leteo. no answer exists: Leteo 55,894 (3 of 3 right), server-memory 84,335 (3 of 3 right), Engram 82,529 (3 of 3 right), no memory 32,400 (3 of 3 right); cheapest that was always right, no memory. Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo." src="assets/tokens.svg" />
+    <img width="880" alt="Right answers and tokens, 48 runs of one agent, each a short conversation with one of four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens a question on average, 74,827 tokens per right answer. server-memory: 10 of 12 right, 195,370 tokens a question on average, 234,444 tokens per right answer. Engram: 9 of 12 right, 137,228 tokens a question on average, 182,971 tokens per right answer. no memory: 6 of 12 right, 136,915 tokens a question on average, 273,831 tokens per right answer. Average tokens by question. only in memory, hard: Leteo 149,433 (3 of 3 right), server-memory 550,103 (1 of 3 right), Engram 345,763 (0 of 3 right), no memory 240,105 (0 of 3 right); cheapest that was always right, Leteo. only in memory: Leteo 48,599 (3 of 3 right), server-memory 20,083 (3 of 3 right), Engram 60,760 (3 of 3 right), no memory 205,168 (0 of 3 right); cheapest that was always right, server-memory. also in the code: Leteo 45,383 (3 of 3 right), server-memory 126,958 (3 of 3 right), Engram 59,862 (3 of 3 right), no memory 69,989 (3 of 3 right); cheapest that was always right, Leteo. no answer exists: Leteo 55,894 (3 of 3 right), server-memory 84,335 (3 of 3 right), Engram 82,529 (3 of 3 right), no memory 32,400 (3 of 3 right); cheapest that was always right, no memory. Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. Long conversations were not measured. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo." src="assets/tokens.svg" />
   </picture>
 </p>
 
@@ -146,6 +147,13 @@ It is not the cheapest everywhere, and how much it wins by rests on one question
 - **An earlier round went the other way.** In November, on 0.5.0 and through a
   shell command instead of their own tools, five other engines were as right as
   Leteo and three of them were cheaper.
+
+**Real conversations are longer, and their total was not measured.** What can be
+said is how each engine takes the searches agents really made: of 70 recorded
+ones, repeated on the same memories, Leteo returned something for 70, Engram for
+12 and server-memory for 2. Those words were written for Leteo, so this favours
+it. [The
+conditions](docs/does-memory-save-tokens.md#seventy-real-searches-on-the-three-engines).
 
 So do not install it to save tokens. Install it because it has the answer that
 never reached the code. Every run, what Leteo costs before the first prompt and

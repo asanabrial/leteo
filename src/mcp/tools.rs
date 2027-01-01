@@ -34,6 +34,31 @@ impl LeteoMcpServer {
     }
 }
 
+/// The session a read is recorded under, or empty when none can be told.
+///
+/// Both reading tools ask here. Searches used to be recorded with no session at
+/// all while fetches had one: on a real store written by 0.7.0, when neither
+/// did, none of 1,370 searches could be related to what its session read next.
+///
+/// The server never learns the client's own session id, so two agents working
+/// one project at once share the most recent session, as their saves do. A
+/// lookup that fails answers empty, because the record is a measurement and
+/// must not take the read down with it.
+fn reading_session(store: &Store, here: Option<&crate::project::SettledProject>) -> String {
+    here.and_then(|settled| {
+        store
+            .latest_active_session(
+                settled.project(),
+                crate::store::PROMPT_ATTRIBUTION_MINUTES,
+                super::is_manual_session_id,
+            )
+            .ok()
+            .flatten()
+    })
+    .map(|session| session.id)
+    .unwrap_or_default()
+}
+
 #[tool_router]
 impl LeteoMcpServer {
     #[tool(
@@ -582,7 +607,14 @@ impl LeteoMcpServer {
             .map_err(store_error)?;
         let clamped = more && results.len() >= cap;
         let page: Vec<i64> = results.iter().map(|result| result.observation.id).collect();
-        store.record_memory_uses("", &page, crate::store::MemoryUseKind::Search);
+        // The session is where the work happens, so a search of every project
+        // is still recorded under this directory's.
+        let here = match fallback.as_ref() {
+            Some(settled) => Some(settled.clone()),
+            None => self.read_project(&store),
+        };
+        let session_id = reading_session(&store, here.as_ref());
+        store.record_memory_uses(&session_id, &page, crate::store::MemoryUseKind::Search);
         let named: Vec<String> = results
             .iter()
             .map(|result| result.observation.sync_id.clone())
@@ -655,21 +687,8 @@ impl LeteoMcpServer {
     ) -> Result<Json<ObservationResultOutput>, CallToolResult> {
         let mut store = self.lock_store()?;
         let observation = store.get_observation(params.id).map_err(store_error)?;
-        let session_id = self
-            .read_project(&store)
-            .map(|settled| settled.project().to_owned())
-            .and_then(|project| {
-                store
-                    .latest_active_session(
-                        &project,
-                        crate::store::PROMPT_ATTRIBUTION_MINUTES,
-                        super::is_manual_session_id,
-                    )
-                    .ok()
-                    .flatten()
-            })
-            .map(|session| session.id)
-            .unwrap_or_default();
+        let here = self.read_project(&store);
+        let session_id = reading_session(&store, here.as_ref());
         store.record_memory_uses(
             &session_id,
             &[observation.id],

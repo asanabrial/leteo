@@ -30,20 +30,22 @@ SQLite database and handed back when they are relevant.
 One binary, no server, no API key. Nothing leaves your machine unless you turn
 on cloud replication for a project you name.
 
-**Measured against itself** — the same agent, the same questions, once with it
-and once without:
+**Measured, with and without it** — the same agent and the same questions, with
+each engine's own tools:
 
 <p align="center">
-  <img width="880" alt="Tokens per run on the one question the code cannot answer, 21 runs. Without memory: 384,028, 461,868, 684,593 tokens, 0 of 3 right, median 461,868. With each of six memory engines, cheapest first, each against that median. Engram: 207,802, 234,842, 382,985, 3 of 3 right, median 234,842, 49% fewer. server-memory: 230,895, 235,006, 340,772, 3 of 3 right, median 235,006, 49% fewer. claude-mem: 290,273, 314,557, 337,273, 3 of 3 right, median 314,557, 32% fewer. Leteo: 154,469, 327,398, 370,348, 3 of 3 right, median 327,398, 29% fewer. mem0: 324,451, 390,714, 446,152, 3 of 3 right, median 390,714, 15% fewer. basic-memory: 369,167, 469,391, 666,401, 3 of 3 right, median 469,391, 2% more. On the question the code does answer, not drawn, the six medians run from 13% fewer to 21% more than without memory, Leteo's is 5% fewer, and every run was right." src="assets/tokens.svg" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tokens-dark.svg" />
+    <img width="880" alt="Right answers and tokens per right answer, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens per right answer (memory, hard 3 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). server-memory: 10 of 12 right, 234,444 tokens per right answer (memory, hard 1 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). Engram: 9 of 12 right, 182,971 tokens per right answer (memory, hard 0 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). no memory: 6 of 12 right, 273,831 tokens per right answer (memory, hard 0 of 3; memory 0 of 3; memory or code 3 of 3; no answer 3 of 3). Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo." src="assets/tokens.svg" />
+  </picture>
 </p>
 
-**Three right answers out of three, where the agent without memory got none out
-of three.** That finding has now held twice, and it is not Leteo's alone: five
-other memory engines, given the same memories, got it right every time too. The
-tokens are the noisier half. [Every run is here](docs/does-memory-save-tokens.md)
-— all six engines, both months, the 20,204 tokens one modelled session adds up
-to (5,923 of them schemas and instructions, paid before anyone asks anything),
-and the three engines that spent less than Leteo did.
+**With Leteo the agent was right twelve times out of twelve; without a memory,
+six.** Most of that is what having a memory buys: Engram and server-memory were
+loaded with the same memories and were right on every question but one. That
+hard one is where Leteo leads, and it is a single question. [Every run is
+here](docs/does-memory-save-tokens.md#three-engines-through-their-own-tools),
+with the ones that went the other way.
 
 **Works with:** Claude Code · ZCode · Codex · Cursor · Gemini CLI · OpenCode · Windsurf ·
 VS Code Copilot · Kilo Code · Qwen · Kiro · Antigravity · Pi · DeepSeek Harness ·
@@ -85,25 +87,22 @@ pushes down a strong one. The reply says which kind of match each row is.
 
 ## Does it pay for itself?
 
-Measured rather than asserted, and against the alternatives. On 0.5.0, on a
-question the code cannot answer: **three right answers out of three with Leteo,
-none out of three without memory.** The first measurement, in August, said four
-out of four against none out of three.
+Measured rather than asserted, and against the alternatives. On 0.8.0, over four
+questions asked three times each, **every right answer cost 74,827 tokens with
+Leteo, 182,971 with Engram, 234,444 with server-memory and 273,831 with no
+memory**, wrong runs charged too. Leave out the one question where the engines
+differ and it is 49,959 for Leteo, 67,717 for Engram and 77,125 for
+server-memory, all three right every time.
 
-That is what having a memory buys, not what Leteo buys. Engram, server-memory,
-claude-mem, mem0 and basic-memory were loaded with the same memories and asked
-the same question, and each got it right three times out of three.
-
-The tokens are noisier, and Leteo does not win them. On that question it spent
-29% fewer than no memory at the median; Engram and server-memory spent 49%
-fewer, claude-mem 32%, mem0 15%, and basic-memory 2% more. On a question the
-code *does* answer, the six engines land between 13% fewer and 21% more than no
-memory, Leteo at 5% fewer, which is no effect. Two sets of three Leteo runs on
-the same day differ from each other by more than most of those gaps.
+Three things that table does not flatter. On one question server-memory spent
+less than half of what Leteo did. When nothing holds the answer, no memory at
+all is the cheapest way to find that out. And in November, on 0.5.0 and through
+a shell command instead of their own tools, five other engines were as right as
+Leteo and three of them cheaper.
 
 Where Leteo does lead is in finding the right memory on the first try, which is
 [a separate measurement](docs/comparison.md), repeated on 0.8.0: 0.98 against
-0.95 for the next engine and 0.64 for Engram. Since 0.5.0 its replies there are
+0.93 for the next engine and 0.64 for Engram. Since 0.5.0 its replies there are
 23% shorter, it answers 4 of the 16 questions that have no answer instead of 6,
 and it finds nothing for 1 of the other 56, where it used to find something for
 all. Each engine searches with its own code; Leteo's run had the semantic stage
@@ -129,12 +128,12 @@ conditions are
 here](docs/does-memory-save-tokens.md#measured-again-on-080-against-070).
 
 [*does memory save tokens?*](docs/does-memory-save-tokens.md) shows every run of
-both months and all six engines, both baselines, what a session costs before the
+every round and every engine, the baselines, what a session costs before the
 first prompt (5,923 tokens of schemas and instructions, 7,910 with the session
 start) and what one modelled session adds up to (20,204), and where the numbers
-are weak. The honest summary is that
-it does not reliably save you tokens — it has the answer that never reached the
-code, and so does any engine you put the same memories in.
+are weak. The honest summary is that it does not reliably save you tokens — it
+has the answer that never reached the code, and so does any engine you put the
+same memories in.
 
 ## Install
 

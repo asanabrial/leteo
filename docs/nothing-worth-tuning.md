@@ -95,6 +95,38 @@ If you have retrieval with a relative threshold, you probably also have an empty
 
 Mine can, a little, and only at settings that cost three or four times more in real answers than they buy in silence. At the one it ships with, it leans about a point the wrong way. I would rather know that than keep quoting the other number.
 
+## Asked again, with a semantic signal
+
+*Added on 2027-01-01, on Leteo 0.8.0.* This essay ends by saying that anything better would have to come from a semantic signal, and the store has had one since. So: can the words and the meaning **together** tell a question the store can answer from one it cannot, well enough to return nothing?
+
+I recorded the signals of 2,563 labelled questions as the search answered them: the committed benchmark and comparison corpora, and the [hard set](../tools/semantic/hardset/README.md), which is LLM-generated and mostly crosses languages. 326 of them have no answer in the store they were asked of. When every word matches there is nothing to fix: 169 right pages against one for a question with no answer. The trouble is in the relaxed stages, and nearly all of it in the last two, the nearest match by words and the match by meaning.
+
+How often each signal ranks a right page above a page for a question with no answer, where 0.5 is a coin:
+
+```
+  signal                                     nearest by words    by meaning alone
+  share of the question's words found             0.50                 0.23
+  cosine of the best memory                       0.56                 0.62
+  how far the best cosine stands out              0.63                 0.68
+  twelve signals combined, cross-validated        0.71                 0.88
+```
+
+Combining them does help, and it is still not a switch. Over the three relaxed stages, what each setting of the combined rule keeps and silences:
+
+```
+  right answers kept      unanswerable questions silenced
+        98%                              4%
+        95%                             22%
+        90%                             34%
+        80%                             53%
+```
+
+**To stay silent on half of what it cannot answer, the search would have to lose a fifth of what it gets right.** A floor on the cosine alone is worse: at 0.30 it silences 47% and loses 34%.
+
+The price is better than it was with words alone. It is still one nobody should pay, because the two errors do not weigh the same. An agent that reads a wrong title goes on looking, and in [nine runs out of nine](does-memory-save-tokens.md#three-engines-through-their-own-tools) on a question with no answer it said there was none, whatever the engine had sent. An agent handed an empty page for a memory that exists has nothing to go on. So the weak rows stay, and stay marked.
+
+Where this is weak: the signals were fitted on synthetic memories, and most of the hard set asks in one language about a memory in another, which is the hardest case for a small embedding model. Counting only the questions asked in the memory's own language, the combined signal ranks 0.83. A better model could move all of these numbers, and that is the place to look next, not the threshold.
+
 ---
 
 *The tool is [Leteo](https://github.com/asanabrial/leteo) — MIT, `cargo install leteo`. The general retrieval harness lives in `tools/retrieval`; the throwaway probe for this particular sweep does not, because it opens a copy of a real store full of somebody's working days. What makes either of them trustworthy is `--features measure`, off by default, which exposes the query builder the ranking actually runs through so a measurement cannot quietly drift from the product.*

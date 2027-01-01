@@ -1321,8 +1321,8 @@ fn the_figure_describes_itself_the_same_way_twice() {
     );
     // The caveat changes with the runs the figure is drawn from. It was the
     // off-protocol run while the figure showed the August runs; since the runs
-    // on 0.5.0 it is the question that is not drawn, on which the arm with
-    // memory spent more. Whichever it is, it is the clause a description loses
+    // on 0.8.0 it is the earlier round that is not drawn, in which three
+    // engines spent less than this one. Whichever it is, it is the clause a description loses
     // first, so its presence is how this knows it is reading the right text.
     assert!(
         aria.len() > 200 && aria.contains("not drawn"),

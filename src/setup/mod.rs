@@ -30,8 +30,8 @@ pub const MEMORY_DIRECTIVE: &str = r#"## Leteo memory — active
 You have persistent memory through Leteo's MCP tools. Three rules:
 
 1. **Save as you go.** Call `mem_save` immediately after a decision, a bug fix,
-   a non-obvious discovery, a convention, or a preference the user states. Do
-   not wait to be asked, and do not batch it to the end.
+   a non-obvious discovery, a convention, or a preference of the user's that
+   outlasts this task. Do not wait to be asked, and do not batch it to the end.
 2. **Saving is not replying.** A memory is written for your future self; the
    user never sees it. Never end a turn with a `mem_save` where the answer
    should have been, and never let a failed save swallow the reply.

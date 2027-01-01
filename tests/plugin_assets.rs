@@ -960,6 +960,38 @@ fn the_plugin_protocols_give_the_recall_rule_the_rust_protocol_gives() {
     }
 }
 
+/// The directive and the skills say which instructions are not preferences.
+///
+/// A `personal` preference opens every session of every project. Of 67 overdue
+/// ones read one by one, 24 no longer applied, and about 15 of those had been
+/// instructions for one conversation or one batch of work.
+#[test]
+fn every_place_that_asks_for_a_preference_says_it_has_to_outlast_the_task() {
+    let directive = leteo::setup::MEMORY_DIRECTIVE
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        directive.contains("a preference of the user's that outlasts this task"),
+        "{directive}"
+    );
+    for client in BUNDLES {
+        let skill = repository_root()
+            .join("plugin")
+            .join(client)
+            .join("skills/memory/SKILL.md");
+        let source = std::fs::read_to_string(&skill)
+            .unwrap_or_else(|error| panic!("read {}: {error}", skill.display()));
+        let about = document_section(&source, "ABOUT YOU");
+        assert!(
+            about.contains("what will still hold in another task"),
+            "{client}: {about}"
+        );
+        assert!(about.contains("session summary"), "{client}: {about}");
+        assert!(about.contains("in its title"), "{client}: {about}");
+    }
+}
+
 /// One `##` section of a markdown document, whitespace collapsed.
 fn document_section(document: &str, heading: &str) -> String {
     // With the newline, so a `###` heading that begins with the same words is

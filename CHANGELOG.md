@@ -47,6 +47,12 @@ All notable changes to Leteo are documented in this file.
 - **`doctor --citations` finds a file by a shortened path.** `store/search.rs`
   written for `src/store/search.rs` was reported as gone; 31 of the 131 paths it
   listed for one project were such (#808).
+- **An instruction for one task is no longer asked for as a preference.** The
+  directive and the skills asked for "a preference the user states", and a
+  personal one opens every session of every project. Of 67 overdue preferences
+  read one by one, about 15 had been instructions for a single piece of work.
+  They now say that a preference is what will still hold in another task, at 22
+  bytes a session. Whether agents follow it is not yet measured (#813).
 
 ## [0.8.0] - 2027-01-01
 

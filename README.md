@@ -633,10 +633,12 @@ The two languages are written as the language's own name — `español`, not `es
 and read back forgivingly, because this is a file people type into: the English
 name, the ISO code and the spelling without the accent all work.
 
-`voice` is how much of its own work Sardi says out loud — everything, the save
-reminder alone, or nothing. It is `reminders` unless you say otherwise: a report
-line on every prompt is noise nobody asked for, and the reminder is the line that
-does the work, so `all` is what brings the reports back. `quiet` silences those
+`voice` is how much of its own work Sardi says out loud — everything, the
+reminders alone, or nothing. It is `reminders` unless you say otherwise: a report
+line on every prompt is noise nobody asked for, and the reminders are the lines
+that do the work, so `all` is what brings the reports back. There are two: to
+save, when a project has been quiet, and in Claude Code to start again, when a
+conversation has passed 200,000 tokens. `quiet` silences those
 lines but not the review checkpoint every ten stored prompts: the checkpoint is
 protocol for the model, like the pending-handover directive, not speech for the
 person. `context_size` is how

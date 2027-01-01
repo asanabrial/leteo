@@ -18,7 +18,7 @@ pub const SCREENS: Screens = Screens {
     hooks_no: "No, solo las herramientas MCP",
     voice_question: "¿Cuánto debe decir {name} en voz alta?",
     voice_all: "saludo, pistas, capturas y recordatorios",
-    voice_reminders: "solo el recordatorio para guardar",
+    voice_reminders: "solo los recordatorios",
     voice_quiet: "nada, ni siquiera el recordatorio para guardar",
     interface_question: "¿En qué idioma debe hablarte Leteo?",
     machine_translation: "traducción automática",

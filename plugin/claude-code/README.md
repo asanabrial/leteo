@@ -28,11 +28,11 @@ adding a second registration.
 
 | Claude Code event | Command | Effect |
 | --- | --- | --- |
-| `SessionStart` (`startup`, `clear`) | `leteo hook session-start` | Opens the session and hands back the project's recent work, prompts and most relevant memories |
+| `SessionStart` (`startup`, `clear`) | `leteo hook session-start` | Opens the session and hands back the project's recent work, prompts and most relevant memories. After a `clear`, also the last question and answer of the conversation just cleared |
 | `SessionStart` (`compact`) | `leteo hook post-compaction` | Puts back what the compaction took, and clears what had been marked as already shown |
-| `UserPromptSubmit` | `leteo hook user-prompt-submit` | Keeps the prompt, and names a memory worth having in front of you — never the same one twice in a session |
+| `UserPromptSubmit` | `leteo hook user-prompt-submit` | Keeps the prompt, and names a memory worth having in front of you — never the same one twice in a session. Past 200,000 tokens, and every 100,000 after, it tells you (not the agent) how large the conversation is |
 | `SubagentStop` | `leteo hook subagent-stop` | Captures a sub-agent's Key Learnings, in any of the thirteen languages Leteo speaks |
-| `SessionEnd` | `leteo hook session-stop` | Closes the session |
+| `SessionEnd` | `leteo hook session-stop` | Closes the session. On a `clear`, notes where its transcript is, for the next one to read |
 
 Alongside them, [`.mcp.json`](.mcp.json) registers the MCP server with the
 `agent` tool profile, so the everyday tools are there from the first message,

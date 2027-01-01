@@ -13,8 +13,9 @@
 //! What stays here is the shape of an event and the order things happen in.
 //! What each event needs lives beside the others that need the same thing:
 //! [`session`] works out whose conversation this is and which project it
-//! belongs to, [`context`] decides what the agent is handed back, and
-//! [`nudge`] owns the reminder and the clock that keeps it civil.
+//! belongs to, [`context`] decides what the agent is handed back, [`nudge`]
+//! owns the reminder and the clock that keeps it civil, and [`relay`] tells the
+//! person when to start again and the next conversation how this one ended.
 
 use std::io::Read;
 
@@ -27,6 +28,7 @@ use crate::{
 
 mod context;
 mod nudge;
+mod relay;
 mod session;
 pub(crate) mod spool;
 #[cfg(test)]
@@ -313,6 +315,13 @@ pub struct HookInput {
     /// the flag on prompts only.
     #[serde(default)]
     pub transient_hints: bool,
+    /// Where the host writes this conversation, as Claude Code and Codex name it.
+    #[serde(default)]
+    pub transcript_path: Option<String>,
+    /// Why a session ended. Claude Code says `clear` when the person cleared it,
+    /// which is the one ending that another session follows at once.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl HookInput {
@@ -925,6 +934,12 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                 }
                 Recalled::Empty => {}
             }
+            if input.source.as_deref() == Some("clear")
+                && let Some(ending) = relay::take(store, &directory.to_string_lossy(), &project)
+            {
+                context.push_str("\n\n");
+                context.push_str(&ending);
+            }
             // The pairs themselves, not only how many there are: `mem_judge`
             // takes a `judgment_id` that only `mem_save` ever returned, so a
             // pair missed at the moment it was proposed had no route back
@@ -1155,6 +1170,13 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                 state.remember_caveats(recall.caveats.iter().cloned());
                 state.headed = true;
             }
+            // Before the state is written, because it is what keeps the line
+            // from coming back on the next prompt.
+            let heavy = if harness || !voice.reminders() {
+                None
+            } else {
+                heavy_line(input, language, &mut state)
+            };
             if let Err(error) = state.write(state_path.as_ref()) {
                 outcome.warnings.push(format!("hint state: {error}"));
             }
@@ -1163,7 +1185,8 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             } else {
                 None
             };
-            outcome.system_message = reminder.or(hint);
+            let lines: Vec<String> = [reminder.or(hint), heavy].into_iter().flatten().collect();
+            outcome.system_message = (!lines.is_empty()).then(|| lines.join("\n"));
         }
         HookEvent::SubagentStop => {
             let mut lost_capture = None;
@@ -1293,6 +1316,13 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             {
                 outcome.warnings.push(said("end session", &error));
             }
+            if input.reason.as_deref() == Some("clear")
+                && let Some(transcript) = input.transcript_path.as_deref()
+                && let Err(error) =
+                    relay::leave(store, &directory.to_string_lossy(), &session_id, transcript)
+            {
+                outcome.warnings.push(format!("hand over: {error}"));
+            }
             // The reminder clock dies with the session. Without this, every
             // conversation ever held would leave a file behind forever.
             if let Some(state_path) = nudge_state_path(store, &session_id) {
@@ -1301,4 +1331,20 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
         }
     }
     Ok(outcome)
+}
+
+/// The line that says this conversation has grown, the first time it is seen on
+/// each step.
+fn heavy_line(
+    input: &HookInput,
+    language: crate::settings::Interface,
+    state: &mut SessionState,
+) -> Option<String> {
+    let tokens = relay::context_tokens(input.transcript_path.as_deref()?)?;
+    let step = relay::heavy_step(tokens);
+    if step <= state.heavy_step {
+        return None;
+    }
+    state.heavy_step = step;
+    Some(crate::sardi::heavy(language, tokens))
 }

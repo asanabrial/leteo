@@ -33,7 +33,7 @@ pub enum Voice {
     /// Everything: what the project holds, what might fit, what was captured,
     /// what survived a compaction, and the save reminder.
     All,
-    /// The save reminder alone.
+    /// The reminders alone: to save, and that a conversation has grown heavy.
     #[default]
     Reminders,
     /// Nothing at all.
@@ -45,7 +45,7 @@ impl Voice {
         matches!(self, Self::All)
     }
 
-    /// Whether the save reminder is shown.
+    /// Whether the reminders are shown.
     ///
     /// Deliberately a separate question from [`Voice::reports`]. The reminder
     /// is not a report — it is an instruction with something to do about it,

@@ -180,8 +180,15 @@ pub(super) fn sweep_stale_nudges(store: &Store) {
         // not `nudge` — so thirty SIGKILLs of the prompt hook left twelve of
         // them in this directory for good (#501). `is_temporary_for` reads the
         // same shape `create_temporary_file` writes, so the two cannot drift.
-        let ours = path.extension().is_some_and(|suffix| suffix == "nudge")
-            || crate::files::is_temporary_for(name, ".nudge");
+        //
+        // A hand-over is normally taken seconds after it is left; one nobody
+        // came for is swept like the rest.
+        let ours = path
+            .extension()
+            .is_some_and(|suffix| suffix == "nudge" || suffix == "relay")
+            || [".nudge", ".relay"]
+                .iter()
+                .any(|suffix| crate::files::is_temporary_for(name, suffix));
         if !ours {
             continue;
         }
@@ -278,9 +285,17 @@ pub(super) struct SessionState {
     /// The project's write marker at the last checkpoint (or first prompt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) save_baseline: Option<String>,
+    /// The size step the person was last told about; see `relay::heavy_step`.
+    /// Cleared on compaction, which is what makes the conversation small again.
+    #[serde(default, skip_serializing_if = "is_zero_step")]
+    pub(super) heavy_step: u64,
 }
 
 fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+fn is_zero_step(value: &u64) -> bool {
     *value == 0
 }
 
@@ -368,6 +383,7 @@ impl SessionState {
             && !self.headed
             && self.prompts_since_checkpoint == 0
             && self.save_baseline.is_none()
+            && self.heavy_step == 0
     }
 
     pub(super) fn remember(&mut self, ids: impl IntoIterator<Item = i64>) {
@@ -393,6 +409,7 @@ impl SessionState {
         self.shown.clear();
         self.caveats.clear();
         self.headed = false;
+        self.heavy_step = 0;
     }
 }
 

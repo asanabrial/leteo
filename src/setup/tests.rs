@@ -2844,6 +2844,109 @@ fn doctor_can_see_hooks_that_are_installed_and_never_fire() {
 }
 
 #[test]
+fn doctor_names_the_one_hook_that_is_missing() {
+    for adapter in supported_agents()
+        .iter()
+        .filter(|adapter| adapter.supports_hooks())
+    {
+        let temp = TempDir::new().unwrap();
+        let options = options(&temp);
+        let installed = setup(
+            adapter.slug,
+            &SetupOptions {
+                install_hooks: true,
+                ..options.clone()
+            },
+        )
+        .unwrap();
+        let path = installed
+            .actions
+            .iter()
+            .find(|action| action.kind == ActionKind::Hooks)
+            .expect("the hooks were written somewhere")
+            .path
+            .clone();
+        let issue = || {
+            hook_health(&options)
+                .into_iter()
+                .find(|agent| agent.agent == adapter.slug)
+                .expect("an agent that takes hooks is reported")
+                .issue
+                .unwrap_or_default()
+        };
+        let complete = fs::read_to_string(&path).unwrap();
+        assert!(!issue().contains("is missing"), "{}", issue());
+
+        for registration in adapter.hook_registrations {
+            // Left in the file under another tool's name, which is how the
+            // machine this was found on looked: the slug is there and it is
+            // not Leteo that runs it.
+            let ours = format!("hook {}", registration.slug);
+            let theirs = complete
+                .lines()
+                .map(|line| {
+                    if line.contains(&ours) {
+                        line.replace("leteo", "warden")
+                    } else {
+                        line.to_owned()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(theirs.contains(&ours), "{theirs}");
+            fs::write(&path, theirs).unwrap();
+
+            let issue = issue();
+            assert!(issue.contains("is missing"), "{}: {issue}", adapter.slug);
+            for other in adapter.hook_registrations {
+                assert_eq!(
+                    issue.contains(other.slug),
+                    other.slug == registration.slug,
+                    "{}, without {}: {issue}",
+                    adapter.slug,
+                    registration.slug
+                );
+            }
+            assert!(
+                issue.contains(&format!("leteo setup {} --hooks", adapter.slug)),
+                "{issue}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_hook_does_not_hide_that_none_of_them_run() {
+    let temp = TempDir::new().unwrap();
+    let options = options(&temp);
+    setup(
+        "zcode",
+        &SetupOptions {
+            install_hooks: true,
+            ..options.clone()
+        },
+    )
+    .unwrap();
+    let config = temp.path().join(".zcode").join("cli").join("config.json");
+    let mut written = read_json(&config);
+    written["hooks"]["enabled"] = Value::Bool(false);
+    written["hooks"]["events"]
+        .as_object_mut()
+        .unwrap()
+        .remove("UserPromptSubmit")
+        .expect("the hook was there to remove");
+    write_fixture(&config, &serde_json::to_string_pretty(&written).unwrap());
+
+    let issue = hook_health(&options)
+        .into_iter()
+        .find(|agent| agent.agent == "zcode")
+        .and_then(|agent| agent.issue)
+        .expect("both are issues");
+    assert!(issue.contains("none of them run"), "{issue}");
+    assert!(issue.contains("user-prompt-submit"), "{issue}");
+}
+
+#[test]
 fn an_instruction_file_keeps_the_line_endings_it_arrived_with() {
     let theirs = "# My notes\r\n\r\nSomething I wrote.\r\n";
 

@@ -4,6 +4,14 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`leteo doctor` notices when one hook is missing.** One Leteo hook in an
+  agent's configuration was enough for it to answer healthy, so an installation
+  that had lost `session-start` opened every session without its memories and
+  nothing said so. It now names each hook that `setup` writes for that agent and
+  the file does not hold, and the command that puts it back (#799).
+
 ## [0.8.0] - 2027-01-01
 
 The agent is asked every ten prompts to look back at what is worth keeping, a

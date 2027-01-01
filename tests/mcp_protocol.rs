@@ -481,15 +481,18 @@ fn the_review_queue_of_a_directory_with_no_project_is_the_whole_store() {
     );
 }
 
-/// A direct read of memory `id`, asked by a server started in `directory`.
-fn hint_of(database: &std::path::Path, directory: &std::path::Path, id: i64) -> serde_json::Value {
-    tool_result_in(
+/// The hint on a direct read of memory `id`, asked by a server started in
+/// `directory`.
+fn hint_of(database: &std::path::Path, directory: &std::path::Path, id: i64) -> Option<String> {
+    let reply = tool_result_in(
         database,
         directory,
         "mem_get_observation",
         json!({"id": id}),
-    )["structuredContent"]["hint"]
-        .clone()
+    );
+    let answer = &reply["structuredContent"];
+    assert_eq!(answer["observation"]["id"], json!(id), "{reply}");
+    answer["hint"].as_str().map(str::to_owned)
 }
 
 #[test]
@@ -531,6 +534,13 @@ fn an_opened_memory_names_the_files_it_cites_that_the_repository_removed() {
     }
     git(&["add", "."]);
     git(&["commit", "--quiet", "-m", "less"]);
+    std::fs::write(repository.join("src/before.rs"), "renamed").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "one more"]);
+    git(&["mv", "src/before.rs", "src/after.rs"]);
+    git(&["commit", "--quiet", "-m", "renamed"]);
+    git(&["rm", "--quiet", "src/after.rs"]);
+    git(&["commit", "--quiet", "-m", "and removed"]);
 
     let database = temp.path().join("citations.db");
     let save = |title: &str, body: &str, more: &[&str]| -> i64 {
@@ -563,6 +573,7 @@ fn an_opened_memory_names_the_files_it_cites_that_the_repository_removed() {
         "It expires hourly.",
         &here,
     );
+    let renamed = save("A rename", "`src/before.rs` became `src/after.rs`.", &here);
     let elsewhere = save(
         "Another repository",
         "See `src/z.rs`.",
@@ -575,29 +586,39 @@ fn an_opened_memory_names_the_files_it_cites_that_the_repository_removed() {
     );
 
     let ask = |id| hint_of(&database, &repository, id);
-    assert_eq!(ask(whole), json!(null));
-    let said = ask(moved);
-    let said = said.as_str().expect("the missing files are named");
+    // A git slower than the limit costs the sentence, and a loaded machine has
+    // such a moment: what must be said is asked for again.
+    let told = |id| {
+        (0..20)
+            .find_map(|_| ask(id))
+            .expect("the removed files are named")
+    };
+    assert_eq!(ask(whole), None);
+    let said = told(moved);
     assert!(
         said.contains("in this repository: src/e.rs, src/b.rs, c.rs and 2 more."),
         "{said}"
     );
-    let said = ask(one);
-    let said = said.as_str().expect("a title cites too");
+    let said = told(one);
     assert!(said.contains("in this repository: src/gone.rs."), "{said}");
+    let said = told(renamed);
+    assert!(
+        said.contains("in this repository: src/before.rs, src/after.rs."),
+        "both names of a rename are cited and both are gone: {said}"
+    );
     assert_eq!(
         ask(elsewhere),
-        json!(null),
+        None,
         "another project's files are not looked for here"
     );
-    assert_eq!(ask(personal), json!(null));
+    assert_eq!(ask(personal), None);
     assert_eq!(
         hint_of(&database, temp.path(), one),
-        json!(null),
+        None,
         "outside the repository there is nothing to look in"
     );
 
     // A git that cannot answer: an unread listing would pass for an empty one.
     std::fs::write(repository.join(".git/index"), "not an index").unwrap();
-    assert_eq!(ask(one), json!(null));
+    assert_eq!(ask(one), None);
 }

@@ -427,6 +427,9 @@ fn removed_files(root: &Path, cited: &[&str], timeout: Duration) -> Result<Vec<S
         "-z",
         "--format=",
         "--name-only",
+        // A memory that cites both names of a rename would otherwise be answered
+        // with a rename, which is no deletion of the first.
+        "--no-renames",
         "--diff-filter=D",
         "--",
     ];

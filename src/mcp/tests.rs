@@ -1298,6 +1298,103 @@ fn a_semantic_search_row_keeps_the_prefix_preview() {
     assert_eq!(row["semantic"], json!(true));
 }
 
+/// The preview of a body whose opening is unrelated and whose second paragraph
+/// is `paragraph`, without its two markers.
+fn excerpt_of(paragraph: &str, query: &str) -> Option<String> {
+    let intro = "Introducción de relleno que habla de otras cosas sin nombrar el tema. ".repeat(8);
+    let body = format!("{intro}\n\n{paragraph}");
+    let rows = crate::mcp::search_page(vec![search_result_for_preview(body.clone(), false)], query);
+    let content = rows[0]["content"].as_str().expect("a preview");
+    assert!(content.len() <= PREVIEW_BYTES, "{}", content.len());
+    assert_eq!(rows[0]["content_truncated"], json!(true));
+    let excerpt = content
+        .strip_prefix(SEARCH_OMITTED_PREFIX)?
+        .strip_suffix(crate::memory::normalize::TRUNCATED_MARKER)
+        .expect("both markers")
+        .trim_end();
+    assert!(
+        body.contains(excerpt),
+        "a verbatim slice of the body: {excerpt:?}"
+    );
+    Some(excerpt.to_owned())
+}
+
+/// A paragraph too long to show gives the sentences that matched.
+///
+/// It used to give nothing: the row kept the opening, which for 94 of 224
+/// previews in recorded searches covered fewer of the words asked for.
+#[test]
+fn an_oversized_winning_paragraph_shows_its_best_sentences() {
+    let filler = "Una frase larga de contexto que no dice nada de lo que se preguntó aquí. ";
+    let before = "No lo apagues mientras queden trabajos en la cola.";
+    let wanted = "El latecache pierde los duplicados si se vacía a medias: ñandú.";
+    let long = filler.repeat(6);
+
+    let excerpt = excerpt_of(
+        &format!("{long}{before} {wanted} {long}"),
+        "latecache duplicados",
+    )
+    .expect("the sentence that matched");
+    assert!(
+        excerpt.contains(&format!("{before} {wanted}")),
+        "the sentence before it holds the negation: {excerpt:?}"
+    );
+    assert!(
+        excerpt.ends_with('.') && excerpt.starts_with("No lo"),
+        "whole sentences only: {excerpt:?}"
+    );
+
+    let listed = excerpt_of(
+        &format!("{long}\n- latecache drena duplicados\n- otra cosa\n{long}"),
+        "latecache duplicados",
+    )
+    .expect("a list item is a sentence");
+    assert!(
+        listed.contains("- latecache drena duplicados\n- otra cosa"),
+        "{listed:?}"
+    );
+
+    let split = excerpt_of(
+        &format!("{long}Aquí latecache. {long}Aquí latecache con duplicados. {long}"),
+        "latecache duplicados",
+    )
+    .expect("the run that covers both words");
+    assert!(
+        split.contains("Aquí latecache con duplicados."),
+        "more words beat an earlier sentence: {split:?}"
+    );
+
+    assert_eq!(
+        excerpt_of(
+            &format!("latecache {} duplicados.", "de verdad ".repeat(60)),
+            "latecache duplicados"
+        ),
+        None,
+        "no whole sentence fits, so the opening stands"
+    );
+}
+
+/// The sentences have to beat the opening, not equal it.
+#[test]
+fn sentences_that_only_tie_the_opening_leave_it_in_place() {
+    let filler = "Una frase larga de contexto que no dice nada de lo que se preguntó aquí. ";
+    let long = filler.repeat(6);
+    let opening = format!("El latecache abre la memoria. {long}");
+    let paragraph = format!("{long}Aquí latecache. {long}Y aquí duplicados. {long}");
+    let body = format!("{opening}\n\n{paragraph}");
+    let rows = crate::mcp::search_page(
+        vec![search_result_for_preview(body.clone(), false)],
+        "latecache duplicados",
+    );
+    assert_eq!(
+        rows[0]["content"],
+        json!(crate::memory::normalize::truncate_content(
+            body,
+            PREVIEW_BYTES
+        ))
+    );
+}
+
 /// Equal coverage is not an improvement to choose on, and among paragraphs the
 /// earliest one wins the tie.
 #[test]

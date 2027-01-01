@@ -1,93 +1,89 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="586" viewBox="0 0 880 586" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" role="img" aria-label="Tokens per run on the one question the code cannot answer, 21 runs. Without memory: 384,028, 461,868, 684,593 tokens, 0 of 3 right, median 461,868. With each of six memory engines, cheapest first, each against that median. Engram: 207,802, 234,842, 382,985, 3 of 3 right, median 234,842, 49% fewer. server-memory: 230,895, 235,006, 340,772, 3 of 3 right, median 235,006, 49% fewer. claude-mem: 290,273, 314,557, 337,273, 3 of 3 right, median 314,557, 32% fewer. Leteo: 154,469, 327,398, 370,348, 3 of 3 right, median 327,398, 29% fewer. mem0: 324,451, 390,714, 446,152, 3 of 3 right, median 390,714, 15% fewer. basic-memory: 369,167, 469,391, 666,401, 3 of 3 right, median 469,391, 2% more. On the question the code does answer, not drawn, the six medians run from 13% fewer to 21% more than without memory, Leteo's is 5% fewer, and every run was right.">
-<rect width="880" height="586" rx="10" fill="#0b1220"/>
-<text x="24" y="36" fill="#e2e8f0" font-size="17" font-weight="600">Tokens per run — the one question the code cannot answer</text>
-<text x="24" y="57" fill="#8496b0" font-size="12.5">21 runs · same agent, same prompt, same memories in every engine · further left is cheaper</text>
-<text x="708" y="80" fill="#5b6b85" font-size="10.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">median · against none</text>
-<line x1="168.0" y1="88" x2="168.0" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="168.0" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">0k</text>
-<line x1="242.6" y1="88" x2="242.6" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="242.6" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">100k</text>
-<line x1="317.1" y1="88" x2="317.1" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="317.1" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">200k</text>
-<line x1="391.7" y1="88" x2="391.7" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="391.7" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">300k</text>
-<line x1="466.3" y1="88" x2="466.3" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="466.3" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">400k</text>
-<line x1="540.9" y1="88" x2="540.9" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="540.9" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">500k</text>
-<line x1="615.4" y1="88" x2="615.4" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="615.4" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">600k</text>
-<line x1="690.0" y1="88" x2="690.0" y2="428" stroke="#1b2941" stroke-width="1"/>
-<text x="690.0" y="447" fill="#5b6b85" font-size="11" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">700k</text>
-<line x1="512.4" y1="88" x2="512.4" y2="428" stroke="#f2626b" stroke-width="1.5" stroke-dasharray="4 4" opacity="0.5"/>
-<text x="512.4" y="80" fill="#f2626b" font-size="10.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle" opacity="0.95">median without</text>
-<line x1="168.0" y1="126" x2="690.0" y2="126" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="123" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">without memory</text>
-<text x="152" y="139" fill="#f2626b" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">0 of 3 right</text>
-<circle cx="454.4" cy="126" r="7" fill="#7f2a30" stroke="#f2626b" stroke-width="2"/>
-<circle cx="512.4" cy="126" r="7" fill="#f2626b" stroke="#f2626b" stroke-width="2"/>
-<circle cx="678.5" cy="126" r="7" fill="#7f2a30" stroke="#f2626b" stroke-width="2"/>
-<text x="708" y="123" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">461,868</text>
-<text x="708" y="139" fill="#f2626b" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">the baseline</text>
-<line x1="168.0" y1="172" x2="690.0" y2="172" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="169" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">Engram</text>
-<text x="152" y="185" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="323.0" cy="172" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="343.1" cy="172" r="7" fill="#8aa0c2" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="453.6" cy="172" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<text x="708" y="169" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">234,842</text>
-<text x="708" y="185" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">49% fewer</text>
-<line x1="168.0" y1="218" x2="690.0" y2="218" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="215" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">server-memory</text>
-<text x="152" y="231" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="340.2" cy="218" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="343.2" cy="218" r="7" fill="#8aa0c2" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="422.1" cy="218" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<text x="708" y="215" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">235,006</text>
-<text x="708" y="231" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">49% fewer</text>
-<line x1="168.0" y1="264" x2="690.0" y2="264" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="261" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">claude-mem</text>
-<text x="152" y="277" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="384.5" cy="264" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="402.6" cy="264" r="7" fill="#8aa0c2" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="419.5" cy="264" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<text x="708" y="261" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">314,557</text>
-<text x="708" y="277" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">32% fewer</text>
-<line x1="168.0" y1="310" x2="690.0" y2="310" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="307" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">Leteo</text>
-<text x="152" y="323" fill="#5ed48a" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="283.2" cy="310" r="7" fill="#245c3c" stroke="#5ed48a" stroke-width="2"/>
-<circle cx="412.1" cy="310" r="7" fill="#5ed48a" stroke="#5ed48a" stroke-width="2"/>
-<circle cx="444.2" cy="310" r="7" fill="#245c3c" stroke="#5ed48a" stroke-width="2"/>
-<text x="708" y="307" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">327,398</text>
-<text x="708" y="323" fill="#5ed48a" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">29% fewer</text>
-<line x1="168.0" y1="356" x2="690.0" y2="356" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="353" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">mem0</text>
-<text x="152" y="369" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="409.9" cy="356" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="459.4" cy="356" r="7" fill="#8aa0c2" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="500.7" cy="356" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<text x="708" y="353" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">390,714</text>
-<text x="708" y="369" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">15% fewer</text>
-<line x1="168.0" y1="402" x2="690.0" y2="402" stroke="#1b2941" stroke-width="1"/>
-<text x="152" y="399" fill="#e2e8f0" font-size="13.5" font-weight="600" text-anchor="end">basic-memory</text>
-<text x="152" y="415" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="end">3 of 3 right</text>
-<circle cx="443.3" cy="402" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="518.0" cy="402" r="7" fill="#8aa0c2" stroke="#8aa0c2" stroke-width="2"/>
-<circle cx="664.9" cy="402" r="7" fill="#2a3a57" stroke="#8aa0c2" stroke-width="2"/>
-<text x="708" y="399" fill="#e2e8f0" font-size="12.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">469,391</text>
-<text x="708" y="415" fill="#8aa0c2" font-size="11.5" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace">2% more</text>
-<rect x="24" y="478" width="832" height="70" rx="7" fill="#101c2f" stroke="#1b2941"/>
-<text x="162.7" y="500" fill="#5ed48a" font-size="11" font-weight="600" letter-spacing="1.6" text-anchor="middle">FEWER TOKENS</text>
-<text x="162.7" y="526" fill="#5ed48a" font-size="26" font-weight="700" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">29%</text>
-<text x="162.7" y="543" fill="#8496b0" font-size="10.5" text-anchor="middle">Leteo, median against no memory</text>
-<line x1="301.3" y1="488" x2="301.3" y2="538" stroke="#1b2941"/>
-<text x="440.0" y="500" fill="#8aa0c2" font-size="11" font-weight="600" letter-spacing="1.6" text-anchor="middle">FEWER TOKENS</text>
-<text x="440.0" y="526" fill="#8aa0c2" font-size="26" font-weight="700" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">49%</text>
-<text x="440.0" y="543" fill="#8496b0" font-size="10.5" text-anchor="middle">the cheapest engine, Engram</text>
-<line x1="578.7" y1="488" x2="578.7" y2="538" stroke="#1b2941"/>
-<text x="717.3" y="500" fill="#8aa0c2" font-size="11" font-weight="600" letter-spacing="1.6" text-anchor="middle">MORE TOKENS</text>
-<text x="717.3" y="526" fill="#8aa0c2" font-size="26" font-weight="700" font-family="ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'DejaVu Sans Mono', monospace" text-anchor="middle">2%</text>
-<text x="717.3" y="543" fill="#8496b0" font-size="10.5" text-anchor="middle">the dearest engine, basic-memory</text>
-<text x="24" y="573" fill="#5b6b85" font-size="10">On the question the code does answer, not drawn, the six medians run from 13% fewer to 21% more than without memory, Leteo's is 5% fewer, and every run was right.</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="404" viewBox="0 0 880 404" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" role="img" aria-label="Right answers and tokens per right answer, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens per right answer (memory, hard 3 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). server-memory: 10 of 12 right, 234,444 tokens per right answer (memory, hard 1 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). Engram: 9 of 12 right, 182,971 tokens per right answer (memory, hard 0 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). no memory: 6 of 12 right, 273,831 tokens per right answer (memory, hard 0 of 3; memory 0 of 3; memory or code 3 of 3; no answer 3 of 3). Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.">
+<rect x="0.5" y="0.5" width="879" height="403" rx="12" fill="#ffffff" stroke="#d8dee6"/>
+<text x="28.0" y="38.0" font-size="19" font-weight="650" fill="#0f172a" text-anchor="start">Does the agent get the answer, and what does each one cost?</text>
+<text x="28.0" y="60.0" font-size="12.5" font-weight="400" fill="#5b6b7f" text-anchor="start">48 runs · same agent, same questions, same memories · Leteo 0.8.0, Engram 3.7.2, server-memory 2026.8.31</text>
+<text x="194.0" y="96.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">memory, hard</text>
+<text x="270.0" y="96.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">memory</text>
+<text x="346.0" y="96.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">memory or code</text>
+<text x="422.0" y="96.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">no answer</text>
+<text x="500.0" y="96.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="start">tokens per right answer</text>
+<line x1="500.0" y1="106" x2="500.0" y2="310" stroke="#e5e9ef"/>
+<text x="500.0" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">0</text>
+<line x1="596.7" y1="106" x2="596.7" y2="310" stroke="#e5e9ef"/>
+<text x="596.7" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">100k</text>
+<line x1="693.3" y1="106" x2="693.3" y2="310" stroke="#e5e9ef"/>
+<text x="693.3" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">200k</text>
+<line x1="790.0" y1="106" x2="790.0" y2="310" stroke="#e5e9ef"/>
+<text x="790.0" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="middle">300k</text>
+<rect x="14" y="120" width="852" height="44" rx="8" fill="#eef8f3"/>
+<text x="28.0" y="140.0" font-size="14.5" font-weight="650" fill="#0f172a" text-anchor="start">Leteo</text>
+<text x="28.0" y="156.0" font-size="12" font-weight="600" fill="#334155" text-anchor="start">12 of 12 right</text>
+<circle cx="176" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="194" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="212" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="252" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="270" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="288" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="328" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="346" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="364" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="404" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="422" cy="142" r="6.5" fill="#0b8f63"/>
+<circle cx="440" cy="142" r="6.5" fill="#0b8f63"/>
+<path d="M500.0 133H568.3a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4H500.0z" fill="#0b8f63"/>
+<text x="581.3" y="146.5" font-size="13" font-weight="650" fill="#0f172a" stroke="#eef8f3" stroke-width="5" paint-order="stroke" text-anchor="start">74,827</text>
+<text x="28.0" y="188.0" font-size="14.5" font-weight="500" fill="#0f172a" text-anchor="start">server-memory</text>
+<text x="28.0" y="204.0" font-size="12" font-weight="400" fill="#334155" text-anchor="start">10 of 12 right</text>
+<circle cx="176" cy="190" r="6.5" fill="#7c8a9c"/>
+<path d="M189.5 185.5L198.5 194.5M198.5 185.5L189.5 194.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M207.5 185.5L216.5 194.5M216.5 185.5L207.5 194.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<circle cx="252" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="270" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="288" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="328" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="346" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="364" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="404" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="422" cy="190" r="6.5" fill="#7c8a9c"/>
+<circle cx="440" cy="190" r="6.5" fill="#7c8a9c"/>
+<path d="M500.0 181H722.6a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4H500.0z" fill="#7c8a9c"/>
+<text x="735.6" y="194.5" font-size="13" font-weight="500" fill="#0f172a" stroke="#ffffff" stroke-width="5" paint-order="stroke" text-anchor="start">234,444</text>
+<text x="28.0" y="236.0" font-size="14.5" font-weight="500" fill="#0f172a" text-anchor="start">Engram</text>
+<text x="28.0" y="252.0" font-size="12" font-weight="400" fill="#334155" text-anchor="start">9 of 12 right</text>
+<path d="M171.5 233.5L180.5 242.5M180.5 233.5L171.5 242.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M189.5 233.5L198.5 242.5M198.5 233.5L189.5 242.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M207.5 233.5L216.5 242.5M216.5 233.5L207.5 242.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<circle cx="252" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="270" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="288" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="328" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="346" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="364" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="404" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="422" cy="238" r="6.5" fill="#7c8a9c"/>
+<circle cx="440" cy="238" r="6.5" fill="#7c8a9c"/>
+<path d="M500.0 229H672.9a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4H500.0z" fill="#7c8a9c"/>
+<text x="685.9" y="242.5" font-size="13" font-weight="500" fill="#0f172a" stroke="#ffffff" stroke-width="5" paint-order="stroke" text-anchor="start">182,971</text>
+<text x="28.0" y="284.0" font-size="14.5" font-weight="500" fill="#0f172a" text-anchor="start">no memory</text>
+<text x="28.0" y="300.0" font-size="12" font-weight="400" fill="#334155" text-anchor="start">6 of 12 right</text>
+<path d="M171.5 281.5L180.5 290.5M180.5 281.5L171.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M189.5 281.5L198.5 290.5M198.5 281.5L189.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M207.5 281.5L216.5 290.5M216.5 281.5L207.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M247.5 281.5L256.5 290.5M256.5 281.5L247.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M265.5 281.5L274.5 290.5M274.5 281.5L265.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<path d="M283.5 281.5L292.5 290.5M292.5 281.5L283.5 290.5" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<circle cx="328" cy="286" r="6.5" fill="#7c8a9c"/>
+<circle cx="346" cy="286" r="6.5" fill="#7c8a9c"/>
+<circle cx="364" cy="286" r="6.5" fill="#7c8a9c"/>
+<circle cx="404" cy="286" r="6.5" fill="#7c8a9c"/>
+<circle cx="422" cy="286" r="6.5" fill="#7c8a9c"/>
+<circle cx="440" cy="286" r="6.5" fill="#7c8a9c"/>
+<path d="M500.0 277H760.7a4 4 0 0 1 4 4v10a4 4 0 0 1 -4 4H500.0z" fill="#7c8a9c"/>
+<text x="773.7" y="290.5" font-size="13" font-weight="500" fill="#0f172a" stroke="#ffffff" stroke-width="5" paint-order="stroke" text-anchor="start">273,831</text>
+<circle cx="34" cy="322" r="5" fill="#7c8a9c"/>
+<text x="45.0" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="start">right</text>
+<path d="M82 318l8 8m0 -8l-8 8" stroke="#7c8a9c" stroke-width="2" stroke-linecap="round"/>
+<text x="96.0" y="326.0" font-size="10.5" font-weight="400" fill="#5b6b7f" text-anchor="start">wrong</text>
+<text x="28.0" y="368.0" font-size="11" font-weight="400" fill="#334155" text-anchor="start">Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram.</text>
+<text x="28.0" y="385.0" font-size="11" font-weight="400" fill="#5b6b7f" text-anchor="start">One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.</text>
 </svg>

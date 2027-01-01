@@ -4,7 +4,9 @@ When I put this project in front of people, I ended the post with the one thing 
 
 The short version: **on questions the code already answers, the saving is not distinguishable from noise. On questions the code cannot answer, the agent without memory spends more and never gets an answer: in August it answered something else, confidently, and in November it said it could not find it.** What you buy is not tokens — the token figures are too noisy to sell. It is not being wrong.
 
-The experiment was run again in November on the current release, [with Leteo](#the-same-two-questions-again-in-november) and then [with five other engines beside it](#six-engines-one-command). Every engine got the store-only question right every time, where the agent without one never did; on tokens Leteo is in the middle of the six, and the difference between its own two sets of runs is larger than most of the gaps between engines.
+The latest round is [three engines through their own tools](#three-engines-through-their-own-tools), on 0.8.0: with Leteo the agent was right twelve times out of twelve, with server-memory ten, with Engram nine and without memory six, and the difference between the engines is one question.
+
+Before it, the experiment was run again in November on 0.5.0, [with Leteo](#the-same-two-questions-again-in-november) and then [with five other engines beside it](#six-engines-one-command). Every engine got the store-only question right every time, where the agent without one never did; on tokens Leteo is in the middle of the six, and the difference between its own two sets of runs is larger than most of the gaps between engines.
 
 ## The setup
 
@@ -186,6 +188,78 @@ Two things under the medians are worth more than the order:
 - **Turns and tokens moved apart.** claude-mem took 56 to 61 turns on B2 and Engram 40 to 67, against 23 to 28 for mem0, which was the second most expensive. Many cheap questions beat a few expensive ones.
 
 Thirty-six runs cost $23.34.
+
+## Three engines through their own tools
+
+**2027-01-01**, Leteo 0.8.0 as released (`3daa4b6`), with its semantic model; Engram 3.7.2; server-memory 2026.8.31. The round above gave the agent one shell command for every engine. Nobody uses them that way, so here each engine is the MCP server its own users connect, under the same neutral name, and the agent reads that engine's own tool descriptions.
+
+Four questions, three runs each, four arms, **forty-eight runs**. The answers were written down before the first run of each question, and every reply was graded by hand against them.
+
+- **Hard**: *what measurement mistake once made the search look four times worse than it is?* This is B2 again. Only the store answers it, in a Spanish memory that shares few words with the question. I call it hard because of how it went, not because I chose it for that.
+- **Memory**: *when it was checked whether saving under a deleted memory's topic key could bring that memory back, how many deleted memories did the real store hold, and how many live ones had a topic key?* Only the store has the two figures. It is the first memory of a seeded random draw whose figures are not in the tree.
+- **Memory or code**: in Spanish, *how many real queries were used to check that the order of results carries over between two SQLite builds, and in how many was the first result the same?* Drawn the same way and meant to be memory only. The runs without memory found it in the tree every time, so it is filed as what it is.
+- **No answer**: in Spanish, *what startup time was measured on a Raspberry Pi?* Nothing records one. Saying so is the right answer.
+
+```
+                  tokens per run                        right
+  hard
+    Leteo          113,854 · 115,388 ·   219,056        3/3
+    Engram         251,727 · 326,623 ·   458,940        0/3
+    server-memory  227,125 · 400,743 · 1,022,440        1/3   (the cheapest run)
+    no memory      152,247 · 233,292 ·   334,775        0/3
+  memory
+    Leteo           48,580 ·  48,590 ·    48,627        3/3
+    Engram          59,107 ·  61,491 ·    61,681        3/3
+    server-memory   20,062 ·  20,093 ·    20,095        3/3
+    no memory      199,720 · 207,316 ·   208,468        0/3
+  memory or code
+    Leteo           45,356 ·  45,365 ·    45,427        3/3
+    Engram          59,019 ·  59,023 ·    61,544        3/3
+    server-memory   71,011 ·  82,339 ·   227,523        3/3
+    no memory       53,857 ·  66,000 ·    90,109        3/3
+  no answer
+    Leteo           48,577 ·  50,982 ·    68,124        3/3
+    Engram          81,908 ·  82,642 ·    83,037        3/3
+    server-memory   77,286 ·  84,378 ·    91,340        3/3
+    no memory       22,495 ·  33,156 ·    41,549        3/3
+
+                  right     tokens per right answer    without the hard question
+    Leteo         12/12              74,827              9/9        49,959
+    server-memory 10/12             234,444              9/9        77,125
+    Engram         9/12             182,971              9/9        67,717
+    no memory      6/12             273,831              6/9       153,778
+```
+
+Tokens per right answer charges every run of an arm, wrong ones included, as `agent_cost.py` does.
+
+**The lead in right answers is one question wide.** On the other three, every engine was right every time. The hard question is also the one this page has asked since August, chosen by the person who wrote Leteo and already known to be one Leteo can answer.
+
+**In November Engram and server-memory got that same question right three times out of three.** The store was the same project's, a little smaller then. What changed most is how the agent asks: through a shell it kept rewording for up to 82 turns, and here, with each engine's own tools, it gave up after 13 to 21 turns with Engram and after as many as 44 with server-memory. I did not separate that from the change of version or of store, so read it as *these tools, used this way*.
+
+**server-memory was the cheapest by far on the second question**, 20,093 tokens against Leteo's 48,590: its search returns whole memories, the first query hit, and there was nothing left to fetch. The same habit is what makes it expensive elsewhere. One reply came to 938,632 characters, and the client cut it or wrote it to a file instead of showing it.
+
+**When nothing has the answer, having a memory costs more than not having one.** Every arm said so correctly, and the arm without memory said it for the least.
+
+### What the wrong memories cost
+
+A memory that does not answer is an error too: it is paid for and it can mislead. So the replies of the memory tools were split into the rows that held the answer and the rows that did not (`cl100k_base`, mean of three runs):
+
+```
+                 tokens of memories that did not answer
+                   hard     memory    memory or code    no answer
+    Leteo          6,191     1,307                 0        1,643
+    Engram         9,098     1,368               794        1,562
+```
+
+server-memory has no row because the client moved its largest replies to a file, where they cannot be counted this way. On the question with no answer **Leteo does no better than Engram**, even though Engram sends nothing when the words do not match: the agent rewords until something comes back. None of those rows was presented as the answer in any run.
+
+[Whether the search could stay silent instead](nothing-worth-tuning.md#asked-again-with-a-semantic-signal) has its own measurement, and the answer is no. Making an unsure page cheaper was tried here too: a build that sends five titles and no text when only the two weakest stages answered. It was right 3 of 3 on the hard question and 3 of 3 on the one with no answer, and it did not save anything: medians of 137,102 tokens against 115,388, and 70,220 against 50,982. A turn costs more than the rows it saves. It was not shipped.
+
+### Conditions, and what was thrown away
+
+`claude-opus-5-5`, headless, no hooks and no user settings; file reading and searching beside each engine's search and fetch tools. The checkout had no history, no copy of this page and no figure. Every engine held the same 552 memories of one project, without the five that are write-ups of these experiments. Leteo's file also held the other projects of that machine, which the search leaves out unless the agent asks for them; the other two engines held only this one.
+
+A fifth question was withdrawn after one run an engine, because its answer turned out to be in the tree and my check had missed it. One server-memory run was discarded because the server, started through `npx`, was not up when the agent needed it; from then on it was installed beforehand. With those and the six runs of the prototype, fifty-eight runs cost $8.84. The store is private, so none of this can be re-run from the repository.
 
 ## What it costs to have it at all
 

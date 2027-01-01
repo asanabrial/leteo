@@ -1,78 +1,78 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="880" height="546" viewBox="0 0 880 546" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" role="img" aria-label="Right answers and tokens, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens a question on average, 74,827 tokens per right answer. server-memory: 10 of 12 right, 195,370 tokens a question on average, 234,444 tokens per right answer. Engram: 9 of 12 right, 137,228 tokens a question on average, 182,971 tokens per right answer. no memory: 6 of 12 right, 136,915 tokens a question on average, 273,831 tokens per right answer. Average tokens by question. only in memory, hard: Leteo 149,433 (3 of 3 right), server-memory 550,103 (1 of 3 right), Engram 345,763 (0 of 3 right), no memory 240,105 (0 of 3 right); cheapest that was always right, Leteo. only in memory: Leteo 48,599 (3 of 3 right), server-memory 20,083 (3 of 3 right), Engram 60,760 (3 of 3 right), no memory 205,168 (0 of 3 right); cheapest that was always right, server-memory. also in the code: Leteo 45,383 (3 of 3 right), server-memory 126,958 (3 of 3 right), Engram 59,862 (3 of 3 right), no memory 69,989 (3 of 3 right); cheapest that was always right, Leteo. no answer exists: Leteo 55,894 (3 of 3 right), server-memory 84,335 (3 of 3 right), Engram 82,529 (3 of 3 right), no memory 32,400 (3 of 3 right); cheapest that was always right, no memory. Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.">
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="546" viewBox="0 0 880 546" font-family="-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" role="img" aria-label="Right answers and tokens, 48 runs of one agent, each a short conversation with one of four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens a question on average, 74,827 tokens per right answer. server-memory: 10 of 12 right, 195,370 tokens a question on average, 234,444 tokens per right answer. Engram: 9 of 12 right, 137,228 tokens a question on average, 182,971 tokens per right answer. no memory: 6 of 12 right, 136,915 tokens a question on average, 273,831 tokens per right answer. Average tokens by question. only in memory, hard: Leteo 149,433 (3 of 3 right), server-memory 550,103 (1 of 3 right), Engram 345,763 (0 of 3 right), no memory 240,105 (0 of 3 right); cheapest that was always right, Leteo. only in memory: Leteo 48,599 (3 of 3 right), server-memory 20,083 (3 of 3 right), Engram 60,760 (3 of 3 right), no memory 205,168 (0 of 3 right); cheapest that was always right, server-memory. also in the code: Leteo 45,383 (3 of 3 right), server-memory 126,958 (3 of 3 right), Engram 59,862 (3 of 3 right), no memory 69,989 (3 of 3 right); cheapest that was always right, Leteo. no answer exists: Leteo 55,894 (3 of 3 right), server-memory 84,335 (3 of 3 right), Engram 82,529 (3 of 3 right), no memory 32,400 (3 of 3 right); cheapest that was always right, no memory. Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. Long conversations were not measured. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.">
 <rect x="0.5" y="0.5" width="879" height="545" rx="12" fill="#0f172a" stroke="#334155"/>
-<text x="28.0" y="38.0" font-size="19" font-weight="650" fill="#f1f5f9" text-anchor="start">Does the agent get the answer, and what does it cost?</text>
-<text x="28.0" y="60.0" font-size="12.5" font-weight="400" fill="#94a3b8" text-anchor="start">48 runs · same agent, same questions, same memories · Leteo 0.8.0, Engram 3.7.2, server-memory 2026.8.31</text>
-<text x="28.0" y="96.0" font-size="13" font-weight="650" fill="#f1f5f9" text-anchor="start">All four questions</text>
-<text x="250.0" y="96.0" font-size="11.5" font-weight="400" fill="#94a3b8" text-anchor="start">average tokens per question</text>
-<text x="560.0" y="96.0" font-size="11.5" font-weight="400" fill="#94a3b8" text-anchor="start">tokens per right answer</text>
+<text x="28.0" y="38.0" font-size="19" font-weight="650" fill="#f1f5f9">Does the agent get the answer, and what does it cost?</text>
+<text x="28.0" y="60.0" font-size="12.5" font-weight="400" fill="#94a3b8">48 short conversations of one question · same agent and memories · Leteo 0.8.0, Engram 3.7.2, server-memory 2026.8.31</text>
+<text x="28.0" y="96.0" font-size="13" font-weight="650" fill="#f1f5f9">All four questions</text>
+<text x="250.0" y="96.0" font-size="11.5" font-weight="400" fill="#94a3b8">average tokens per question</text>
+<text x="560.0" y="96.0" font-size="11.5" font-weight="400" fill="#94a3b8">tokens per right answer</text>
 <rect x="14" y="115" width="852" height="38" rx="8" fill="#12302d"/>
-<text x="28.0" y="133.0" font-size="14" font-weight="650" fill="#f1f5f9" text-anchor="start">Leteo</text>
-<text x="28.0" y="148.0" font-size="11.5" font-weight="600" fill="#cbd5e1" text-anchor="start">12 of 12 right</text>
+<text x="28.0" y="133.0" font-size="14" font-weight="650" fill="#f1f5f9">Leteo</text>
+<text x="28.0" y="148.0" font-size="11.5" font-weight="600" fill="#cbd5e1">12 of 12 right</text>
 <path d="M250.0 126.0H296.9a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250.0z" fill="#2fc48d"/>
-<text x="307.9" y="138.5" font-size="13" font-weight="650" fill="#f1f5f9" text-anchor="start">74,827</text>
+<text x="307.9" y="138.5" font-size="13" font-weight="650" fill="#f1f5f9">74,827</text>
 <path d="M560.0 126.0H606.9a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H560.0z" fill="#2fc48d"/>
-<text x="617.9" y="138.5" font-size="13" font-weight="650" fill="#f1f5f9" text-anchor="start">74,827</text>
-<text x="28.0" y="173.0" font-size="14" font-weight="500" fill="#f1f5f9" text-anchor="start">server-memory</text>
-<text x="28.0" y="188.0" font-size="11.5" font-weight="400" fill="#cbd5e1" text-anchor="start">10 of 12 right</text>
+<text x="617.9" y="138.5" font-size="13" font-weight="650" fill="#f1f5f9">74,827</text>
+<text x="28.0" y="173.0" font-size="14" font-weight="500" fill="#f1f5f9">server-memory</text>
+<text x="28.0" y="188.0" font-size="11.5" font-weight="400" fill="#cbd5e1">10 of 12 right</text>
 <path d="M250.0 166.0H377.2a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250.0z" fill="#7f8ea3"/>
-<text x="388.2" y="178.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">195,370</text>
+<text x="388.2" y="178.5" font-size="13" font-weight="500" fill="#f1f5f9">195,370</text>
 <path d="M560.0 166.0H713.3a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H560.0z" fill="#7f8ea3"/>
-<text x="724.3" y="178.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">234,444</text>
-<text x="28.0" y="213.0" font-size="14" font-weight="500" fill="#f1f5f9" text-anchor="start">Engram</text>
-<text x="28.0" y="228.0" font-size="11.5" font-weight="400" fill="#cbd5e1" text-anchor="start">9 of 12 right</text>
+<text x="724.3" y="178.5" font-size="13" font-weight="500" fill="#f1f5f9">234,444</text>
+<text x="28.0" y="213.0" font-size="14" font-weight="500" fill="#f1f5f9">Engram</text>
+<text x="28.0" y="228.0" font-size="11.5" font-weight="400" fill="#cbd5e1">9 of 12 right</text>
 <path d="M250.0 206.0H338.5a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250.0z" fill="#7f8ea3"/>
-<text x="349.5" y="218.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">137,228</text>
+<text x="349.5" y="218.5" font-size="13" font-weight="500" fill="#f1f5f9">137,228</text>
 <path d="M560.0 206.0H679.0a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H560.0z" fill="#7f8ea3"/>
-<text x="690.0" y="218.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">182,971</text>
-<text x="28.0" y="253.0" font-size="14" font-weight="500" fill="#f1f5f9" text-anchor="start">no memory</text>
-<text x="28.0" y="268.0" font-size="11.5" font-weight="400" fill="#cbd5e1" text-anchor="start">6 of 12 right</text>
+<text x="690.0" y="218.5" font-size="13" font-weight="500" fill="#f1f5f9">182,971</text>
+<text x="28.0" y="253.0" font-size="14" font-weight="500" fill="#f1f5f9">no memory</text>
+<text x="28.0" y="268.0" font-size="11.5" font-weight="400" fill="#cbd5e1">6 of 12 right</text>
 <path d="M250.0 246.0H338.3a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H250.0z" fill="#7f8ea3"/>
-<text x="349.3" y="258.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">136,915</text>
+<text x="349.3" y="258.5" font-size="13" font-weight="500" fill="#f1f5f9">136,915</text>
 <path d="M560.0 246.0H739.6a3 3 0 0 1 3 3v10a3 3 0 0 1 -3 3H560.0z" fill="#7f8ea3"/>
-<text x="750.6" y="258.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">273,831</text>
+<text x="750.6" y="258.5" font-size="13" font-weight="500" fill="#f1f5f9">273,831</text>
 <line x1="28" y1="292" x2="852" y2="292" stroke="#1e293b"/>
-<text x="28.0" y="320.0" font-size="13" font-weight="650" fill="#f1f5f9" text-anchor="start">Question by question</text>
-<text x="188.0" y="320.0" font-size="11.5" font-weight="400" fill="#94a3b8" text-anchor="start">average tokens, each on its own scale · ★ cheapest that was right every time · hollow: not right every time</text>
-<text x="28.0" y="388.5" font-size="13" font-weight="650" fill="#f1f5f9" text-anchor="start">Leteo</text>
-<text x="28.0" y="418.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">server-memory</text>
-<text x="28.0" y="448.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">Engram</text>
-<text x="28.0" y="478.5" font-size="13" font-weight="500" fill="#f1f5f9" text-anchor="start">no memory</text>
-<text x="166.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1" text-anchor="start">only in memory, hard</text>
+<text x="28.0" y="320.0" font-size="13" font-weight="650" fill="#f1f5f9">Question by question</text>
+<text x="188.0" y="320.0" font-size="11.5" font-weight="400" fill="#94a3b8">average tokens, each on its own scale · ★ cheapest that was right every time · hollow: not right every time</text>
+<text x="28.0" y="388.5" font-size="13" font-weight="650" fill="#f1f5f9">Leteo</text>
+<text x="28.0" y="418.5" font-size="13" font-weight="500" fill="#f1f5f9">server-memory</text>
+<text x="28.0" y="448.5" font-size="13" font-weight="500" fill="#f1f5f9">Engram</text>
+<text x="28.0" y="478.5" font-size="13" font-weight="500" fill="#f1f5f9">no memory</text>
+<text x="166.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1">only in memory, hard</text>
 <path d="M166.0 378.0H188.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H166.0z" fill="#2fc48d"/>
-<text x="197.0" y="388.5" font-size="12" font-weight="700" fill="#f1f5f9" text-anchor="start">149k ★</text>
+<text x="197.0" y="388.5" font-size="12" font-weight="700" fill="#f1f5f9">149k ★</text>
 <path d="M166.0 408.0H255.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H166.0z" fill="none" stroke="#7f8ea3" stroke-width="1.5"/>
-<text x="264.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">550k</text>
+<text x="264.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9">550k</text>
 <path d="M166.0 438.0H220.8a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H166.0z" fill="none" stroke="#7f8ea3" stroke-width="1.5"/>
-<text x="229.8" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">346k</text>
+<text x="229.8" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9">346k</text>
 <path d="M166.0 468.0H203.2a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H166.0z" fill="none" stroke="#7f8ea3" stroke-width="1.5"/>
-<text x="212.2" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">240k</text>
-<text x="343.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1" text-anchor="start">only in memory</text>
+<text x="212.2" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9">240k</text>
+<text x="343.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1">only in memory</text>
 <path d="M343.0 378.0H361.8a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H343.0z" fill="#2fc48d"/>
-<text x="370.8" y="388.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">49k</text>
+<text x="370.8" y="388.5" font-size="12" font-weight="400" fill="#f1f5f9">49k</text>
 <path d="M343.0 408.0H349.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H343.0z" fill="#7f8ea3"/>
-<text x="358.0" y="418.5" font-size="12" font-weight="700" fill="#f1f5f9" text-anchor="start">20k ★</text>
+<text x="358.0" y="418.5" font-size="12" font-weight="700" fill="#f1f5f9">20k ★</text>
 <path d="M343.0 438.0H367.2a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H343.0z" fill="#7f8ea3"/>
-<text x="376.2" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">61k</text>
+<text x="376.2" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9">61k</text>
 <path d="M343.0 468.0H432.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H343.0z" fill="none" stroke="#7f8ea3" stroke-width="1.5"/>
-<text x="441.0" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">205k</text>
-<text x="520.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1" text-anchor="start">also in the code</text>
+<text x="441.0" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9">205k</text>
+<text x="520.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1">also in the code</text>
 <path d="M520.0 378.0H549.9a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H520.0z" fill="#2fc48d"/>
-<text x="558.9" y="388.5" font-size="12" font-weight="700" fill="#f1f5f9" text-anchor="start">45k ★</text>
+<text x="558.9" y="388.5" font-size="12" font-weight="700" fill="#f1f5f9">45k ★</text>
 <path d="M520.0 408.0H609.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H520.0z" fill="#7f8ea3"/>
-<text x="618.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">127k</text>
+<text x="618.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9">127k</text>
 <path d="M520.0 438.0H560.4a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H520.0z" fill="#7f8ea3"/>
-<text x="569.4" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">60k</text>
+<text x="569.4" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9">60k</text>
 <path d="M520.0 468.0H567.7a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H520.0z" fill="#7f8ea3"/>
-<text x="576.7" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">70k</text>
-<text x="697.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1" text-anchor="start">no answer exists</text>
+<text x="576.7" y="478.5" font-size="12" font-weight="400" fill="#f1f5f9">70k</text>
+<text x="697.0" y="360.0" font-size="12" font-weight="600" fill="#cbd5e1">no answer exists</text>
 <path d="M697.0 378.0H755.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H697.0z" fill="#2fc48d"/>
-<text x="764.0" y="388.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">56k</text>
+<text x="764.0" y="388.5" font-size="12" font-weight="400" fill="#f1f5f9">56k</text>
 <path d="M697.0 408.0H786.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H697.0z" fill="#7f8ea3"/>
-<text x="795.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">84k</text>
+<text x="795.0" y="418.5" font-size="12" font-weight="400" fill="#f1f5f9">84k</text>
 <path d="M697.0 438.0H784.0a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H697.0z" fill="#7f8ea3"/>
-<text x="793.0" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9" text-anchor="start">83k</text>
+<text x="793.0" y="448.5" font-size="12" font-weight="400" fill="#f1f5f9">83k</text>
 <path d="M697.0 468.0H729.3a3 3 0 0 1 3 3v6a3 3 0 0 1 -3 3H697.0z" fill="#7f8ea3"/>
-<text x="738.3" y="478.5" font-size="12" font-weight="700" fill="#f1f5f9" text-anchor="start">32k ★</text>
-<text x="28.0" y="510.0" font-size="11" font-weight="400" fill="#cbd5e1" text-anchor="start">Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram.</text>
-<text x="28.0" y="527.0" font-size="11" font-weight="400" fill="#94a3b8" text-anchor="start">One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.</text>
+<text x="738.3" y="478.5" font-size="12" font-weight="700" fill="#f1f5f9">32k ★</text>
+<text x="28.0" y="510.0" font-size="11" font-weight="400" fill="#cbd5e1">Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram.</text>
+<text x="28.0" y="527.0" font-size="11" font-weight="400" fill="#94a3b8">Long conversations were not measured. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo.</text>
 </svg>

@@ -72,7 +72,7 @@ question costs. So the upper half has how many runs were right beside both.
 two of the four. The star goes to the arm that spent least among those right in
 all three runs, and a bar is hollow when the arm was not.
 
-**Each question has its own scale.** They differ by more than ten times, and the
+**Each question has its own scale.** The longest bars differ by 6.5 times, and the
 comparison is between engines on one question. The figure says so.
 
 **The note is part of the figure.** The lead in right answers comes from one
@@ -80,6 +80,9 @@ question, and it says so, with the figures without that question.
 
 **One colour.** This engine has it and every other lane is grey. It marks which
 lane is this project's and never which one is better.
+
+**It says it is short conversations.** Each run is one question, and a reply costs
+more the longer the conversation goes on. The subtitle and the note say so.
 
 **Nothing is a signed percentage.** An early draft said `-27%`, and it read as
 *27% worse*.

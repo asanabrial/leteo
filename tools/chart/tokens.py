@@ -54,10 +54,16 @@ def score(arm, skip=None):
     return right, runs, round(spent / right)
 
 
-# Most right answers first, and the cheaper of two that tie, so the order the
-# arms are listed in cannot flatter anybody.
-LANES = sorted(ARMS, key=lambda arm: (-score(arm)[0], score(arm)[2]))
-RUNS = sum(score(arm)[1] for arm in ARMS)
+def lanes():
+    """Most right answers first, and the cheaper of two that tie.
+
+    So the order the arms are listed in cannot flatter anybody. A function and
+    not a constant, because it divides, and `check()` has to speak first.
+    """
+    return sorted(ARMS, key=lambda arm: (-score(arm)[0], score(arm)[2]))
+
+
+RUNS = sum(len(tokens) for _, cells in ARMS for tokens, _ in cells)
 
 # --- canvas -----------------------------------------------------------------
 W, H = 880, 404
@@ -81,6 +87,7 @@ def check():
         for question, (tokens, graded) in zip(QUESTIONS, cells):
             assert len(tokens) == len(graded) == 3, f"{name}, {question}: three runs and three grades are expected"
             assert set(graded) <= {0, 1}, f"{name}, {question}: a grade is 0 or 1"
+        assert any(any(graded) for _, graded in cells), f"{name} has no right answer to divide its tokens by"
         assert score((name, cells))[2] <= VMAX, f"{name} does not fit an axis that stops at {VMAX:,.0f}"
     engines = [arm for arm in ARMS if arm[0] != BASELINE]
     assert all(score(arm, HARD)[0] == score(arm, HARD)[1] for arm in engines), (
@@ -92,7 +99,7 @@ def note():
     """What the figure would mislead without, in two lines."""
     rest = {name: score((name, cells), HARD) for name, cells in ARMS}
     right, runs, _ = rest[OURS]
-    others = ", ".join(f"{rest[name][2]:,} for {name}" for name, _ in LANES if name not in (OURS, BASELINE))
+    others = ", ".join(f"{rest[name][2]:,} for {name}" for name, _ in lanes() if name not in (OURS, BASELINE))
     return (
         f"Without the hard question every engine is right {right} of {runs}: "
         f"{rest[OURS][2]:,} tokens an answer for {OURS}, {others}.",
@@ -102,16 +109,16 @@ def note():
 
 
 def describe():
-    lanes = " ".join(
+    said = " ".join(
         f"{name}: {right} of {runs} right, {each:,} tokens per right answer ("
         + "; ".join(f"{q} {sum(g)} of {len(g)}" for q, (_, g) in zip(QUESTIONS, cells)) + ")."
-        for name, cells in LANES
+        for name, cells in lanes()
         for right, runs, each in [score((name, cells))]
     )
     return (
         f"Right answers and tokens per right answer, {RUNS} runs of one agent on four questions, three runs each: "
         f"two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, "
-        f"where saying so is right. {lanes} {' '.join(note())}"
+        f"where saying so is right. {said} {' '.join(note())}"
     )
 
 
@@ -135,13 +142,13 @@ def render(c):
     for i, question in enumerate(QUESTIONS):
         text(DOTS + GROUP * i + PITCH, 96, question, 10.5, "soft", anchor="middle")
     text(BAR0, 96, "tokens per right answer", 10.5, "soft")
-    last = FIRST + GAP * (len(LANES) - 1)
+    last = FIRST + GAP * (len(ARMS) - 1)
     for value in range(0, int(VMAX) + 1, 100_000):
         gx = BAR0 + value / VMAX * (BAR1 - BAR0)
         add(f'<line x1="{gx:.1f}" y1="106" x2="{gx:.1f}" y2="{last + 24}" stroke="{c["grid"]}"/>')
         text(gx, last + 40, f"{value // 1000}k" if value else "0", 10.5, "soft", anchor="middle")
 
-    for lane, arm in enumerate(LANES):
+    for lane, arm in enumerate(lanes()):
         name, cells = arm
         y = FIRST + GAP * lane
         right, runs, each = score(arm)

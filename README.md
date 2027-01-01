@@ -94,7 +94,7 @@ memory**, wrong runs charged too. Leave out the one question where the engines
 differ and it is 49,959 for Leteo, 67,717 for Engram and 77,125 for
 server-memory, all three right every time.
 
-Three things that table does not flatter. On one question server-memory spent
+Three results go the other way. On one question server-memory spent
 less than half of what Leteo did. When nothing holds the answer, no memory at
 all is the cheapest way to find that out. And in November, on 0.5.0 and through
 a shell command instead of their own tools, five other engines were as right as

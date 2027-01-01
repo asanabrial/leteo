@@ -15,8 +15,9 @@ nothing would say so.
 
 The runs at the top of `tokens.py` are copied from
 [`docs/does-memory-save-tokens.md`](../../docs/does-memory-save-tokens.md),
-section *"Three engines through their own tools"*, in the order they were run.
-They are the only place the figure states them: how many were right, the tokens
+section *"Three engines through their own tools"*. There each row is sorted; here
+the runs keep the order they were made in, so a run sits beside its grade. They
+are the only place the figure states them: how many were right, the tokens
 per right answer, the order of the lanes, the note and the whole description are
 computed from those lists.
 
@@ -27,16 +28,17 @@ file to compute from.
 ## What the check covers, and what it does not
 
 `check()` refuses to write when an arm does not have four questions of three
-graded runs, when a bar does not fit the axis, and when an engine is wrong on
+graded runs, when an arm has no right answer to divide by, when a bar does not fit the axis, and when an engine is wrong on
 any question but the hard one, because the note says none is. It does not know
 whether a run or a grade was copied correctly from the article.
 
-Each was broken to see it refuse: a run dropped from a list, `VMAX` lowered to
+Each was broken to see it refuse: a run dropped from a list, every grade of the
+arm without memory turned to `0`, `VMAX` lowered to
 `200_000.0`, and one grade of Engram's second question turned to `0`.
 
 ## The description is generated, and the README's copy of it is guarded
 
-`assets/tokens.svg` carries an `aria-label`, and `README.md`'s `<img alt>` is
+Both files carry the same `aria-label`, and `README.md`'s `<img alt>` is
 that same string — it has to be, because a figure embedded with `<img src>`
 exposes the `alt` and not the SVG's own label. Only one of the two is generated,
 so the other is what goes stale, which is why
@@ -54,9 +56,9 @@ because that is the only place it would be recorded.
 
 **What it does not do.** It proves the two descriptions agree with each other,
 not that either agrees with the runs. Edit the same number in both and it
-passes; edit a dot label or a card figure, which are outside the `aria-label`,
+passes; edit a dot or a bar's figure, which are outside the `aria-label`,
 and it never looks. Nothing in this repository compares `assets/tokens.svg` to
-what `tokens.py` would generate.
+what `tokens.py` would generate, and the guard reads the light one alone.
 
 ## Choices that are not decoration
 

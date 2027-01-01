@@ -6,6 +6,7 @@
 <p align="center">
   <a href="#install">Install</a> &bull;
   <a href="#what-it-feels-like">How it works</a> &bull;
+  <a href="#does-it-pay-for-itself">Measurements</a> &bull;
   <a href="#what-you-type">Commands</a> &bull;
   <a href="#languages">Languages</a>
 </p>
@@ -30,26 +31,57 @@ SQLite database and handed back when they are relevant.
 One binary, no server, no API key. Nothing leaves your machine unless you turn
 on cloud replication for a project you name.
 
-**Measured, with and without it** — the same agent and the same questions, with
-each engine's own tools:
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/tokens-dark.svg" />
-    <img width="880" alt="Right answers and tokens per right answer, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens per right answer (memory, hard 3 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). server-memory: 10 of 12 right, 234,444 tokens per right answer (memory, hard 1 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). Engram: 9 of 12 right, 182,971 tokens per right answer (memory, hard 0 of 3; memory 3 of 3; memory or code 3 of 3; no answer 3 of 3). no memory: 6 of 12 right, 273,831 tokens per right answer (memory, hard 0 of 3; memory 0 of 3; memory or code 3 of 3; no answer 3 of 3). Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo." src="assets/tokens.svg" />
-  </picture>
-</p>
-
-**With Leteo the agent was right twelve times out of twelve; without a memory,
-six.** Most of that is what having a memory buys: Engram and server-memory were
-loaded with the same memories and were right on every question but one. That
-hard one is where Leteo leads, and it is a single question. [Every run is
-here](docs/does-memory-save-tokens.md#three-engines-through-their-own-tools),
-with the ones that went the other way.
-
 **Works with:** Claude Code · ZCode · Codex · Cursor · Gemini CLI · OpenCode · Windsurf ·
 VS Code Copilot · Kilo Code · Qwen · Kiro · Antigravity · Pi · DeepSeek Harness ·
 Command Code
+
+## Install
+
+**1. Install the binary.** If the script says its directory is not on your `PATH`,
+run the line it prints.
+
+```bash
+# Linux and macOS
+curl -fsSL https://raw.githubusercontent.com/asanabrial/leteo/main/scripts/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://raw.githubusercontent.com/asanabrial/leteo/main/scripts/install.ps1 | iex
+```
+
+Or with a package manager:
+
+| | |
+| --- | --- |
+| Homebrew | `brew tap asanabrial/leteo && brew install leteo` |
+| Scoop | `scoop bucket add leteo https://github.com/asanabrial/scoop-leteo`, then `scoop install leteo` |
+| winget | `winget install asanabrial.leteo` |
+| Cargo | `cargo install leteo`, which needs Rust |
+
+**2. Connect your agent.** Open Leteo and choose it in the Setup screen:
+
+```bash
+leteo tui
+```
+
+Or do it in one line. Claude Code, Codex and ZCode also take `--hooks`, which is
+what makes saving and recalling automatic:
+
+```bash
+leteo setup claude-code --hooks
+leteo setup cursor
+```
+
+**3. Restart the agent, and check it:**
+
+```bash
+leteo doctor
+```
+
+That is all. npm, plugins, building from source and what each route leaves where
+are in [More ways to install](#more-ways-to-install). To take it out again, see
+[Uninstall](#uninstall).
 
 ## What it feels like
 
@@ -87,105 +119,64 @@ pushes down a strong one. The reply says which kind of match each row is.
 
 ## Does it pay for itself?
 
-Measured rather than asserted, and against the alternatives. On 0.8.0, over four
-questions asked three times each, **every right answer cost 74,827 tokens with
-Leteo, 182,971 with Engram, 234,444 with server-memory and 273,831 with no
-memory**, wrong runs charged too. Leave out the one question where the engines
-differ and it is 49,959 for Leteo, 67,717 for Engram and 77,125 for
-server-memory, all three right every time.
+The same agent was asked the same four questions, three times each, with each
+engine's own tools and the same memories:
 
-Three results go the other way. On one question server-memory spent
-less than half of what Leteo did. When nothing holds the answer, no memory at
-all is the cheapest way to find that out. And in November, on 0.5.0 and through
-a shell command instead of their own tools, five other engines were as right as
-Leteo and three of them cheaper.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/tokens-dark.svg" />
+    <img width="880" alt="Right answers and tokens, 48 runs of one agent on four questions, three runs each: two only the memory answers, one of them hard to find, one the code answers too, and one nothing answers, where saying so is right. Leteo: 12 of 12 right, 74,827 tokens a question on average, 74,827 tokens per right answer. server-memory: 10 of 12 right, 195,370 tokens a question on average, 234,444 tokens per right answer. Engram: 9 of 12 right, 137,228 tokens a question on average, 182,971 tokens per right answer. no memory: 6 of 12 right, 136,915 tokens a question on average, 273,831 tokens per right answer. Average tokens by question. only in memory, hard: Leteo 149,433 (3 of 3 right), server-memory 550,103 (1 of 3 right), Engram 345,763 (0 of 3 right), no memory 240,105 (0 of 3 right); cheapest that was always right, Leteo. only in memory: Leteo 48,599 (3 of 3 right), server-memory 20,083 (3 of 3 right), Engram 60,760 (3 of 3 right), no memory 205,168 (0 of 3 right); cheapest that was always right, server-memory. also in the code: Leteo 45,383 (3 of 3 right), server-memory 126,958 (3 of 3 right), Engram 59,862 (3 of 3 right), no memory 69,989 (3 of 3 right); cheapest that was always right, Leteo. no answer exists: Leteo 55,894 (3 of 3 right), server-memory 84,335 (3 of 3 right), Engram 82,529 (3 of 3 right), no memory 32,400 (3 of 3 right); cheapest that was always right, no memory. Without the hard question every engine is right 9 of 9: 49,959 tokens an answer for Leteo, 77,125 for server-memory, 67,717 for Engram. One project, three runs a question. An earlier round of six engines on Leteo 0.5.0, not drawn, had three engines spend less than Leteo." src="assets/tokens.svg" />
+  </picture>
+</p>
 
-Where Leteo does lead is in finding the right memory on the first try, which is
-[a separate measurement](docs/comparison.md), repeated on 0.8.0: 0.98 against
-0.93 for the next engine and 0.64 for Engram. Since 0.5.0 its replies there are
-23% shorter, it answers 4 of the 16 questions that have no answer instead of 6,
-and it finds nothing for 1 of the other 56, where it used to find something for
-all. Each engine searches with its own code; Leteo's run had the semantic stage
-on and its memory language detected per memory, and the page states that beside
-the numbers rather than leaving it to be guessed.
+**Leteo was right every time and spent the least on average**: 74,827 tokens a
+question, against 136,915 with no memory, 137,228 with Engram and 195,370 with
+server-memory.
 
-### What 0.8.0 changed
+It is not the cheapest everywhere, and how much it wins by rests on one question:
 
-The same 86 searches agents had made on one machine, replayed with 0.7.0 and with
-0.8.0 over copies of one store:
+- **When the first search already finds it, server-memory is cheaper.** It sends
+  whole memories, and Leteo sends previews and then the one the agent opens. The
+  same habit made server-memory the most expensive on average.
+- **When nobody knows the answer, no memory is cheaper.** Looking in a memory is
+  one more place to look.
+- **The hard question makes most of the gap.** Without it every engine was right
+  every time, and Leteo spent 49,959 tokens an answer, Engram 67,717 and
+  server-memory 77,125.
+- **An earlier round went the other way.** In November, on 0.5.0 and through a
+  shell command instead of their own tools, five other engines were as right as
+  Leteo and three of them were cheaper.
 
-| | 0.7.0 | 0.8.0 |
-|---|---:|---:|
-| Words of the question shown in the previews, of 1,551 | 469 | 593 |
-| Previews that differ, of 225 | | 71, all showing more of the question |
-| Tokens of the 86 replies | 73,665 | 70,464 (4.3% fewer) |
-| Tokens of one modelled session | 14,284 | 14,402 (0.8% more) |
+So do not install it to save tokens. Install it because it has the answer that
+never reached the code. Every run, what Leteo costs before the first prompt and
+where these numbers are weak are in
+[*does memory save tokens?*](docs/does-memory-save-tokens.md).
 
-So a search shows more of what was asked for and costs a little less, and **a
-whole session costs about the same**: 0.8.0 also asks the agent every ten
-prompts what is worth saving, and that spends what the searches save. [The
-conditions are
-here](docs/does-memory-save-tokens.md#measured-again-on-080-against-070).
+How often each engine finds the right memory first is
+[a separate measurement](docs/comparison.md): 0.98 for Leteo, 0.93 for the next
+engine and 0.64 for Engram, over synthetic memories.
 
-[*does memory save tokens?*](docs/does-memory-save-tokens.md) shows every run of
-every round and every engine, the baselines, what a session costs before the
-first prompt (5,923 tokens of schemas and instructions, 7,910 with the session
-start) and what one modelled session adds up to (20,204), and where the numbers
-are weak. The honest summary is that it does not reliably save you tokens — it
-has the answer that never reached the code, and so does any engine you put the
-same memories in.
+## More ways to install
 
-## Install
+The [three steps above](#install) are enough for most machines. This is the rest:
+each route in full, and what it leaves where.
 
-```bash
-# Linux and macOS
-curl -fsSL https://raw.githubusercontent.com/asanabrial/leteo/main/scripts/install.sh | sh
-```
-
-```powershell
-# Windows
-irm https://raw.githubusercontent.com/asanabrial/leteo/main/scripts/install.ps1 | iex
-```
-
-Or through a package manager, if you already keep your tools in one. Homebrew
-covers macOS and Linux, on both architectures:
-
-```sh
-brew tap asanabrial/leteo && brew install leteo
-```
-
-```powershell
-# Windows
-scoop bucket add leteo https://github.com/asanabrial/scoop-leteo
-scoop install leteo
-```
-
-```powershell
-# Windows, through winget
-winget install asanabrial.leteo
-```
-
-winget takes each release as a pull request that its maintainers review, so a
-new version can reach it a day or two after the others.
+Homebrew covers macOS and Linux, on both architectures; Scoop and winget are for
+Windows. winget takes each release as a pull request that its maintainers
+review, so a new version can reach it a day or two after the others.
 
 ```sh
 # Anywhere with Node, if that is what you already have
 npm install -g @asanabrial/leteo
 ```
 
-That last one puts `leteo` on your `PATH` for the command line, and is the one
+That puts `leteo` on your `PATH` for the command line, and is the one
 route that cannot configure an agent: `leteo setup` refuses from a binary npm
 is holding, because the path it would write down is one npm deletes. Configure
 the agent with [the `npx` line](#without-installing-anything) instead, or
-install by any of the routes above.
+install by any other route.
 
-Then open Leteo and set your agent up from the Setup screen:
-
-```bash
-leteo tui
-```
-
-That is all of it. Nothing else to install first — not Rust, not SQLite, not a
+No route but Cargo and npm needs anything installed first — not Rust, not SQLite, not a
 runtime: the archives are prebuilt binaries with SQLite compiled in, and each
 script checks its download against the published `SHA256SUMS` before installing
 anything. From the scripts the binary lands in `~/.local/bin`, or
@@ -320,10 +311,10 @@ it was found, before anybody noticed anything was wrong. `leteo setup --hooks`
 now looks for an installed bundle and refuses rather than adding a second
 registration, naming the file it found.
 
-Codex has the same bundle under [`plugin/codex`](plugin/codex), and there it is
-the only route to the hooks — `leteo setup codex` registers the MCP server and
-no hooks at all, which leaves Codex holding the tools with nothing telling it
-when to reach for them.
+Codex has the same bundle under [`plugin/codex`](plugin/codex). `leteo setup
+codex --hooks` writes the same five hooks into Codex's own configuration, so there
+too it is one or the other. Without `--hooks`, Codex has the tools and nothing
+telling it when to reach for them.
 
 ZCode has one under [`plugin/zcode`](plugin/zcode), from the same marketplace.
 Adding a marketplace is a desktop action, not a command: **Settings → Plugins →

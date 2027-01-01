@@ -664,6 +664,23 @@ leteo setup --context slim
 All six can also be read and changed through the [HTTP](#http) API with
 `settings_get` and `settings_set`.
 
+## What is never stored
+
+Text inside `<private>…</private>` is replaced with `[REDACTED]` before it
+reaches the disk. So is a credential whose own prefix gives it away: Slack,
+Discord and Teams webhooks; tokens and keys from GitHub, GitLab, AWS, Google,
+Slack, Anthropic, OpenAI, Stripe, npm, PyPI, Hugging Face, SendGrid, Linear,
+Figma, Telegram and DigitalOcean; private keys; and signed JWTs. The memory
+keeps its other words and says what was there, as in
+`[REDACTED: Slack webhook]`.
+
+A password with no such shape is not recognised, `password=…` and
+`user:password@host` included, so wrap those in `<private>`. And this acts on
+what is being written. A credential stored by an earlier version stays, in the
+history of a memory you edit and in one you delete, until
+`leteo delete observation <id> --hard` removes that memory for good. Revoke the
+credential either way.
+
 ## Cloud
 
 Optional, off by default, and per project. Your machine is the client; the cloud

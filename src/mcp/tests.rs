@@ -794,6 +794,104 @@ fn invisible_characters_are_stripped_and_every_write_says_so() {
     );
 }
 
+/// Every tool that stores a text takes a known credential out of it, says which
+/// kind, and never says the value.
+#[test]
+fn a_credential_is_redacted_by_every_writing_tool_and_named_by_kind() {
+    let (_temp, server) = test_server(McpOptions::default());
+    {
+        let mut store = server.lock_store().unwrap();
+        store
+            .create_session("credentials", "leteo", "C:/workspace")
+            .unwrap();
+    }
+    let (kind, value) = crate::memory::secrets::samples().remove(0);
+    let text = format!("The alerts are sent to {value} from the nightly job");
+    let told = |tool: &str, hint: Option<&str>| {
+        let hint = hint.unwrap_or_default();
+        assert!(
+            hint.contains(&format!("Redacted before storing: {kind}.")),
+            "{tool}: {hint:?}"
+        );
+        assert!(!hint.contains(&value), "{tool} repeats the value");
+    };
+
+    let saved = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "credentials", "title": "Alert channel", "content": text,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    told("mem_save", saved.hint.as_deref());
+
+    let id = saved.observation.id;
+    for change in [
+        json!({"id": id, "expected_project": "leteo", "title": text}),
+        json!({"id": id, "expected_project": "leteo", "find": "nightly job", "replace": value}),
+        json!({"id": id, "expected_project": "leteo", "content": text}),
+    ] {
+        let updated = server
+            .mem_update(Parameters(serde_json::from_value(change).unwrap()))
+            .unwrap()
+            .0;
+        told("mem_update", updated.hint.as_deref());
+    }
+
+    let other = server
+        .mem_save(Parameters(
+            serde_json::from_value(json!({
+                "session_id": "credentials", "title": "Second note", "content": "Nothing in it",
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    let merged = server
+        .mem_consolidate(Parameters(
+            serde_json::from_value(json!({
+                "expected_project": "leteo",
+                "source_ids": [id, other.observation.id],
+                "title": "Both notes",
+                "content": text,
+            }))
+            .unwrap(),
+        ))
+        .unwrap()
+        .0;
+    told("mem_consolidate", merged.hint.as_deref());
+
+    let prompt = server
+        .mem_save_prompt(Parameters(
+            serde_json::from_value(json!({"session_id": "credentials", "content": text})).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    told("mem_save_prompt", prompt.hint.as_deref());
+
+    let summary = server
+        .mem_session_summary(Parameters(
+            serde_json::from_value(json!({"session_id": "credentials", "content": text})).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    told("mem_session_summary", summary.hint.as_deref());
+
+    let ended = server
+        .mem_session_end(Parameters(
+            serde_json::from_value(json!({"id": "credentials", "summary": text})).unwrap(),
+        ))
+        .unwrap()
+        .0;
+    told("mem_session_end", ended.hint.as_deref());
+
+    let exported = serde_json::to_string(&server.lock_store().unwrap().export().unwrap()).unwrap();
+    assert!(!exported.contains(&value), "a stored text holds the value");
+    assert!(exported.contains(&format!("[REDACTED: {kind}]")));
+}
+
 /// An id that cannot name a row is refused with the bound in the message.
 #[test]
 fn a_session_id_past_its_bound_is_refused_by_session_start() {

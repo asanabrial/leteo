@@ -23,6 +23,14 @@ All notable changes to Leteo are documented in this file.
   of one project cite a file that is not there, and the sentence is for about 3
   in 100. It adds about 55 ms when the history has to be read and 1 ms
   otherwise (#808).
+- **Known credentials are redacted before they are stored.** A webhook address,
+  a provider's token, a private key or a signed JWT becomes
+  `[REDACTED: <kind>]` on every path that stores text, replication and import
+  among them, and the reply of the writing tool names the kind. Until now only
+  text inside `<private>` was, and a real store was found holding a Slack
+  webhook an agent had saved eight months before. Over that store's 24,679
+  texts it redacts two, both credentials, and a prompt hook takes as long as it
+  did. Passwords with no shape of their own are not recognised (#811).
 
 ### Fixed
 

@@ -935,7 +935,7 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                 Recalled::Empty => {}
             }
             if input.source.as_deref() == Some("clear")
-                && let Some(ending) = relay::take(store, &directory.to_string_lossy())
+                && let Some(ending) = relay::take(store, &directory.to_string_lossy(), &project)
             {
                 context.push_str("\n\n");
                 context.push_str(&ending);
@@ -1318,7 +1318,8 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
             }
             if input.reason.as_deref() == Some("clear")
                 && let Some(transcript) = input.transcript_path.as_deref()
-                && let Err(error) = relay::leave(store, &directory.to_string_lossy(), transcript)
+                && let Err(error) =
+                    relay::leave(store, &directory.to_string_lossy(), &session_id, transcript)
             {
                 outcome.warnings.push(format!("hand over: {error}"));
             }

@@ -45,6 +45,11 @@ const TAIL_BYTES: u64 = 512 * 1024;
 /// The two hooks run seconds apart: 16 at the most over the clears recorded.
 const RELAY_SECONDS: i64 = 120;
 
+/// How many of the project's latest questions are looked through for one of the
+/// cleared conversation. It is the first unless another agent is being talked
+/// to in the same project at the same moment.
+const PROMPTS_LOOKED_THROUGH: usize = 20;
+
 /// How much of the last question and of the last answer is handed over.
 ///
 /// An answer is 1,130 bytes at the median and 2,089 at the 90th percentile.
@@ -133,6 +138,7 @@ fn relay_path(store: &Store, directory: &str) -> Option<PathBuf> {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Relay {
+    session: String,
     transcript: String,
     at: i64,
 }
@@ -141,11 +147,17 @@ struct Relay {
 ///
 /// The path and not the text: what was said stays in the one file that already
 /// holds it.
-pub(super) fn leave(store: &Store, directory: &str, transcript: &str) -> std::io::Result<()> {
+pub(super) fn leave(
+    store: &Store,
+    directory: &str,
+    session: &str,
+    transcript: &str,
+) -> std::io::Result<()> {
     let Some(path) = relay_path(store, directory) else {
         return Ok(());
     };
     let relay = Relay {
+        session: session.to_owned(),
         transcript: transcript.to_owned(),
         at: chrono::Utc::now().timestamp(),
     };
@@ -153,7 +165,7 @@ pub(super) fn leave(store: &Store, directory: &str, transcript: &str) -> std::io
 }
 
 /// What the conversation just cleared in this directory ended with, once.
-pub(super) fn take(store: &Store, directory: &str) -> Option<String> {
+pub(super) fn take(store: &Store, directory: &str, project: &str) -> Option<String> {
     let path = relay_path(store, directory)?;
     let written = std::fs::read(&path).ok()?;
     let _ = std::fs::remove_file(&path);
@@ -162,24 +174,22 @@ pub(super) fn take(store: &Store, directory: &str) -> Option<String> {
     if !(0..=RELAY_SECONDS).contains(&waited) {
         return None;
     }
-    last_exchange(Path::new(&relay.transcript))
+    last_exchange(store, project, &relay)
 }
 
-fn last_exchange(transcript: &Path) -> Option<String> {
-    let mut asked = None;
-    let mut answered = None;
-    for row in rows_from_the_end(transcript) {
-        if row["isCompactSummary"] == true || row["subtype"] == "compact_boundary" {
-            break;
-        }
-        let Some(text) = spoken(&row) else { continue };
-        if row["type"] == "assistant" {
-            answered.get_or_insert(text);
-        } else {
-            asked = Some(text);
-            break;
-        }
-    }
+fn last_exchange(store: &Store, project: &str, relay: &Relay) -> Option<String> {
+    // From the store and not the transcript: half the time the last question is
+    // further back than the tail, behind everything the agent did to answer it.
+    // A question that cannot be read costs the question and not the answer.
+    let asked = store
+        .recent_distinct_prompts(Some(project), Some(PROMPTS_LOOKED_THROUGH), None)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|prompt| prompt.session_id == relay.session)
+        .map(|prompt| prompt.content);
+    let answered = rows_from_the_end(Path::new(&relay.transcript))
+        .iter()
+        .find_map(answer);
     if asked.is_none() && answered.is_none() {
         return None;
     }
@@ -193,39 +203,28 @@ fn last_exchange(transcript: &Path) -> Option<String> {
         ("The last answer was", answered, ANSWERED_BYTES),
     ] {
         if let Some(text) = text {
-            let text = normalize::truncate_content(text, limit);
-            block.push_str(&format!("\n{label}:\n\n> {}\n", text.replace('\n', "\n> ")));
+            // Quoted before it is cut: the marks are bytes too, and a list of
+            // short lines has many of them.
+            let quoted = format!("> {}", text.replace('\n', "\n> "));
+            let quoted = normalize::truncate_content(quoted, limit);
+            block.push_str(&format!("\n{label}:\n\n{quoted}\n"));
         }
     }
     Some(block)
 }
 
-/// What a person or the agent said in this row, or nothing when the row is a
-/// tool's, the harness's or a command's.
-fn spoken(row: &Value) -> Option<String> {
-    let by_person = row["type"] == "user";
-    if !by_person && row["type"] != "assistant" {
+/// What the agent said in this row, or nothing when it said nothing.
+fn answer(row: &Value) -> Option<String> {
+    if row["type"] != "assistant" || row["message"]["model"] == "<synthetic>" {
         return None;
     }
-    if row["isMeta"] == true || row["message"]["model"] == "<synthetic>" {
-        return None;
-    }
-    let content = &row["message"]["content"];
-    let text = match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block["type"] == "text")
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
+    let text = row["message"]["content"]
+        .as_array()?
+        .iter()
+        .filter(|block| block["type"] == "text")
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
     let text = normalize::strip_private(&text);
-    let not_theirs = by_person
-        && (normalize::is_harness_message(&text)
-            || ["<command-", "<local-command-", "[Request interrupted"]
-                .iter()
-                .any(|prefix| text.starts_with(prefix)));
-    (!text.is_empty() && !not_theirs).then_some(text)
+    (!text.is_empty()).then_some(text)
 }

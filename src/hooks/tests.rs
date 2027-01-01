@@ -3699,6 +3699,8 @@ fn the_sweep_removes_a_stale_nudge_temporary_and_leaves_the_rest() {
 
     let gone = aged("gone.nudge");
     let debris = aged(".gone.nudge.tmp.123.0");
+    let untaken = aged("gone.relay");
+    let half_written = aged(".gone.relay.tmp.123.0");
     let fresh = hooks.join(".live.nudge.tmp.123.0");
     std::fs::write(&fresh, "{}").unwrap();
     let other = aged("notes.txt");
@@ -3710,6 +3712,8 @@ fn the_sweep_removes_a_stale_nudge_temporary_and_leaves_the_rest() {
         !debris.exists(),
         "the temporary a killed write left is debris too"
     );
+    assert!(!untaken.exists(), "so is a hand-over nobody came for");
+    assert!(!half_written.exists());
     assert!(
         fresh.exists(),
         "a temporary whose writer may still be alive is left alone"
@@ -6520,22 +6524,54 @@ fn a_quiet_voice_and_an_unreadable_transcript_say_nothing_of_size() {
 fn a_cleared_conversation_hands_its_last_exchange_to_the_next_one_once() {
     let (temp, mut store) = store();
     let elsewhere = TempDir::new().unwrap();
-    let command = said_by_person("<command-name>/clear</command-name>");
-    let result = serde_json::json!({"type": "user", "message": {"content": [
-        {"type": "tool_result", "content": "a tool said this"}]}});
-    let rows = [
-        said_by_person("an older question"),
-        said_by_agent("an older answer", 50_000),
-        said_by_person("does the cache expire? <private>hunter2</private>"),
-        said_by_agent("let me look", 50_000),
-        result,
-        said_by_agent(
-            &format!("Yes, after an hour. {}", "x".repeat(5_000)),
-            50_000,
+    for (session, asked) in [
+        ("agent-session", "an older question"),
+        (
+            "agent-session",
+            "does the cache expire? <private>hunter2</private>",
         ),
-        command,
-    ];
-    let path = transcript(temp.path(), "old.jsonl", &rows);
+        // Versions before the hook refused these stored them.
+        (
+            "agent-session",
+            "<task-notification>a job</task-notification>",
+        ),
+        ("another-session", "a question to another agent"),
+    ] {
+        store
+            .create_session(session, "hook-project", "/repo")
+            .unwrap();
+        let prompt = AddPrompt {
+            session_id: session.to_owned(),
+            content: asked.to_owned(),
+            project: Some("hook-project".to_owned()),
+        };
+        store.add_prompt(prompt).unwrap();
+    }
+    let mut aside = said_by_agent("a subagent's own words", 50_000);
+    aside["isSidechain"] = true.into();
+    let mut failed = said_by_agent("API Error: overloaded", 50_000);
+    failed["message"]["model"] = "<synthetic>".into();
+    let mut using_a_tool = said_by_agent("", 50_000);
+    using_a_tool["message"]["content"] = serde_json::json!([{"type": "tool_use", "name": "Read"}]);
+    let path = transcript(
+        temp.path(),
+        "old.jsonl",
+        &[
+            said_by_agent("an older answer", 50_000),
+            said_by_agent(
+                // Short lines, because every one of them gains a quotation mark.
+                &format!(
+                    "Yes, after an hour. <private>hunter3</private>{}",
+                    "\nx".repeat(5_000)
+                ),
+                50_000,
+            ),
+            using_a_tool,
+            aside,
+            failed,
+            said_by_person("<command-name>/clear</command-name>"),
+        ],
+    );
     let stop = |reason: &str| HookInput {
         reason: Some(reason.to_owned()),
         transcript_path: Some(path.clone()),
@@ -6575,27 +6611,40 @@ fn a_cleared_conversation_hands_its_last_exchange_to_the_next_one_once() {
     let handed = ending(HookEvent::SessionStart, &open(temp.path(), "clear"))
         .expect("the conversation that replaces it is told");
     assert!(
-        handed.contains("does the cache expire? [REDACTED]"),
+        handed.contains("They last asked:\n\n> does the cache expire? [REDACTED]\n"),
         "{handed}"
     );
-    assert!(handed.contains("Yes, after an hour."), "{handed}");
     for absent in [
-        "hunter2",
+        "hunter",
         "older",
-        "let me look",
-        "a tool said",
+        "another agent",
+        "subagent's own",
+        "API Error",
         "command-name",
+        "task-notification",
     ] {
         assert!(!handed.contains(absent), "{absent}: {handed}");
     }
-    let answer = handed.split_once("The last answer was:\n\n> ").unwrap().1;
+    let answer = handed.split_once("The last answer was:\n\n").unwrap().1;
+    assert!(answer.starts_with("> Yes, after an hour. [REDACTED]\n> x\n"));
     let answer = answer.split("\n\n").next().unwrap().trim_end();
     assert!(answer.len() <= relay::ANSWERED_BYTES, "{}", answer.len());
+    assert!(
+        answer.len() > relay::ANSWERED_BYTES - 50,
+        "{}",
+        answer.len()
+    );
     assert_eq!(
         ending(HookEvent::SessionStart, &open(temp.path(), "clear")),
         None,
         "and only once"
     );
+
+    std::fs::remove_file(&path).unwrap();
+    ending(HookEvent::SessionStop, &stop("clear"));
+    let handed = ending(HookEvent::SessionStart, &open(temp.path(), "clear")).unwrap();
+    assert!(handed.contains("does the cache expire?"), "{handed}");
+    assert!(!handed.contains("The last answer was"), "{handed}");
 }
 
 #[test]

@@ -1,0 +1,21 @@
+{"schema_version":1,"diagram_type":"architecture",
+"meta":{"title":"How a search is answered","locale":"en","output":"search.html","quality_profile":"showcase","legend":{"entries":{"frontend":{"label":"Agent"},"backend":{"label":"By words"},"database":{"label":"By meaning"},"external":{"label":"What comes back"}}}},
+"layout":{"mode":"grid"},
+"components":[
+{"id":"ask","type":"frontend","icon":"bot","label":"mem_search","sublabel":"Default mode","row":0,"col":0},
+{"id":"strict","type":"backend","icon":"search","label":"Every word","sublabel":"Exact and stemmed","row":0,"col":1},
+{"id":"pieces","type":"backend","icon":"filter","label":"Part of a word","sublabel":"Its start, then inside","row":0,"col":2},
+{"id":"typo","type":"backend","icon":"edit","label":"Typo corrected","sublabel":"Says what it changed","row":0,"col":3},
+{"id":"fewer","type":"backend","icon":"sync","label":"All but one","sublabel":"Marked partial","row":1,"col":3},
+{"id":"nearest","type":"backend","icon":"chart","label":"Closest by words","sublabel":"Above a relevance floor","row":1,"col":2},
+{"id":"meaning","type":"database","icon":"brain","label":"Meaning","sublabel":"Marked semantic","row":1,"col":1},
+{"id":"page","type":"external","icon":"doc","label":"Result page","sublabel":"3 previews, then titles","row":1,"col":0}],
+"connections":[
+{"id":"q","from":"ask","to":"strict","label":"Query","variant":"emphasis"},
+{"id":"e1","from":"strict","to":"pieces","label":"Empty"},
+{"id":"e2","from":"pieces","to":"typo","label":"Empty"},
+{"id":"e3","from":"typo","to":"fewer","label":"Empty"},
+{"id":"e4","from":"fewer","to":"nearest","label":"Empty"},
+{"id":"e5","from":"nearest","to":"meaning","label":"Merge"},
+{"id":"hit","from":"strict","to":"page","label":"Found","variant":"emphasis"},
+{"id":"last","from":"meaning","to":"page","label":"Found"}]}

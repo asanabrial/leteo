@@ -4,11 +4,13 @@ All notable changes to Leteo are documented in this file.
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-17
+## [0.8.0] - 2027-01-01
 
 The agent is asked every ten prompts to look back at what is worth keeping, a
 person's own preferences open every project, and a search preview shows the
-paragraph that matched. There is no schema change: upgrading from 0.7.0 needs
+paragraph, or the sentences, that matched. Searches cost 4.3% fewer tokens than
+on 0.7.0 over 86 recorded ones; a whole session costs about the same, because
+the checkpoint spends what they save. There is no schema change: upgrading from 0.7.0 needs
 nothing, and from 0.5.0 the 0.6.0 notes apply. One behaviour changes for
 anybody who replicates to a cloud server: `personal` memories stay on this
 machine.
@@ -44,12 +46,24 @@ machine.
   later, and the agent paid a second read to find out why the row was there.
   When one whole paragraph covers more of the query than the opening does, and
   fits, it is shown instead, between marks that say text was left out (#760).
+  When the paragraph is too long to fit, the whole sentences of it that match
+  best are shown, and the sentence before them when there is room (#778).
+- **Times in replies stop at the minute.** What an agent reads says
+  `2026-12-11 08:42`. The database, the command line, exports and sync keep the
+  seconds (#777).
+- **The tool descriptions say what each search mode does.** `all` is named as the
+  default and said to relax on its own when no memory has every word; `any` is
+  said to skip that, so an agent does not reach for it to widen a search (#779,
+  #782).
 - **A title past its review date says so.** The pinned section, the opening
   index and the per-prompt hint add `[needs_review]` to a memory whose review
   date has passed; they used to print it like any other (#757).
 
 ### Fixed
 
+- **A search counts for the session that made it.** It was recorded under no
+  session, so what a session had looked up could not be told apart from what
+  another one had (#780).
 - **The reminder to save reaches the agent.** It was sent in a field Claude
   Code shows to the person and not to the model, and that the OpenCode and Pi
   plugins do not read. It now travels with the context every client passes on,

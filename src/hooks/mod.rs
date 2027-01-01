@@ -977,11 +977,11 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
                         // And the memories whose own clock says to read them
                         // again. The dates are set on every decision, policy
                         // and preference and migration 15 rewrote all of them;
-                        // nothing ever said the queue existed. `mem_review`
-                        // reads it, the skill lists that tool without saying
-                        // when to reach for it, and the command line has no
-                        // equivalent. Here for the reason the verdicts are:
-                        // once, as a session opens.
+                        // nothing ever said the queue existed. This goes to
+                        // the person and not to the agent, so it says what a
+                        // person can do: it used to name `mem_review`, which
+                        // is an agent's tool with no command behind it. The
+                        // agent is told when it opens a memory that is due.
                         crate::sardi::due(language, memories_due(store, &project)),
                     ]
                     .into_iter()

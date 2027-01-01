@@ -113,6 +113,15 @@ pub(super) fn append_hint(hint: &mut Option<String>, note: Option<String>) {
     });
 }
 
+/// What an opened memory says once its review date has passed.
+///
+/// Said here, where the memory, the code and a reason to look are together, and
+/// not as a session opens. The state beside it was all an agent got, and no call
+/// to `mem_review` was found in the transcripts of two clients.
+pub(super) const DUE_HINT: &str = "This memory is due for a reread: check it against what is \
+     true now, correct it with mem_update if it is not, then set its next date with mem_review \
+     (action mark_reviewed).";
+
 /// The caveats a save's reply carries: those of the memory it resolved to, and
 /// only when that memory was there before the save, with the note to add to
 /// the hint when the lookup failed.

@@ -989,6 +989,31 @@ fn every_place_that_asks_for_a_preference_says_it_has_to_outlast_the_task() {
         );
         assert!(about.contains("session summary"), "{client}: {about}");
         assert!(about.contains("in its title"), "{client}: {about}");
+        let triggers = document_section(&source, "PROACTIVE SAVE TRIGGERS");
+        assert!(
+            triggers.contains("a preference or constraint that will hold in other tasks"),
+            "{client}: {triggers}"
+        );
+    }
+}
+
+/// The skills told the agent to wait for a line that only the person is shown.
+#[test]
+fn every_skill_says_where_an_agent_learns_that_a_memory_is_due() {
+    for client in BUNDLES {
+        let skill = repository_root()
+            .join("plugin")
+            .join(client)
+            .join("skills/memory/SKILL.md");
+        let source = std::fs::read_to_string(&skill)
+            .unwrap_or_else(|error| panic!("read {}: {error}", skill.display()));
+        let due = document_section(&source, "WHEN A MEMORY COMES ROUND FOR A REREAD");
+        assert!(
+            due.contains("When `mem_get_observation` says the memory it opened is due"),
+            "{client}: {due}"
+        );
+        assert!(due.contains("mark_reviewed"), "{client}: {due}");
+        assert!(!due.contains("opening block"), "{client}: {due}");
     }
 }
 

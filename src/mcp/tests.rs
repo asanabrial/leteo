@@ -10863,18 +10863,17 @@ fn a_search_and_a_fetch_are_recorded_under_the_session_the_hook_opened() {
         default_project: Some("leteo".to_owned()),
         ..McpOptions::default()
     });
-    let id = {
+    let save = |project: &str, title: &str| {
+        let session = manual_session_id(project);
         let mut store = server.lock_store().unwrap();
-        store
-            .create_session("manual-save-leteo", "leteo", "C:/repo")
-            .unwrap();
+        store.create_session(&session, project, "C:/repo").unwrap();
         store
             .add_observation(AddObservation {
-                session_id: "manual-save-leteo".to_owned(),
+                session_id: session,
                 kind: "discovery".to_owned(),
-                title: "Zarandajas del colector".to_owned(),
+                title: title.to_owned(),
                 content: "El cuerpo de la memoria.".to_owned(),
-                project: Some("leteo".to_owned()),
+                project: Some(project.to_owned()),
                 scope: "project".to_owned(),
                 tool_name: None,
                 topic_key: None,
@@ -10884,6 +10883,8 @@ fn a_search_and_a_fetch_are_recorded_under_the_session_the_hook_opened() {
             .observation
             .id
     };
+    let id = save("leteo", "Zarandajas del colector");
+    save("otro", "Cachivaches del almacén");
     let ask = || json!({ "query": "zarandajas" });
     let none = [String::new(), String::new()];
 
@@ -10906,11 +10907,14 @@ fn a_search_and_a_fetch_are_recorded_under_the_session_the_hook_opened() {
     assert_eq!(read_and_record(&server, id, ask()), none, "ended");
 
     open_hook_session(&server, "agent-session", "leteo", directory.path());
+    // Opened last, so it is the more recent one: a lookup by the project that was
+    // searched would answer this session.
+    open_hook_session(&server, "elsewhere", "otro", directory.path());
     let live = ["agent-session".to_owned(), "agent-session".to_owned()];
     for search in [
         ask(),
         json!({ "query": "zarandajas", "all_projects": true }),
-        json!({ "query": "zarandajas", "project": "leteo" }),
+        json!({ "query": "cachivaches", "project": "otro" }),
     ] {
         assert_eq!(
             read_and_record(&server, id, search.clone()),

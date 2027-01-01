@@ -288,13 +288,45 @@ This is a different store from the table above, so 367.8 is read against the
 on how many rows the queries fill: the fixture's mean page is not the private
 store's.
 
-Two things are not measured here. **The agent round was not re-run**, so this
-page does not say that a title row costs an agent one more call, or that it does
-not; what it says is that the ranked list, its order and its count are the same
-as before, because only the body after the cut was withheld, and that every row
-keeps the id and title `mem_get_observation` needs. **Five was not spent on
-anything the fixture asked for**: it buys bodies for two rows and 18.8 tokens
-per search, and no query in the fixture set reads past the third.
+**Five was not spent on anything the fixture asked for**: it buys bodies for two
+rows and 18.8 tokens per search, and no query in the fixture set reads past the
+third. The ranked list, its order and its count are the same at either number,
+because only the body after the cut is withheld, and every row keeps the id and
+title `mem_get_observation` needs.
+
+#### The agent round, at three rows and at five
+
+What the table above cannot say is whether a row without a body costs an agent
+the answer, or one more call. So B2, the question only the store answers, was
+asked again on **2027-01-01**, five times at each number.
+
+```
+                 tokens per run                                      median    correct
+  three rows     84,231 · 90,902 · 108,797 · 116,740 · 151,175      108,797      5/5
+  five rows      91,319 · 119,781 · 142,405 · 184,634 · 200,325     142,405      5/5
+
+                 searches per run     mem_get_observation calls per run
+  three rows     4 · 5 · 3 · 5 · 4    3 · 3 · 1 · 6 · 2    (median 3)
+  five rows      4 · 6 · 6 · 4 · 6    2 · 3 · 6 · 4 · 6    (median 4)
+```
+
+**Three rows cost no right answer and no extra call**, so the saving on the page
+survives the reads that follow it. That is all it shows. The two ranges overlap
+over most of their length, and five runs cannot say that three rows make a run
+cheaper.
+
+Conditions: Leteo 0.8.0 before its release, with the sentence previews and the
+shorter timestamps of #778 and #777 in both arms; the five-row binary differs in
+`SEARCH_PREVIEW_ROWS` and in nothing else. `claude-opus-5-5`, headless, no hooks
+and no user settings, with Leteo's search and fetch tools beside reading and
+searching files. The store held one project's 551 memories, without the five
+that are write-ups of these experiments. The checkout had no history and no copy
+of this page. The answer was written down before the first run and each reply was
+graded by hand against it. The prompt told the agent to use the memory and to
+say so if it could not find the answer. No run without memory was made, so these
+figures say nothing about what memory saves, and they are not comparable with
+the tables above, where the agent reached Leteo through a shell. The ten runs
+cost about $1.75.
 
 #### Following the reads a shorter page causes
 

@@ -2014,7 +2014,8 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
         if repair {
             command.arg("--repair");
         }
-        let report = run_json(&mut command);
+        let output = command.output().expect("run doctor");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
         assert!(!report.to_string().contains(&value), "{report}");
         report
     };
@@ -2022,12 +2023,28 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
     assert_eq!(found["checks"][0]["ok"], json!(false));
     assert_eq!(found["healthy"], json!(true), "the store works");
 
-    let repaired = check(true);
-    assert_eq!(repaired["redacted_credentials"]["texts"], json!(1));
+    // A reader keeps the file from being rewritten, and the command says so.
+    let reader = rusqlite::Connection::open(&database).expect("open a reader");
+    reader
+        .execute_batch("BEGIN; SELECT count(*) FROM prompts;")
+        .expect("hold the store");
+    let held = check(true);
+    assert_eq!(held["redacted_credentials"]["texts"], json!(1));
     assert_eq!(
-        repaired["redacted_credentials"]["kinds"]["GitHub token"],
+        held["redacted_credentials"]["kinds"]["GitHub token"],
         json!(1)
     );
+    assert_eq!(held["healthy"], json!(false));
+    assert!(
+        held["repair_failed"][0]
+            .as_str()
+            .is_some_and(|failed| failed.contains("run `leteo doctor --repair` again")),
+        "{held}"
+    );
+    drop(reader);
+
+    let repaired = check(true);
+    assert_eq!(repaired.get("repair_failed"), None);
     assert_eq!(repaired["checks"][0]["ok"], json!(true));
 }
 

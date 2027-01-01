@@ -948,15 +948,21 @@ pub struct StoredCredentials {
     pub kinds: std::collections::BTreeMap<String, i64>,
     /// The memories among them, deleted ones included, by the id to open.
     pub memories: Vec<i64>,
-    /// Why the old bytes may still be in the database file after the rows were
-    /// redacted. Absent when they are not, and before any repair.
+    /// Why the old bytes may still be in the database file although the rows
+    /// were redacted. Absent once the file has been rewritten.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left_in_file: Option<String>,
 }
 
 impl StoredCredentials {
-    /// What `doctor` says of them.
     pub fn describe(&self) -> String {
+        if let (0, Some(reason)) = (self.texts, &self.left_in_file) {
+            return format!(
+                "credentials were redacted and their old bytes may still be in the database \
+                 file: {reason}; close what is using the store and run `leteo doctor --repair` \
+                 again"
+            );
+        }
         let kinds = self
             .kinds
             .iter()

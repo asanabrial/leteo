@@ -197,13 +197,20 @@ fn a_repair_leaves_the_credential_nowhere_in_the_file_and_changes_nothing_else()
             .iter()
             .any(|check| check.code == "stored_credentials" && check.ok)
     );
+    assert!(
+        report
+            .checks
+            .iter()
+            .any(|check| check.code == "observation_hash_sync" && check.ok),
+        "the hash is of the text that stays"
+    );
 }
 
 /// A reader elsewhere keeps the file from being rewritten. The rows are redacted
 /// all the same and the answer says the old bytes may remain.
 #[test]
-fn a_repair_that_cannot_rewrite_the_file_says_so() {
-    let (_temp, mut store, _) = store_with_credentials_everywhere();
+fn a_repair_that_cannot_rewrite_the_file_says_so_until_one_does() {
+    let (temp, mut store, value) = store_with_credentials_everywhere();
     store
         .connection
         .busy_timeout(std::time::Duration::from_millis(50))
@@ -216,6 +223,25 @@ fn a_repair_that_cannot_rewrite_the_file_says_so() {
     let redacted = store.redact_stored_credentials().unwrap();
     assert!(redacted.left_in_file.is_some(), "{redacted:?}");
     assert_eq!(store.stored_credentials().unwrap().texts, 0);
+
+    // The rows are clean, and the store still does not say that it is.
+    let check = |store: &Store| {
+        let (report, _) = store
+            .doctor_scoped(Some("stored_credentials"), None)
+            .unwrap();
+        report.checks[0].clone()
+    };
+    let owed = check(&store);
+    assert!(!owed.ok);
+    assert!(owed.detail.unwrap().contains("doctor --repair` again"));
+
+    drop(reader);
+    let again = store.redact_stored_credentials().unwrap();
+    assert_eq!(again.left_in_file, None, "the second repair finishes");
+    assert!(check(&store).ok);
+    let secret = value.strip_prefix("ghp_").unwrap();
+    let bytes = file_bytes(&temp);
+    assert!(!holds(&bytes, secret) && !holds(&bytes, &secret.to_lowercase()));
 }
 
 #[test]

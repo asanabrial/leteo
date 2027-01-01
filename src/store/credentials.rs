@@ -31,7 +31,11 @@ const TEXTS: &[(&str, &str)] = &[
     ("sync_deferred_mutations", "payload"),
 ];
 
-/// One stored text with a credential in it.
+/// What `PRAGMA application_id` holds while the file is owed a rewrite, which is
+/// "redo" in ASCII. Leteo uses that field for nothing else. It is in the header,
+/// so it needs no migration, it commits with the rows and `VACUUM` keeps it.
+const REWRITE_OWED: i64 = 0x7265_646f;
+
 struct Found {
     table: &'static str,
     column: &'static str,
@@ -44,7 +48,11 @@ impl Store {
     /// How many stored texts hold a known credential, of which kinds, and in
     /// which memories. Never a value.
     pub fn stored_credentials(&self) -> Result<StoredCredentials, StoreError> {
-        describe(&self.connection, &find(&self.connection)?)
+        let mut stored = describe(&self.connection, &find(&self.connection)?)?;
+        if self.rewrite_owed()? {
+            stored.left_in_file = Some("the file has not been rewritten since".to_owned());
+        }
+        Ok(stored)
     }
 
     /// Redacts them, the way a write does, and nothing else in the row: no
@@ -57,9 +65,14 @@ impl Store {
     /// indexes are rebuilt and the file is written again without its free pages.
     /// That needs the store to itself: when it cannot be done the rows are
     /// redacted all the same, and the answer says what is missing.
+    ///
+    /// That the file is owed a rewrite is committed with the rows. Once they are
+    /// clean nothing in them says so, and a repair that was interrupted there
+    /// used to be followed by one that found nothing to do and by a check that
+    /// passed.
     pub fn redact_stored_credentials(&mut self) -> Result<StoredCredentials, StoreError> {
         // Nothing to clean is the ordinary answer, and it takes no write lock.
-        if find(&self.connection)?.is_empty() {
+        if find(&self.connection)?.is_empty() && !self.rewrite_owed()? {
             return Ok(StoredCredentials::default());
         }
         // Read again under the lock: what is written back is the whole text, and
@@ -82,12 +95,20 @@ impl Store {
                 )?;
             }
         }
+        tx.pragma_update(None, "application_id", REWRITE_OWED)?;
         tx.commit()?;
         report.left_in_file = self
             .rewrite_without_remains()
             .err()
             .map(|error| error.to_string());
         Ok(report)
+    }
+
+    fn rewrite_owed(&self) -> Result<bool, StoreError> {
+        let held: i64 = self
+            .connection
+            .pragma_query_value(None, "application_id", |row| row.get(0))?;
+        Ok(held == REWRITE_OWED)
     }
 
     fn rewrite_without_remains(&self) -> Result<(), StoreError> {
@@ -102,6 +123,7 @@ impl Store {
                 Some("another process is reading the store".to_owned()),
             )));
         }
+        self.connection.pragma_update(None, "application_id", 0)?;
         Ok(())
     }
 }

@@ -1548,8 +1548,7 @@ fn doctor_report(
     {
         repair_failed.push(format!(
             "the credentials are redacted, and their old bytes may still be in the database \
-             file, which could not be rewritten: {reason}; close what is using the store and \
-             run `VACUUM` on it"
+             file: {reason}; close what is using the store and run `leteo doctor --repair` again"
         ));
     }
     // The vectors the stage is missing. `doctor --repair` is the one

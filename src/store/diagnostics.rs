@@ -1061,7 +1061,9 @@ impl Store {
             // holds is text that should never have been kept.
             record(match self.stored_credentials() {
                 Err(error) => could_not_run("stored_credentials", "the stored texts", &error),
-                Ok(stored) if stored.texts == 0 => DoctorCheck::passed("stored_credentials"),
+                Ok(stored) if stored.texts == 0 && stored.left_in_file.is_none() => {
+                    DoctorCheck::passed("stored_credentials")
+                }
                 Ok(stored) => DoctorCheck::warned("stored_credentials", stored.describe()),
             });
         }

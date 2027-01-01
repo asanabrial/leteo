@@ -670,8 +670,8 @@ Text inside `<private>…</private>` is replaced with `[REDACTED]` before it
 reaches the disk. So is a credential whose own prefix gives it away: Slack,
 Discord and Teams webhooks; tokens and keys from GitHub, GitLab, AWS, Google,
 Slack, Anthropic, OpenAI, Stripe, npm, PyPI, Hugging Face, SendGrid, Linear,
-Figma, Telegram and DigitalOcean; private keys; and signed JWTs. The memory
-keeps its other words and says what was there, as in
+Figma, Telegram, DigitalOcean and Docker; private keys; and signed JWTs. The
+memory keeps its other words and says what was there, as in
 `[REDACTED: Slack webhook]`.
 
 A password with no such shape is not recognised, `password=…` and

@@ -41,16 +41,18 @@ const fn kind(name: &'static str, anchors: &'static [&'static str], pattern: &'s
 /// A private key has to carry key material: a note that only names the header
 /// line is not one. A block cut before its end is still a key, so the closing
 /// line is optional, and without it only whole lines of material are taken, so
-/// that the sentence after the cut stays.
+/// that the sentence after the cut stays. A line break may be escaped any number
+/// of times: a key inside JSON inside a log has two backslashes before its `n`,
+/// and reading only one of them took out the first line and kept the rest.
 const PRIVATE_KEY: &str = concat!(
     r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----",
     r"[A-Za-z0-9+/=:,.\s\\-]{0,300}?[A-Za-z0-9+/=]{60,}",
-    r"(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]{20,})*",
-    r"(?:(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]+){0,3}(?:\s|\\[nr])*",
+    r"(?:(?:\s|\\+[nr])+[A-Za-z0-9+/=]{20,})*",
+    r"(?:(?:(?:\s|\\+[nr])+[A-Za-z0-9+/=]+){0,3}(?:\s|\\+[nr])*",
     r"-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----)?",
 );
 
-static KINDS: [Kind; 21] = [
+static KINDS: [Kind; 22] = [
     kind(
         "Slack webhook",
         &["hooks.slack"],
@@ -126,6 +128,11 @@ static KINDS: [Kind; 21] = [
         &["_v1_"],
         r"\bdo[opr]_v1_[a-f0-9]{64}\b",
     ),
+    kind(
+        "Docker token",
+        &["dckr_"],
+        r"\bdckr_(?:pat|oat)_[A-Za-z0-9_-]{20,}",
+    ),
     kind("private key", &["PRIVATE KEY"], PRIVATE_KEY),
     kind(
         "signed JWT",
@@ -177,62 +184,141 @@ pub fn kinds_in(text: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// One credential-shaped value per kind, in the order of the table.
+/// Credential-shaped values: at least one for every prefix a kind recognises.
 ///
 /// Assembled here rather than written out: a literal in the source is what
 /// secret scanners refuse a push for, and they are right to.
 #[cfg(test)]
 pub(crate) fn samples() -> Vec<(&'static str, String)> {
-    let letters = |count: usize| "aB3dE6gH9k".chars().cycle().take(count).collect::<String>();
-    let hex = |count: usize| "0a1b2c3d4e".chars().cycle().take(count).collect::<String>();
-    let capitals = |count: usize| "AB2CD3EF4G".chars().cycle().take(count).collect::<String>();
-    let values = [
+    let run = |of: &str, count: usize| of.chars().cycle().take(count).collect::<String>();
+    let letters = |count| run("aB3dE6gH9k", count);
+    let digits = |count| run("1234567890", count);
+    let after = |kind: &'static str, prefixes: &[&str], length: usize| {
+        prefixes
+            .iter()
+            .map(|prefix| (kind, format!("{prefix}{}", letters(length))))
+            .collect::<Vec<_>>()
+    };
+    let key_line = letters(64);
+    let jwt_part = |count| format!("ey{}{}", "J", letters(count));
+    let mut all = Vec::new();
+    all.extend(after(
+        "Slack webhook",
+        &[
+            "https://hooks.slack.com/services/T0AB/B0CD/",
+            "https://hooks.slack.com/workflows/T0AB/A0CD/1/",
+            "https://hooks.slack.com/triggers/T0AB/1/",
+            "https://hooks.slack-gov.com/services/T0AB/B0CD/",
+            "hooks.slack.com/services/T0AB/B0CD/",
+        ],
+        24,
+    ));
+    for host in [
+        "discord.com/api",
+        "discordapp.com/api",
+        "ptb.discord.com/api/v10",
+    ] {
+        all.push((
+            "Discord webhook",
+            format!("https://{host}/webhooks/{}/{}", digits(18), letters(60)),
+        ));
+    }
+    all.extend(after(
+        "Teams webhook",
+        &["https://acme.webhook.office.com/webhookb2/"],
+        60,
+    ));
+    for letter in ["a", "b", "e", "o", "p", "r", "s"] {
+        all.push((
+            "Slack token",
+            format!("xox{letter}-{}-{}", digits(12), letters(24)),
+        ));
+    }
+    all.extend(after("Slack token", &["xapp-1-"], 40));
+    all.extend(after(
+        "GitHub token",
+        &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"],
+        36,
+    ));
+    all.extend(after("GitHub token", &["github_pat_"], 82));
+    all.extend(after("GitLab token", &["glpat-"], 20));
+    for prefix in ["AKIA", "ASIA"] {
+        all.push((
+            "AWS access key",
+            format!("{prefix}{}", run("AB2CD3EF4G", 16)),
+        ));
+    }
+    all.extend(after(
+        "Google credential",
+        &["AIza", "GOCSPX-", "ya29."],
+        35,
+    ));
+    all.extend(after(
+        "Anthropic key",
+        &["sk-ant-api03-", "sk-ant-oat01-"],
+        60,
+    ));
+    all.extend(after(
+        "OpenAI key",
+        &["sk-proj-", "sk-svcacct-", "sk-admin-"],
+        60,
+    ));
+    all.push((
+        "OpenAI key",
+        format!("sk-{}T3Blbk{}{}", letters(20), "FJ", letters(20)),
+    ));
+    all.extend(after("Stripe key", &["sk_live_", "rk_live_", "whsec_"], 32));
+    all.extend(after("npm token", &["npm_"], 36));
+    all.extend(after("PyPI token", &["pypi-AgE"], 80));
+    all.extend(after("Hugging Face token", &["hf_"], 34));
+    all.push((
+        "SendGrid key",
+        format!("SG.{}.{}", letters(22), letters(43)),
+    ));
+    all.extend(after("Linear key", &["lin_api_", "lin_oauth_"], 40));
+    all.extend(after("Figma token", &["figd_"], 40));
+    all.push((
+        "Telegram bot token",
+        format!("{}:AA{}", digits(10), letters(33)),
+    ));
+    for letter in ["p", "o", "r"] {
+        all.push((
+            "DigitalOcean token",
+            format!("do{letter}_v1_{}", run("0a1b2c3d4e", 64)),
+        ));
+    }
+    all.extend(after("Docker token", &["dckr_pat_", "dckr_oat_"], 27));
+    for of in ["", "RSA ", "ENCRYPTED ", "OPENSSH "] {
+        all.push((
+            "private key",
+            format!(
+                "-----BEGIN {of}{k}-----\n{key_line}\n{key_line}\nAb3=\n-----END {of}{k}-----",
+                k = "PRIVATE KEY"
+            ),
+        ));
+    }
+    all.push((
+        "private key",
         format!(
-            "https://hooks.slack{}/services/T0AB/B0CD/{}",
-            ".com",
-            letters(24)
+            "-----BEGIN PGP {k} BLOCK-----\n\n{key_line}\n{key_line}\nAb3=\n=x9Zk\n-----END PGP {k} BLOCK-----",
+            k = "PRIVATE KEY"
         ),
-        format!(
-            "https://discord{}/api/webhooks/{}/{}",
-            ".com",
-            "1".repeat(18),
-            letters(60)
-        ),
-        format!(
-            "https://acme.webhook{}/webhookb2/{}",
-            ".office.com",
-            letters(60)
-        ),
-        format!("xox{}-{}-{}", "b", "1".repeat(12), letters(24)),
-        format!("gh{}_{}", "p", letters(36)),
-        format!("gl{}-{}", "pat", letters(20)),
-        format!("AK{}{}", "IA", capitals(16)),
-        format!("AI{}{}", "za", letters(35)),
-        format!("sk-{}-api03-{}", "ant", letters(60)),
-        format!("sk-{}-{}", "proj", letters(60)),
-        format!("sk_{}_{}", "live", letters(24)),
-        format!("np{}_{}", "m", letters(36)),
-        format!("py{}-AgE{}", "pi", letters(80)),
-        format!("h{}_{}", "f", letters(34)),
-        format!("S{}.{}.{}", "G", letters(22), letters(43)),
-        format!("lin_{}_{}", "api", letters(40)),
-        format!("fig{}_{}", "d", letters(40)),
-        format!("{}:A{}{}", "1".repeat(10), "A", letters(33)),
-        format!("do{}_v1_{}", "p", hex(64)),
-        format!(
-            "-----BEGIN RSA {k}-----\n{line}\n{line}\n{short}\n-----END RSA {k}-----",
-            k = "PRIVATE KEY",
-            line = letters(64),
-            short = letters(12)
-        ),
-        format!(
-            "ey{}.ey{}.{}",
-            letters(20).replacen('a', "J", 1),
-            letters(30).replacen('a', "J", 1),
-            letters(43)
-        ),
-    ];
-    KINDS.iter().map(|kind| kind.name).zip(values).collect()
+    ));
+    all.push((
+        "signed JWT",
+        format!("{}.{}.{}", jwt_part(20), jwt_part(30), letters(43)),
+    ));
+    all
+}
+
+/// One value of the kind called `name`.
+#[cfg(test)]
+pub(crate) fn sample(name: &str) -> String {
+    samples()
+        .into_iter()
+        .find(|(kind, _)| *kind == name)
+        .expect("a sample of every kind")
+        .1
 }
 
 #[cfg(test)]
@@ -241,11 +327,9 @@ mod tests {
 
     #[test]
     fn every_kind_is_taken_out_and_the_words_around_it_stay() {
-        let samples = samples();
-        assert_eq!(samples.len(), KINDS.len(), "a kind has no sample");
-        for (name, value) in samples {
+        for (name, value) in samples() {
             let text = format!("alerts go to {value} since March, `{value}`.");
-            assert_eq!(kinds_in(&text), [name], "{name}");
+            assert_eq!(kinds_in(&text), [name], "{value}");
             let kept = redact(&text);
             assert_eq!(
                 kept,
@@ -278,7 +362,7 @@ mod tests {
     }
 
     /// A key pasted from a cut log is still a key, and so is one on a single
-    /// line of a JSON file with its breaks escaped.
+    /// line of a JSON file, or of JSON inside JSON, with its breaks escaped.
     #[test]
     fn a_private_key_is_taken_out_cut_or_escaped_and_nothing_after_it_is() {
         let line = "aB3dE6gH9k".repeat(7)[..64].to_owned();
@@ -287,25 +371,44 @@ mod tests {
             redact(&format!("{header}\n{line}\n{line}\nthen the log stops")),
             "[REDACTED: private key]\nthen the log stops"
         );
-        assert_eq!(
-            redact(&format!(
-                r#""key": "{header}\n{line}\nAb==\n-----END PRIVATE KEY-----\n", "id": 7"#
-            )),
-            r#""key": "[REDACTED: private key]\n", "id": 7"#
-        );
+        for br in [r"\n", r"\\n", r"\r\n", r"\\\\n"] {
+            assert_eq!(
+                redact(&format!(
+                    "key: {header}{br}{line}{br}{line}{br}Ab=={br}-----END PRIVATE KEY-----{br}, id: 7"
+                )),
+                format!("key: [REDACTED: private key]{br}, id: 7"),
+                "breaks written as {br}"
+            );
+        }
     }
 
-    /// Every sample is found only because one of its kind's anchors is in it;
-    /// an anchor no match contains would switch a kind off in silence.
+    /// Every anchor is there for a prefix the pattern accepts, and every match
+    /// contains one. An anchor that is missing or misspelled switches part of a
+    /// kind off and nothing else would say so.
     #[test]
-    fn every_match_contains_an_anchor_of_its_kind() {
-        for (kind, (name, value)) in KINDS.iter().zip(samples()) {
+    fn every_anchor_has_a_sample_and_every_sample_an_anchor() {
+        let samples = samples();
+        for kind in &KINDS {
             let pattern = Regex::new(kind.pattern).expect("credential regex is valid");
-            let found = pattern.find(&value).expect(name).as_str();
-            assert!(
-                kind.anchors.iter().any(|anchor| found.contains(anchor)),
-                "{name}"
-            );
+            let found: Vec<String> = samples
+                .iter()
+                .filter(|(name, _)| *name == kind.name)
+                .map(|(name, value)| pattern.find(value).expect(name).as_str().to_owned())
+                .collect();
+            for value in &found {
+                assert!(
+                    kind.anchors.iter().any(|anchor| value.contains(anchor)),
+                    "{} has no anchor for {value}",
+                    kind.name
+                );
+            }
+            for anchor in kind.anchors {
+                assert!(
+                    found.iter().any(|value| value.contains(anchor)),
+                    "{} has no sample with {anchor}",
+                    kind.name
+                );
+            }
         }
     }
 }

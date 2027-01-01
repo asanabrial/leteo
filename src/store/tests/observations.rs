@@ -14,7 +14,7 @@ fn a_replicated_memory_is_held_to_the_same_rules_as_one_typed_here() {
     // A peer sends the fields the way a peer has them: uppercase project,
     // a topic key with spaces, a private tag, and a body past the cap.
     let long = "x".repeat(store.config.max_observation_length + 500);
-    let (_, credential) = crate::memory::secrets::samples().remove(0);
+    let credential = crate::memory::secrets::sample("Slack webhook");
     let mutation = SyncMutation {
         seq: 9,
         target_key: "cloud".to_owned(),

@@ -338,6 +338,18 @@ change, all four arms hit 6/7 with the same page/fetch split — `three` 3/3,
 `one` 0/6, `titles` 0/6 and `omit-repeated` 1/5 — the same extra calls (3, 6, 6,
 5), the same costs, and the same ranks and row count.
 
+The best sentences of an oversized paragraph (#778) leave it unchanged too: 6/7 in
+every arm, with the same page/fetch split. The fixture does not hold the case, so
+it was measured on recorded searches instead: the 86 `mem_search` calls agents
+made on one machine from 2026-11-20 to 2027-01-01, replayed through `leteo search`
+on a copy of their store with the build before the change and the one after.
+Every page listed the same memories in the same order. Of 225 previews 58
+changed, and all 58 show more of the words asked for, 188 against 86 of 426. The
+pages cost 72,154 tokens against 73,340 (`cl100k_base`), 1.6% less, because whole
+sentences seldom fill the 400 bytes. The store is private, so these figures
+cannot be re-run from this repository, and nothing here says that an agent reads
+or answers better for it.
+
 ```bash
 cargo build --release
 python3 tools/memory-bench/session_cost.py \

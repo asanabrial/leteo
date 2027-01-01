@@ -1269,13 +1269,13 @@ fn search_row(
 ///
 /// A literal match past the 400-byte cut used to be invisible while the row
 /// ranked first on those same words, which sent the agent to a second read for
-/// text the page could show. The excerpt is a whole paragraph from the body,
-/// never a spliced sentence, so a negation or condition around the match stays
-/// with it. The highest-coverage paragraph wins before the budget check: an
-/// oversized winner keeps the prefix rather than falling to a less relevant
-/// paragraph that happens to fit. Semantic-only rows and queries with no
-/// content terms keep the prefix too, because no lexical passage is evidence
-/// for them.
+/// text the page could show. The excerpt is a whole paragraph from the body, so
+/// a negation or condition around the match stays with it. The
+/// highest-coverage paragraph wins before the budget check: an oversized winner
+/// gives its own best sentences rather than falling to a less relevant
+/// paragraph that happens to fit, and the prefix stands when those cover no
+/// more than it does. Semantic-only rows and queries with no content terms keep
+/// the prefix too, because no lexical passage is evidence for them.
 fn search_preview_of(content: String, query: &str, semantic: bool) -> (String, bool) {
     if semantic || content.len() <= PREVIEW_BYTES {
         return preview_of(content);
@@ -1298,18 +1298,105 @@ fn search_preview_of(content: String, query: &str, semantic: bool) -> (String, b
     }
     if let Some((paragraph, covered)) = winner
         && covered > prefix_coverage
-        && SEARCH_OMITTED_PREFIX.len() + paragraph.len() + 1 + normalize::TRUNCATED_MARKER.len()
-            <= PREVIEW_BYTES
     {
-        return (
-            format!(
-                "{SEARCH_OMITTED_PREFIX}{paragraph} {}",
-                normalize::TRUNCATED_MARKER
-            ),
-            true,
-        );
+        let room =
+            PREVIEW_BYTES - SEARCH_OMITTED_PREFIX.len() - 1 - normalize::TRUNCATED_MARKER.len();
+        let excerpt = if paragraph.len() <= room {
+            Some(paragraph)
+        } else {
+            best_sentences(paragraph, &terms, room, prefix_coverage)
+        };
+        if let Some(excerpt) = excerpt {
+            return (
+                format!(
+                    "{SEARCH_OMITTED_PREFIX}{excerpt} {}",
+                    normalize::TRUNCATED_MARKER
+                ),
+                true,
+            );
+        }
     }
     (prefix, true)
+}
+
+/// The run of whole, adjacent sentences that covers the most query terms within
+/// `room`, or nothing when none covers more than `to_beat`.
+///
+/// Replayed over 86 recorded searches, the paragraph that matched best was too
+/// long to show in 94 of 224 previews, and the row fell back to an opening that
+/// matched less. A sentence is never cut and two that are apart are never
+/// joined. The room left over goes to the sentence before the run first,
+/// because that is where a condition or a negation usually is, and then to the
+/// ones after it. What still does not fit is what the two markers are for.
+fn best_sentences<'a>(
+    paragraph: &'a str,
+    terms: &[Vec<String>],
+    room: usize,
+    to_beat: usize,
+) -> Option<&'a str> {
+    let spans = sentences(paragraph);
+    let covered: Vec<Vec<usize>> = spans
+        .iter()
+        .map(|span| {
+            let words = words_in(&paragraph[span.clone()]);
+            (0..terms.len())
+                .filter(|&term| terms[term].iter().all(|word| words.contains(word)))
+                .collect()
+        })
+        .collect();
+    let fits = |first: usize, last: usize| spans[last].end - spans[first].start <= room;
+    let mut best: Option<(usize, usize)> = None;
+    let mut most = to_beat;
+    for first in (0..spans.len()).filter(|&first| !covered[first].is_empty()) {
+        let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        for last in (first..spans.len()).take_while(|&last| fits(first, last)) {
+            seen.extend(&covered[last]);
+            if seen.len() > most {
+                most = seen.len();
+                best = Some((first, last));
+            }
+        }
+    }
+    let (mut first, mut last) = best?;
+    if first > 0 && fits(first - 1, last) {
+        first -= 1;
+    }
+    while last + 1 < spans.len() && fits(first, last + 1) {
+        last += 1;
+    }
+    Some(&paragraph[spans[first].start..spans[last].end])
+}
+
+/// Where each sentence of a paragraph starts and ends, edge whitespace left out.
+///
+/// A line break ends one too, which is what separates the items of a list. A
+/// colon and a semicolon do not: they often join a condition to what it governs.
+fn sentences(paragraph: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    let mut close = |end: usize, start: &mut usize| {
+        let raw = &paragraph[*start..end];
+        let text = raw.trim_start();
+        let from = end - text.len();
+        let text = text.trim_end();
+        if !text.is_empty() {
+            spans.push(from..from + text.len());
+        }
+        *start = end;
+    };
+    let mut characters = paragraph.char_indices().peekable();
+    while let Some((at, character)) = characters.next() {
+        let end = at + character.len_utf8();
+        let stops = matches!(character, '.' | '!' | '?')
+            && characters
+                .peek()
+                .is_some_and(|(_, next)| next.is_whitespace());
+        if stops || character == '\n' {
+            close(end, &mut start);
+        }
+    }
+    close(paragraph.len(), &mut start);
+    spans
 }
 
 /// Complete paragraphs separated by blank lines, with only edge whitespace

@@ -31,6 +31,11 @@ All notable changes to Leteo are documented in this file.
   webhook an agent had saved eight months before. Over that store's 24,679
   texts it redacts two, both credentials, and a prompt hook takes as long as it
   did. Passwords with no shape of their own are not recognised (#811).
+- **`leteo doctor` finds the credentials already stored, and `--repair` redacts
+  them.** In live and deleted memories, earlier versions, prompts, summaries,
+  judgments and the replication journal; the report names the kinds and the
+  memories and never a value. The indexes are rebuilt and the file is rewritten,
+  because the old bytes outlive the row in both (#812).
 
 ### Fixed
 

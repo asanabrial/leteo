@@ -936,6 +936,70 @@ pub struct StoredHarnessPrompts {
     pub bytes: i64,
 }
 
+/// The credentials a store holds from before writes redacted them.
+///
+/// Kinds and places, and never a value: this is printed by `doctor`, and what a
+/// command prints is kept in places nobody cleans.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredCredentials {
+    /// Texts, rather than memories: a prompt or a summary can hold one too.
+    pub texts: i64,
+    /// How many of those texts hold each kind.
+    pub kinds: std::collections::BTreeMap<String, i64>,
+    /// The memories among them, deleted ones included, by the id to open.
+    pub memories: Vec<i64>,
+    /// Why the old bytes may still be in the database file although the rows
+    /// were redacted. Absent once the file has been rewritten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_in_file: Option<String>,
+}
+
+impl StoredCredentials {
+    /// The one sentence for a file that still has to be rewritten, which the
+    /// check and the failed repair both print.
+    pub fn rewrite_owed(&self) -> Option<String> {
+        self.left_in_file.as_ref().map(|reason| {
+            format!(
+                "credentials were redacted and their old bytes may still be in the database \
+                 file: {reason}; close what is using the store and run `leteo doctor --repair` \
+                 again"
+            )
+        })
+    }
+
+    pub fn describe(&self) -> String {
+        if let (0, Some(owed)) = (self.texts, self.rewrite_owed()) {
+            return owed;
+        }
+        let kinds = self
+            .kinds
+            .iter()
+            .map(|(kind, texts)| format!("{kind}: {texts}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let shown = crate::citations::EXAMPLE_IDS;
+        let mut memories = self
+            .memories
+            .iter()
+            .take(shown)
+            .map(|id| format!("#{id}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if let Some(more) = self.memories.len().checked_sub(shown).filter(|n| *n > 0) {
+            memories.push_str(&format!(" and {more} more"));
+        }
+        if !memories.is_empty() {
+            memories = format!(", in memories {memories}");
+        }
+        format!(
+            "{} stored text(s) hold a credential ({kinds}){memories}; revoke it where it was \
+             issued, because backups, exports and synchronised copies may have it too, and \
+             `leteo doctor --repair` redacts it here",
+            self.texts
+        )
+    }
+}
+
 // No `Eq`: a relation carries a confidence, and a float has no total equality.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ExportData {
@@ -1363,6 +1427,7 @@ impl DoctorCheck {
         "busy_timeout",
         "orphan_versions",
         "stored_harness_prompts",
+        "stored_credentials",
         "hook_spool",
         Self::STALE_CITATIONS,
     ];

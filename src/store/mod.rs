@@ -1672,6 +1672,8 @@ pub(crate) mod semantic_stage;
 mod replication;
 pub use replication::{PROJECT_SYNC_CURRENT, PROJECT_SYNC_PENDING, PROJECT_SYNC_REFUSED};
 
+mod credentials;
+
 mod diagnostics;
 pub(crate) use diagnostics::checkout_of;
 pub use diagnostics::report_without_store;

@@ -15,12 +15,11 @@ The plugin carries configuration, not the binary. Install `leteo` first —
 [main README](../../README.md#install) — because every hook here and the MCP
 entry itself invoke `leteo` from `PATH`.
 
-**In Codex this bundle is the only route to the hooks.** `leteo setup codex`
-registers the MCP server and nothing else, which leaves Codex holding the tools
-with nothing telling it when to reach for them — measured, that shape saved
-nothing across eight tasks. The MCP entry is the same either way, so running
-`setup` as well is redundant rather than harmful here; on Claude Code, where
-both routes install hooks, doing both registers every event twice.
+**Use this bundle or `leteo setup codex --hooks`, not both.** Each registers the
+same five hooks, and with the two every event runs twice. `leteo setup codex`
+without `--hooks` registers the MCP server and nothing else, which leaves Codex
+holding the tools with nothing telling it when to reach for them — measured, that
+shape saved nothing across eight tasks.
 
 **Codex gates hooks behind trust.** Observed on Codex 0.146.0: a hook config is
 `Untrusted` until the directory is trusted, and an untrusted hook does not fire

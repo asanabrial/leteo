@@ -17,9 +17,9 @@ The runs at the top of `tokens.py` are copied from
 [`docs/does-memory-save-tokens.md`](../../docs/does-memory-save-tokens.md),
 section *"Three engines through their own tools"*. There each row is sorted; here
 the runs keep the order they were made in, so a run sits beside its grade. They
-are the only place the figure states them: how many were right, the tokens
-per right answer, the order of the lanes, the note and the whole description are
-computed from those lists.
+are the only place the figure states them: how many were right, both averages, the
+cost of each question and its star, the order of the lanes, the note and the whole
+description are computed from those lists.
 
 What is still literal: the title, the names of the four questions, the versions,
 the geometry, and the sentence about the November round, which is not in the
@@ -28,7 +28,8 @@ file to compute from.
 ## What the check covers, and what it does not
 
 `check()` refuses to write when an arm does not have four questions of three
-graded runs, when an arm has no right answer to divide by, when a bar does not fit the axis, and when an engine is wrong on
+graded runs, when an arm has no right answer to divide by, when a bar does not fit the axis, when
+no arm is right every time on a question, so none can have its star, and when an engine is wrong on
 any question but the hard one, because the note says none is. It does not know
 whether a run or a grade was copied correctly from the article.
 
@@ -62,11 +63,17 @@ what `tokens.py` would generate, and the guard reads the light one alone.
 
 ## Choices that are not decoration
 
-**Right answers first.** The November figure led with tokens, and put `3 of 3
-right` in small type under each name. The article's own conclusion is the other
-way round, and a token chart rewards the arm that gives up soonest. So a right
-run is a filled dot, a wrong one is a cross and not a paler dot, and the bar
-charges every run to the answers that came out right.
+**Right answers, then two averages.** The November figure led with tokens, and
+the one after it drew only the tokens per right answer. Each hid something: the
+first rewards the arm that gives up soonest, and the second never showed what a
+question costs. So the upper half has how many runs were right beside both.
+
+**Every question, with the cheapest marked whichever it is.** Leteo is cheapest in
+two of the four. The star goes to the arm that spent least among those right in
+all three runs, and a bar is hollow when the arm was not.
+
+**Each question has its own scale.** They differ by more than ten times, and the
+comparison is between engines on one question. The figure says so.
 
 **The note is part of the figure.** The lead in right answers comes from one
 question, and it says so, with the figures without that question.

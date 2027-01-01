@@ -1070,7 +1070,7 @@ impl LeteoMcpServer {
         let stored_bytes = session.summary.as_deref().map_or(0, str::len);
         Ok(Json(SessionEndOutput {
             id: session.id,
-            ended_at: session.ended_at,
+            ended_at: session.ended_at.as_deref().map(crate::mcp::output::sent_at),
             storage_truncation: crate::mcp::output::storage_truncation(summary_cut, stored_bytes),
             hint: crate::mcp::output::invisible_characters_hint(invisible),
         }))

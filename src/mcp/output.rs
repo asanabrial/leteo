@@ -232,7 +232,7 @@ impl WrittenMemory {
     pub(super) fn new(value: Observation, caveats: Vec<crate::memory::model::Caveat>) -> Self {
         Self {
             project: value.project.clone(),
-            review_after: value.review_after.clone(),
+            review_after: value.review_after.as_deref().map(sent_at),
             memory: value.into(),
             caveats: caveats.into_iter().map(Into::into).collect(),
         }
@@ -566,6 +566,17 @@ impl TimelineEntryOutput {
     }
 }
 
+/// A stored instant as a reply sends it: to the minute.
+///
+/// The opening block and two fields here already cut the seconds, and every
+/// other reply still paid for them: about 26 tokens a search, over 59 recorded
+/// ones. Only a reply is cut. What decides whether `updated_at` is worth
+/// sending compares the stored values, so a memory revised within the minute it
+/// was written still says so.
+pub(super) fn sent_at(stored: &str) -> String {
+    normalize::to_the_minute(stored).to_owned()
+}
+
 impl From<TimelineEntry> for TimelineEntryOutput {
     fn from(value: TimelineEntry) -> Self {
         Self {
@@ -580,10 +591,14 @@ impl From<TimelineEntry> for TimelineEntryOutput {
             topic_key: value.topic_key,
             revision_count: value.revision_count,
             duplicate_count: value.duplicate_count,
-            last_seen_at: value.last_seen_at.filter(|seen| *seen != value.created_at),
-            updated_at: Some(value.updated_at).filter(|updated| *updated != value.created_at),
-            created_at: value.created_at,
-            deleted_at: value.deleted_at,
+            last_seen_at: value
+                .last_seen_at
+                .filter(|seen| *seen != value.created_at)
+                .as_deref()
+                .map(sent_at),
+            updated_at: (value.updated_at != value.created_at).then(|| sent_at(&value.updated_at)),
+            created_at: sent_at(&value.created_at),
+            deleted_at: value.deleted_at.as_deref().map(sent_at),
             is_focus: value.is_focus,
             content_truncated: false,
             caveats: Vec::new(),
@@ -921,7 +936,7 @@ impl From<crate::memory::model::ProjectStats> for ProjectStatsOutput {
             observation_count: value.observation_count,
             session_count: value.session_count,
             prompt_count: value.prompt_count,
-            last_activity: value.last_activity,
+            last_activity: value.last_activity.as_deref().map(sent_at),
             directories: value.directories,
         }
     }
@@ -1787,7 +1802,7 @@ impl From<ObservationVersion> for ObservationVersionOutput {
             revision: value.revision,
             title: value.title,
             content: value.content,
-            replaced_at: value.replaced_at,
+            replaced_at: sent_at(&value.replaced_at),
         }
     }
 }
@@ -1982,7 +1997,7 @@ impl From<Prompt> for PromptLineOutput {
             content: normalize::truncate_content(value.content, PREVIEW_BYTES),
             // To the minute, as the markdown block prints it: the seconds are
             // bytes on every prompt and nothing an agent acts on.
-            created_at: normalize::to_the_minute(&value.created_at).to_owned(),
+            created_at: sent_at(&value.created_at),
         }
     }
 }
@@ -2147,8 +2162,8 @@ impl From<SessionSummary> for SessionSummaryOutput {
         Self {
             id: value.id,
             project: value.project,
-            last_activity: normalize::to_the_minute(&value.last_activity).to_owned(),
-            ended_at: value.ended_at,
+            last_activity: sent_at(&value.last_activity),
+            ended_at: value.ended_at.as_deref().map(sent_at),
             // Cut like every other preview this surface sends, and for the
             // same reason its sibling above is.
             //
@@ -2301,14 +2316,18 @@ impl From<Observation> for ObservationOutput {
             // times. Only what says something new is sent: 1,520 bytes of a
             // 22,620-byte context were `updated_at` and `last_seen_at`
             // repeating `created_at`.
-            last_seen_at: value.last_seen_at.filter(|seen| *seen != value.created_at),
-            review_after: value.review_after,
+            last_seen_at: value
+                .last_seen_at
+                .filter(|seen| *seen != value.created_at)
+                .as_deref()
+                .map(sent_at),
+            review_after: value.review_after.as_deref().map(sent_at),
             prompt_sync_id: value.prompt_sync_id,
             state,
             pinned: value.pinned,
-            updated_at: Some(value.updated_at).filter(|updated| *updated != value.created_at),
-            created_at: value.created_at,
-            deleted_at: value.deleted_at,
+            updated_at: (value.updated_at != value.created_at).then(|| sent_at(&value.updated_at)),
+            created_at: sent_at(&value.created_at),
+            deleted_at: value.deleted_at.as_deref().map(sent_at),
             content_truncated: false,
             // Filled by the caller that has them, because fetching them per
             // memory would be one query per row: the context asks for all of
@@ -2357,7 +2376,7 @@ impl From<Prompt> for PromptOutput {
             id: value.id,
             session_id: value.session_id,
             project: Some(value.project).filter(|project| !project.is_empty()),
-            created_at: value.created_at,
+            created_at: sent_at(&value.created_at),
         }
     }
 }
@@ -2421,8 +2440,8 @@ impl From<Session> for SessionOutput {
             id: value.id,
             project: value.project,
             directory: value.directory,
-            started_at: value.started_at,
-            ended_at: value.ended_at,
+            started_at: sent_at(&value.started_at),
+            ended_at: value.ended_at.as_deref().map(sent_at),
         }
     }
 }
@@ -2477,7 +2496,7 @@ impl From<crate::memory::model::ProjectStats> for ProjectStatOutput {
             observation_count: value.observation_count,
             session_count: value.session_count,
             prompt_count: value.prompt_count,
-            last_activity: value.last_activity,
+            last_activity: value.last_activity.as_deref().map(sent_at),
         }
     }
 }

@@ -1298,6 +1298,107 @@ fn a_semantic_search_row_keeps_the_prefix_preview() {
     assert_eq!(row["semantic"], json!(true));
 }
 
+/// Every timestamp in a reply, by the path that reaches it.
+fn timestamps(value: &serde_json::Value, path: &str, found: &mut Vec<(String, String)>) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                timestamps(field, &format!("{path}.{name}"), found);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                timestamps(item, path, found);
+            }
+        }
+        serde_json::Value::String(text)
+            if path.ends_with("_at") || path.ends_with("_after") || path.ends_with("_activity") =>
+        {
+            found.push((path.to_owned(), text.clone()));
+        }
+        _ => {}
+    }
+}
+
+/// No reply spells a second, and a memory touched within its minute says so.
+///
+/// The opening block cut them long ago and its siblings here did not, so the
+/// same instant arrived in two spellings and the longer one was paid for on
+/// every row of every search.
+#[test]
+fn every_reply_sends_its_timestamps_to_the_minute() {
+    let (_temp, server) = test_server(McpOptions {
+        default_project: Some("leteo".to_owned()),
+        ..McpOptions::default()
+    });
+    let mut replies: Vec<(&str, serde_json::Value)> = Vec::new();
+    macro_rules! ask {
+        ($name:ident, $arguments:tt) => {{
+            let reply = server
+                .$name(Parameters(
+                    serde_json::from_value(json!($arguments)).unwrap(),
+                ))
+                .unwrap()
+                .0;
+            let reply = serde_json::to_value(reply).unwrap();
+            replies.push((stringify!($name), reply.clone()));
+            reply
+        }};
+    }
+
+    ask!(mem_session_start, { "id": "minutes", "project": "leteo", "directory": "C:/repo" });
+    ask!(mem_save_prompt, { "session_id": "minutes", "content": "why the collector stalls" });
+    let saved = ask!(mem_save, {
+        "session_id": "minutes", "title": "Zarandajas of the collector",
+        "content": "The first body.", "type": "decision",
+    });
+    let id = saved["observation"]["id"]
+        .as_i64()
+        .expect("the id of the save");
+    ask!(mem_update, { "id": id, "expected_project": "leteo", "content": "The second body." });
+    server
+        .lock_store()
+        .unwrap()
+        .connection()
+        .execute(
+            "UPDATE observations
+                SET created_at = '2026-12-14 00:12:24', updated_at = '2026-12-14 00:12:51',
+                    last_seen_at = '2026-12-14 00:12:59', review_after = '2027-06-14 00:12:24'
+              WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+
+    let found = ask!(mem_search, { "query": "zarandajas" });
+    let fetched = ask!(mem_get_observation, { "id": id, "include_history": true });
+    ask!(mem_timeline, { "observation_id": id });
+    ask!(mem_context, {});
+    ask!(mem_review, { "action": "mark_reviewed", "expected_project": "leteo", "observation_id": id });
+    ask!(mem_session_end, { "id": "minutes", "summary": "What the collector was for" });
+
+    for row in [&found["results"][0], &fetched["observation"]] {
+        assert_eq!(row["created_at"], "2026-12-14 00:12", "{row}");
+        assert_eq!(
+            row["updated_at"], "2026-12-14 00:12",
+            "a revision within the minute is still said: {row}"
+        );
+        assert_eq!(row["last_seen_at"], "2026-12-14 00:12", "{row}");
+        assert_eq!(row["review_after"], "2027-06-14 00:12", "{row}");
+    }
+
+    for (tool, reply) in &replies {
+        let mut found = Vec::new();
+        timestamps(reply, tool, &mut found);
+        assert!(
+            !found.is_empty() || matches!(*tool, "mem_save" | "mem_update"),
+            "{tool} sends a timestamp: {reply}"
+        );
+        for (path, sent) in found {
+            assert_eq!(sent.len(), 16, "{path} is {sent:?}");
+        }
+    }
+}
+
 /// The preview of a body whose opening is unrelated and whose second paragraph
 /// is `paragraph`, without its two markers.
 fn excerpt_of(paragraph: &str, query: &str) -> Option<String> {
@@ -1352,6 +1453,21 @@ fn an_oversized_winning_paragraph_shows_its_best_sentences() {
     assert!(
         listed.contains("- latecache drena duplicados\n- otra cosa"),
         "{listed:?}"
+    );
+
+    // The sentence before leaves no room for the second of the pair, so a run
+    // of one sentence would show that context and lose half the question.
+    let first = "El latecache se vacía por completo cada noche antes de la copia de seguridad.";
+    let second = "Después se eliminan los duplicados que hayan quedado en la tabla de trabajo.";
+    let roomy = format!("{}.", "contexto previo ".repeat(16).trim_end());
+    let pair = excerpt_of(
+        &format!("{long}{roomy} {first} {second} {long}"),
+        "latecache duplicados",
+    )
+    .expect("the two sentences that matched");
+    assert!(
+        pair.contains(&format!("{first} {second}")),
+        "one word in each of two adjacent sentences: {pair:?}"
     );
 
     let split = excerpt_of(

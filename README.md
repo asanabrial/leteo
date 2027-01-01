@@ -676,10 +676,11 @@ memory keeps its other words and says what was there, as in
 
 A password with no such shape is not recognised, `password=…` and
 `user:password@host` included, so wrap those in `<private>`. And this acts on
-what is being written. A credential stored by an earlier version stays, in the
-history of a memory you edit and in one you delete, until
-`leteo delete observation <id> --hard` removes that memory for good. Revoke the
-credential either way.
+what is being written. For what an earlier version stored, `leteo doctor` says how
+many texts hold a credential and in which memories, and `leteo doctor --repair`
+redacts them everywhere in the store, its history and deleted memories included.
+It cannot reach your backups, your exports or a synchronised copy, so revoke the
+credential as well.
 
 ## Cloud
 

@@ -1976,6 +1976,61 @@ fn doctor_repairs_the_prompts_older_builds_stored_from_harness_messages() {
     assert_eq!(repaired["healthy"], json!(true));
 }
 
+/// A credential stored before writes redacted them is named by kind, removed by
+/// `--repair`, and printed by neither.
+#[test]
+fn doctor_repairs_a_stored_credential_without_printing_it() {
+    let temp = tempfile::tempdir().expect("create CLI test directory");
+    let database = temp.path().join("leteo-stored-credential.db");
+    run_json(
+        leteo(&database)
+            .arg("session-start")
+            .arg("credential-session")
+            .arg("--project")
+            .arg("leteo")
+            .arg("--directory")
+            .arg(temp.path()),
+    );
+    run_json(
+        leteo(&database)
+            .arg("prompt")
+            .arg("how do we deploy?")
+            .arg("--session")
+            .arg("credential-session"),
+    );
+    // Assembled, so that no scanner takes this file for one that leaks.
+    let value = format!("gh{}_{}", "p", "aB3dE6gH9k".repeat(4));
+    rusqlite::Connection::open(&database)
+        .expect("open the fixture")
+        .execute("UPDATE prompts SET content = ?1", [&value])
+        .expect("store the value as an older build did");
+
+    let check = |repair: bool| {
+        let mut command = leteo(&database);
+        command
+            .arg("doctor")
+            .arg("--check")
+            .arg("stored_credentials");
+        if repair {
+            command.arg("--repair");
+        }
+        let report = run_json(&mut command);
+        assert!(!report.to_string().contains(&value), "{report}");
+        report
+    };
+    let found = check(false);
+    assert_eq!(found["checks"][0]["ok"], json!(false));
+    assert_eq!(found["healthy"], json!(true), "the store works");
+
+    let repaired = check(true);
+    assert_eq!(repaired["redacted_credentials"]["texts"], json!(1));
+    assert_eq!(
+        repaired["redacted_credentials"]["kinds"]["GitHub token"],
+        json!(1)
+    );
+    assert_eq!(repaired["checks"][0]["ok"], json!(true));
+}
+
 /// A hook answers even when the store cannot be opened at all.
 ///
 /// The hook module says it plainly — a malformed payload or a store problem

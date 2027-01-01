@@ -4,6 +4,7 @@ use super::*;
 use tempfile::TempDir;
 
 mod consolidate;
+mod credentials;
 mod diagnostics;
 mod observations;
 mod projects;

@@ -1533,6 +1533,25 @@ fn doctor_report(
             repair_failed.push(format!("removing stored harness prompts: {error}"));
             None
         });
+    // Before the vectors, which are then taken of the text that stays.
+    let redacted_credentials = repairs
+        .credentials
+        .then(|| store.redact_stored_credentials())
+        .transpose()
+        .unwrap_or_else(|error| {
+            repair_failed.push(format!("redacting stored credentials: {error}"));
+            None
+        });
+    if let Some(reason) = redacted_credentials
+        .as_ref()
+        .and_then(|redacted| redacted.left_in_file.as_ref())
+    {
+        repair_failed.push(format!(
+            "the credentials are redacted, and their old bytes may still be in the database \
+             file, which could not be rewritten: {reason}; close what is using the store and \
+             run `VACUUM` on it"
+        ));
+    }
     // The vectors the stage is missing. `doctor --repair` is the one
     // command that says "do it now": the background backfill drains a
     // store on its own schedule, and a one-shot import or a store nobody
@@ -1614,6 +1633,12 @@ fn doctor_report(
                 serde_json::to_value(removed)?,
             );
         }
+        if let Some(redacted) = redacted_credentials {
+            object.insert(
+                "redacted_credentials".to_owned(),
+                serde_json::to_value(redacted)?,
+            );
+        }
         if let Some(check) = check {
             object.insert(
                 "check".to_owned(),
@@ -1647,6 +1672,7 @@ struct Repairs {
     types: bool,
     orphans: bool,
     harness_prompts: bool,
+    credentials: bool,
     vectors: bool,
     spool: bool,
 }
@@ -1661,6 +1687,7 @@ impl Repairs {
         types: true,
         orphans: true,
         harness_prompts: true,
+        credentials: true,
         vectors: true,
         spool: true,
     };
@@ -1709,6 +1736,10 @@ impl Repairs {
             }),
             "stored_harness_prompts" => Some(Self {
                 harness_prompts: true,
+                ..Self::default()
+            }),
+            "stored_credentials" => Some(Self {
+                credentials: true,
                 ..Self::default()
             }),
             "semantic_model" | "semantic_vectors" => Some(Self {

@@ -1056,6 +1056,15 @@ impl Store {
                 ),
             });
         }
+        if want("stored_credentials") {
+            // A warning like the two above it: the store works, and what it
+            // holds is text that should never have been kept.
+            record(match self.stored_credentials() {
+                Err(error) => could_not_run("stored_credentials", "the stored texts", &error),
+                Ok(stored) if stored.texts == 0 => DoctorCheck::passed("stored_credentials"),
+                Ok(stored) => DoctorCheck::warned("stored_credentials", stored.describe()),
+            });
+        }
         if want("hook_spool") {
             // Texts a busy store could not take and no later open has replayed:
             // a subagent's learnings, or a prompt somebody typed. A busy store

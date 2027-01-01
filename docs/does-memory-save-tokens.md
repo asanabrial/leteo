@@ -252,7 +252,7 @@ Tokens per right answer charges every run of an arm, wrong ones included, as `ag
 
 ### Seventy real searches, on the three engines
 
-**2027-01-01.** The questions above are short conversations, so they cannot say what a reply weighs in a long one. These are the 70 `mem_search` calls that agents made inside one project between 2026-11-23 and 2027-01-01 on one machine, in ten projects, repeated on the three engines over the same memories of each project. Turns are counted up to the next compaction or the end: a median of 27, a mean of 61.
+**2027-01-01.** The questions above are short conversations, so they cannot say what a reply weighs in a long one. These are 70 `mem_search` calls that agents made on one machine between 2026-11-23 and 2027-01-01. Each one looked in a single project, and there were ten projects; the searches over all projects at once are left out. They were repeated on the three engines over the same memories of each project. Turns are counted up to the next compaction or the end: a median of 27, a mean of 61.
 
 ```
                                                    Leteo     Engram    server-memory
@@ -266,7 +266,7 @@ Tokens per right answer charges every run of an arm, wrong ones included, as `ag
 
 **This favours Leteo, and it is not a comparison of what their users would spend.** The queries were written by agents reading Leteo's tool description, and half of them ask for any of the words, which the other two do not offer. An agent with Engram would use fewer words and would ask again after an empty reply, and neither is counted. The memories opened were chosen from what Leteo had listed. The store is today's, so a search can find what was saved after it. The stores are private, so none of it can be re-run from the repository.
 
-**Sending the first memory whole costs more than it saves.** It would have won the second question above. In these searches it applies to 62 of 70, when the memory is at most 2,500 bytes, and adds a median of 193 tokens: 675,674 once the later turns have read them. What it can save is the turn that opens the memory, and of 37 such turns the agent did something else as well in 31. Only one turn in 87 searches would have gone, and it was worth 151,000 tokens, because a turn of a long conversation reads all of it again. The cost is an upper bound: when the agent opens that memory anyway, its text is not extra.
+**Sending the first memory whole costs more than it saves.** It would have won the second question above. It was tried with memories of at most 2,500 bytes, a limit chosen for the trial and not one of the product. That is the first memory of 62 of the 70 searches, and it adds a median of 193 tokens: 675,674 once the later turns have read them. What it can save is the turn that opens the memory. That was counted over all 87 searches of the same weeks, the 70 and those over all projects, so it has more chances to save than the cost has to grow. Of the 37 turns that open a memory the agent did something else as well in 31, and only one turn would have gone, and it was worth 151,000 tokens, because a turn of a long conversation reads all of it again. The cost is an upper bound: when the agent opens that memory anyway, its text is not extra.
 
 ### What the wrong memories cost
 

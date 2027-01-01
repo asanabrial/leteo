@@ -1356,6 +1356,10 @@ fn every_reply_sends_its_timestamps_to_the_minute() {
         .as_i64()
         .expect("the id of the save");
     ask!(mem_update, { "id": id, "expected_project": "leteo", "content": "The second body." });
+    ask!(mem_save, {
+        "session_id": "minutes", "title": "Garambainas of the scheduler",
+        "content": "What the timeline lists after the first.", "type": "decision",
+    });
     server
         .lock_store()
         .unwrap()
@@ -1363,9 +1367,8 @@ fn every_reply_sends_its_timestamps_to_the_minute() {
         .execute(
             "UPDATE observations
                 SET created_at = '2026-12-14 00:12:24', updated_at = '2026-12-14 00:12:51',
-                    last_seen_at = '2026-12-14 00:12:59', review_after = '2027-06-14 00:12:24'
-              WHERE id = ?1",
-            [id],
+                    last_seen_at = '2026-12-14 00:12:59', review_after = '2027-06-14 00:12:24'",
+            [],
         )
         .unwrap();
 
@@ -1375,6 +1378,16 @@ fn every_reply_sends_its_timestamps_to_the_minute() {
     ask!(mem_context, {});
     ask!(mem_review, { "action": "mark_reviewed", "expected_project": "leteo", "observation_id": id });
     ask!(mem_session_end, { "id": "minutes", "summary": "What the collector was for" });
+    ask!(mem_timeline, { "observation_id": id });
+    ask!(mem_context, {});
+    ask!(mem_stats, {});
+    ask!(mem_projects, {});
+    ask!(mem_delete, { "id": id, "expected_project": "leteo" });
+    let deleted = ask!(mem_get_observation, { "id": id });
+    assert!(
+        deleted["observation"]["deleted_at"].is_string(),
+        "{deleted}"
+    );
 
     for row in [&found["results"][0], &fetched["observation"]] {
         assert_eq!(row["created_at"], "2026-12-14 00:12", "{row}");
@@ -1386,16 +1399,39 @@ fn every_reply_sends_its_timestamps_to_the_minute() {
         assert_eq!(row["review_after"], "2027-06-14 00:12", "{row}");
     }
 
+    let mut walked = std::collections::BTreeSet::new();
     for (tool, reply) in &replies {
         let mut found = Vec::new();
         timestamps(reply, tool, &mut found);
-        assert!(
-            !found.is_empty() || matches!(*tool, "mem_save" | "mem_update"),
-            "{tool} sends a timestamp: {reply}"
-        );
         for (path, sent) in found {
             assert_eq!(sent.len(), 16, "{path} is {sent:?}");
+            walked.insert(path);
         }
+    }
+    // Most of these are left out of a reply that has no value for them, so a
+    // fixture that stopped giving one would leave its conversion unwatched.
+    for path in [
+        "mem_context.prompts.created_at",
+        "mem_context.sessions.ended_at",
+        "mem_context.sessions.last_activity",
+        "mem_get_observation.observation.created_at",
+        "mem_get_observation.observation.deleted_at",
+        "mem_get_observation.observation.last_seen_at",
+        "mem_get_observation.observation.review_after",
+        "mem_get_observation.observation.updated_at",
+        "mem_get_observation.versions.replaced_at",
+        "mem_projects.projects.last_activity",
+        "mem_save_prompt.prompt.created_at",
+        "mem_session_end.ended_at",
+        "mem_session_start.session.started_at",
+        "mem_stats.projects.last_activity",
+        "mem_timeline.after.created_at",
+        "mem_timeline.after.last_seen_at",
+        "mem_timeline.after.updated_at",
+        "mem_timeline.session_info.ended_at",
+        "mem_update.observation.review_after",
+    ] {
+        assert!(walked.contains(path), "{path} was not sent: {walked:#?}");
     }
 }
 

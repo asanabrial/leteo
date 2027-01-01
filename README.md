@@ -64,10 +64,29 @@ with you, and `leteo delete` means it.
 
 ![The Leteo dashboard in a terminal: eleven memories across two projects, narrowed to one by typing "connection pool", then opened to show the whole memory](assets/leteo-tui.gif)
 
+## How it fits together
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/architecture-dark.svg" />
+    <img width="880" alt="Leteo on one machine. A coding agent reaches the leteo binary two ways: lifecycle events go to its hooks, and tool calls go to its MCP server. You reach it from a terminal through the command line and the terminal interface. All three use the same store and search, which reads and writes one SQLite file, leteo.db, and uses an embedding model on this machine when words fall short. A cloud server is off unless you enable it, and receives only the projects you enrol." src="assets/architecture-light.svg" />
+  </picture>
+</p>
+
+A search starts strict and loosens one step at a time, so a weak match never
+pushes down a strong one. The reply says which kind of match each row is.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/search-dark.svg" />
+    <img width="880" alt="How a search is answered. mem_search first asks for every word, exact and stemmed. If that finds rows they are the result page: three previews, then titles. If it is empty, the next step runs: part of a word, then a corrected typo, then all the words but one, then the memories closest by words above a relevance floor. Meaning comes last and is merged with those, and its rows are marked semantic." src="assets/search-light.svg" />
+  </picture>
+</p>
+
 ## Does it pay for itself?
 
-Measured rather than asserted, and against the alternatives. On the current
-release, on a question the code cannot answer: **three right answers out of
+Measured rather than asserted, and against the alternatives. On 0.5.0, on a
+question the code cannot answer: **three right answers out of
 three with Leteo, none out of three without memory.** The first measurement, in
 August, said four out of four against none out of three.
 
@@ -83,10 +102,29 @@ memory, Leteo at 5% fewer, which is no effect. Two sets of three Leteo runs on
 the same day differ from each other by more than most of those gaps.
 
 Where Leteo does lead is in finding the right memory on the first try, which is
-[a separate measurement](docs/comparison.md): 0.98 against 0.95 for the next
-engine and 0.64 for Engram. Each engine searches with its own code; Leteo's run
-had the semantic stage on and its memory language detected per memory, and the
+[a separate measurement](docs/comparison.md), repeated on 0.8.0: 0.98 against 0.95 for the next
+engine and 0.64 for Engram. Since 0.5.0 its replies there are 23% shorter, it
+answers 4 of the 16 questions that have no answer instead of 6, and it finds
+nothing for 1 of the other 56, where it used to find something for all. Each
+engine searches with its own code; Leteo's run had the semantic stage on and its memory language detected per memory, and the
 page states that beside the numbers rather than leaving it to be guessed.
+
+### What 0.8.0 changed
+
+The same 86 searches agents had made on one machine, replayed with 0.7.0 and with
+0.8.0 over copies of one store:
+
+| | 0.7.0 | 0.8.0 |
+|---|---:|---:|
+| Words of the question shown in the previews, of 1,551 | 469 | 593 |
+| Previews that differ, of 225 | | 71, all showing more of the question |
+| Tokens of the 86 replies | 73,665 | 70,464 (4.3% fewer) |
+| Tokens of one modelled session | 14,284 | 14,402 (0.8% more) |
+
+So a search shows more of what was asked for and costs a little less, and **a
+whole session costs about the same**: 0.8.0 also asks the agent every ten prompts what
+is worth saving, and that spends what the searches save.
+[The conditions are here](docs/does-memory-save-tokens.md#measured-again-on-080-against-070).
 
 [*does memory save tokens?*](docs/does-memory-save-tokens.md) shows every run of
 both months and all six engines, both baselines, what a session costs before the

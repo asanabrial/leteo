@@ -253,6 +253,55 @@ The row is not Engram being terse. Its replies to five of the six queries were b
 
 What does not depend on the queries: Leteo's session start is a fifth larger than Engram's, its per-prompt hook costs twice as much over twenty prompts while speaking on 11 of them, and its block after a compaction is a third smaller. A second run of the same session gave 20,207 and 15,190 upfront, so the totals repeat to within 0.3%.
 
+### Measured again on 0.8.0, against 0.7.0
+
+**2027-01-01**, the published 0.7.0 binary (`23b89ae`) and Leteo 0.8.0
+(`0ff6f0b`), with `cl100k_base`. Two measurements, and they do not say the same
+thing.
+
+**Recorded searches.** The 86 `mem_search` calls agents made on one machine from
+2026-11-20 on, replayed by both binaries over copies of the same store, ten rows
+each:
+
+```
+                                              0.7.0     0.8.0
+  tokens of the 86 replies                   73,665    70,464    -4.3%
+  words of the question shown, of 1,551         469       593   +26.4%
+```
+
+Both list the same memories in the same order in 85 of the 86. 71 of the 225
+previews differ, and every one of the 71 shows more of the words asked for. About
+half of the saving is the seconds left out of each timestamp (#777); the previews
+changed because a row now shows the paragraph that matched (#760) or the
+sentences of it that did (#778). Words shown is a proxy for a useful preview. No
+agent was run to see whether it answers better.
+
+**A modelled session.** `session_cost.py` with its committed prompts, over one
+synthetic 91-memory fixture that both binaries read, all its vectors present:
+
+```
+                                   0.7.0     0.8.0
+  session start                    1,124     1,124      0.0%
+  per-prompt hook, 20 prompts        323       547    +69.3%
+  post-compaction                    505       505      0.0%
+  mem_context                      1,316     1,294     -1.7%
+  mem_save (median)                  105       109     +3.8%
+  mem_search (mean)                252.2     243.4     -3.5%
+  tools/list (input schemas)       5,074     5,091     +0.3%
+  server instructions                428       428      0.0%
+                                  ------    ------
+  one session, schemas upfront    14,284    14,402     +0.8%
+  one session, schemas deferred    8,782     8,883     +1.2%
+```
+
+**The session does not get cheaper.** The review checkpoint added in 0.8.0 spoke
+twice in twenty prompts and cost 224 tokens, more than the six searches and
+`mem_context` gave back. Everything else moved by less than 4%. A second run of each gave 14,296 and 14,384 upfront.
+
+These rows count a reply's structured half as well as its text, which the tables
+above do not, and the store is another one, so they are read against each other
+and nothing else. Engram was not run in this session.
+
 ### The search page, cut to its leading rows
 
 The 1,049 above is the row the cost was filed on, and most of it was one

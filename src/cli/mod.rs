@@ -1542,15 +1542,11 @@ fn doctor_report(
             repair_failed.push(format!("redacting stored credentials: {error}"));
             None
         });
-    if let Some(reason) = redacted_credentials
-        .as_ref()
-        .and_then(|redacted| redacted.left_in_file.as_ref())
-    {
-        repair_failed.push(format!(
-            "the credentials are redacted, and their old bytes may still be in the database \
-             file: {reason}; close what is using the store and run `leteo doctor --repair` again"
-        ));
-    }
+    repair_failed.extend(
+        redacted_credentials
+            .as_ref()
+            .and_then(|redacted| redacted.rewrite_owed()),
+    );
     // The vectors the stage is missing. `doctor --repair` is the one
     // command that says "do it now": the background backfill drains a
     // store on its own schedule, and a one-shot import or a store nobody

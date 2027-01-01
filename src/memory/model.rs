@@ -955,13 +955,21 @@ pub struct StoredCredentials {
 }
 
 impl StoredCredentials {
-    pub fn describe(&self) -> String {
-        if let (0, Some(reason)) = (self.texts, &self.left_in_file) {
-            return format!(
+    /// The one sentence for a file that still has to be rewritten, which the
+    /// check and the failed repair both print.
+    pub fn rewrite_owed(&self) -> Option<String> {
+        self.left_in_file.as_ref().map(|reason| {
+            format!(
                 "credentials were redacted and their old bytes may still be in the database \
                  file: {reason}; close what is using the store and run `leteo doctor --repair` \
                  again"
-            );
+            )
+        })
+    }
+
+    pub fn describe(&self) -> String {
+        if let (0, Some(owed)) = (self.texts, self.rewrite_owed()) {
+            return owed;
         }
         let kinds = self
             .kinds

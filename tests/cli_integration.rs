@@ -2005,7 +2005,7 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
         .execute("UPDATE prompts SET content = ?1", [&value])
         .expect("store the value as an older build did");
 
-    let check = |repair: bool| {
+    let check = |repair: bool, succeeds: bool| {
         let mut command = leteo(&database);
         command
             .arg("doctor")
@@ -2015,11 +2015,14 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
             command.arg("--repair");
         }
         let output = command.output().expect("run doctor");
-        let report: Value = serde_json::from_slice(&output.stdout).expect("a JSON report");
-        assert!(!report.to_string().contains(&value), "{report}");
-        report
+        assert_eq!(output.status.success(), succeeds, "{output:?}");
+        for printed in [&output.stdout, &output.stderr] {
+            let printed = String::from_utf8_lossy(printed);
+            assert!(!printed.contains(&value), "{printed}");
+        }
+        serde_json::from_slice::<Value>(&output.stdout).expect("a JSON report")
     };
-    let found = check(false);
+    let found = check(false, true);
     assert_eq!(found["checks"][0]["ok"], json!(false));
     assert_eq!(found["healthy"], json!(true), "the store works");
 
@@ -2028,7 +2031,7 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
     reader
         .execute_batch("BEGIN; SELECT count(*) FROM prompts;")
         .expect("hold the store");
-    let held = check(true);
+    let held = check(true, false);
     assert_eq!(held["redacted_credentials"]["texts"], json!(1));
     assert_eq!(
         held["redacted_credentials"]["kinds"]["GitHub token"],
@@ -2043,7 +2046,7 @@ fn doctor_repairs_a_stored_credential_without_printing_it() {
     );
     drop(reader);
 
-    let repaired = check(true);
+    let repaired = check(true, true);
     assert_eq!(repaired.get("repair_failed"), None);
     assert_eq!(repaired["checks"][0]["ok"], json!(true));
 }

@@ -1,5 +1,4 @@
 import json, os, sys, statistics as st
-from collections import defaultdict
 from comparison_corpus import no_answer, queries
 from mcpclient import MCP, BENCH, LETEO, call_json, leteo_store
 from quality import PUBLISHED_LIMIT

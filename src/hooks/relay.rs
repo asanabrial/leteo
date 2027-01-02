@@ -19,6 +19,7 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use chrono::NaiveDateTime;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -32,6 +33,20 @@ use crate::{Store, memory::normalize};
 pub(super) const HEAVY_TOKENS: u64 = 200_000;
 /// How much it has to grow before the line is worth repeating.
 pub(super) const HEAVY_STEP_TOKENS: u64 = 100_000;
+
+/// How long after the last answer the prompt cache is taken as gone.
+///
+/// Over 21 days of conversations past [`PAUSED_TOKENS`], it was lost in 76 of 76
+/// requests that came later than this, in 6 of the 19 that came between 60
+/// minutes and here, and in none of the 121 between 30 and 60. The line states it
+/// as a fact, so it waits until it is one.
+pub(super) const PAUSE_MINUTES: i64 = 70;
+/// The size at which a pause is worth a word, in tokens.
+///
+/// Lower than [`HEAVY_TOKENS`], because here the whole of it is paid for at full
+/// price and the person is more likely to be starting something else. Starting
+/// again at each such return saved 4.7% of everything, against 3.7% from 200,000.
+pub(super) const PAUSED_TOKENS: u64 = 100_000;
 
 /// How much of the end of a transcript is read.
 ///
@@ -88,11 +103,25 @@ fn tail_of(path: &Path) -> Option<Vec<u8>> {
     Some(tail)
 }
 
-/// How many tokens the last request of this conversation carried.
-///
+/// The last request of this conversation: what it carried, and when it was
+/// answered if the row says so in a way that can be read.
+pub(super) struct LastRequest {
+    pub(super) tokens: u64,
+    pub(super) answered: Option<NaiveDateTime>,
+}
+
+impl LastRequest {
+    /// How long the conversation has been quiet, when that was long enough and
+    /// the conversation large enough to say so.
+    pub(super) fn pause(&self, now: NaiveDateTime) -> Option<i64> {
+        let minutes = (now - self.answered?).num_minutes();
+        (self.tokens >= PAUSED_TOKENS && minutes >= PAUSE_MINUTES).then_some(minutes)
+    }
+}
+
 /// Nothing right after a compaction: the last answer before the boundary
 /// measures a context that no longer exists.
-pub(super) fn context_tokens(transcript: &str) -> Option<u64> {
+pub(super) fn last_request(transcript: &str) -> Option<LastRequest> {
     for row in rows_from_the_end(Path::new(transcript)) {
         if row["subtype"] == "compact_boundary" {
             return None;
@@ -111,7 +140,10 @@ pub(super) fn context_tokens(transcript: &str) -> Option<u64> {
         .sum();
         // An error Claude Code writes in the agent's name carries zeros.
         if tokens > 0 {
-            return Some(tokens);
+            return Some(LastRequest {
+                tokens,
+                answered: row["timestamp"].as_str().and_then(crate::timestamp::parse),
+            });
         }
     }
     None

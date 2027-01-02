@@ -117,6 +117,7 @@ const MARK_RECALLS: &str = "🔎";
 const MARK_CAPTURED: &str = "😼";
 const MARK_DUE: &str = "📖";
 const MARK_HEAVY: &str = "🧳";
+const MARK_PAUSED: &str = "⏳";
 
 fn say(mark: &str, template: &str) -> String {
     format!("{mark} {}", crate::i18n::fill(template, "name", NAME))
@@ -231,6 +232,12 @@ pub fn heavy(language: Interface, tokens: u64) -> String {
     crate::i18n::fill(&line, "count", tokens / 1000)
 }
 
+pub fn paused(language: Interface, quiet_minutes: i64, tokens: u64) -> String {
+    let line = say(MARK_PAUSED, voices::lines(language).paused);
+    let line = crate::i18n::fill(&line, "count", tokens / 1000);
+    crate::i18n::fill(&line, "span", span(language, quiet_minutes))
+}
+
 pub fn nudge(language: Interface, project: &str, quiet_minutes: i64) -> String {
     let lines = voices::lines(language);
     let span = span(language, quiet_minutes);
@@ -326,6 +333,7 @@ mod tests {
             empty(language),
             nudge(language, "leteo", 45),
             heavy(language, 231_400),
+            paused(language, 190, 131_400),
             remembers(language, 2).expect("a count of two is not silence"),
             restored(language, 2).expect("a count of two is not silence"),
             recalls(language, 2).expect("a count of two is not silence"),

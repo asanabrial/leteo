@@ -640,7 +640,8 @@ reminders alone, or nothing. It is `reminders` unless you say otherwise: a repor
 line on every prompt is noise nobody asked for, and the reminders are the lines
 that do the work, so `all` is what brings the reports back. There are two: to
 save, when a project has been quiet, and in Claude Code to start again, when a
-conversation has passed 200,000 tokens. `quiet` silences those
+conversation has passed 200,000 tokens, or when you come back to one past
+100,000 after 70 minutes, which is when its cache is gone. `quiet` silences those
 lines but not the review checkpoint every ten stored prompts: the checkpoint is
 protocol for the model, like the pending-handover directive, not speech for the
 person. `context_size` is how

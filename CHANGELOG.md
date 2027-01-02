@@ -12,6 +12,11 @@ All notable changes to Leteo are documented in this file.
   nothing; `voice = quiet` silences it. Reading the conversation again was 64% of
   the cost of a month of real use, and everything Leteo sends was under 1%
   (#807).
+- **A word when you come back after the cache is gone, in Claude Code.** On a
+  prompt 70 minutes or more after the last answer, in a conversation past 100,000
+  tokens, the person is told how long it has been, what reading it again weighs
+  and that `/clear` is there. Past 70 minutes the cache was lost in 76 of 76
+  requests of three weeks. `voice = quiet` silences it (#821).
 - **After `/clear`, the next conversation knows how the last one ended.** It
   opens with the last question and the last answer, at most 2,500 bytes, marked
   as something to use only if the work carries on. Claude Code only, because it

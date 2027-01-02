@@ -6471,10 +6471,79 @@ fn a_heavy_conversation_is_said_to_the_person_once_a_step() {
     );
 }
 
+fn said_minutes_ago(tokens: u64, minutes: i64) -> serde_json::Value {
+    let mut row = said_by_agent("done", tokens);
+    let then = chrono::Utc::now() - chrono::Duration::minutes(minutes);
+    row["timestamp"] = then
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        .into();
+    row
+}
+
+#[test]
+fn a_return_after_the_cache_is_gone_is_said_to_the_person_in_one_line() {
+    let (temp, mut store) = store();
+    let mut ask = |rows: &[serde_json::Value]| {
+        let asked = HookInput {
+            prompt: "carry on with the next thing".to_owned(),
+            transcript_path: Some(transcript(temp.path(), "now.jsonl", rows)),
+            ..input(temp.path())
+        };
+        let outcome = run(&mut store, HookEvent::UserPromptSubmit, &asked).unwrap();
+        assert!(
+            !outcome
+                .additional_context
+                .unwrap_or_default()
+                .contains("/clear"),
+            "only the person can clear, so the model is not told"
+        );
+        let said = outcome.system_message.unwrap_or_default();
+        said.lines()
+            .filter(|line| line.contains("/clear"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let none: Vec<String> = Vec::new();
+
+    assert_eq!(ask(&[said_minutes_ago(150_000, 68)]), none, "too soon");
+    assert_eq!(ask(&[said_minutes_ago(99_999, 600)]), none, "too small");
+    let lines = ask(&[said_minutes_ago(131_400, 71)]);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("⏳"), "{lines:?}");
+    assert!(lines[0].contains("71 minutes"), "{lines:?}");
+    assert!(lines[0].contains("131k tokens"), "{lines:?}");
+
+    let lines = ask(&[said_minutes_ago(231_400, 200)]);
+    assert_eq!(lines.len(), 1, "both would fire, one is shown: {lines:?}");
+    assert!(lines[0].contains("3 hours"), "{lines:?}");
+    assert_eq!(
+        ask(&[said_minutes_ago(235_000, 1)]),
+        none,
+        "the pause line said that step"
+    );
+    let lines = ask(&[said_minutes_ago(240_000, 90)]);
+    assert_eq!(lines.len(), 1, "a later pause is another one: {lines:?}");
+
+    let compacted = serde_json::json!({"type": "system", "subtype": "compact_boundary"});
+    assert_eq!(ask(&[said_minutes_ago(240_000, 90), compacted]), none);
+    let mut aside = said_minutes_ago(240_000, 1);
+    aside["isSidechain"] = true.into();
+    assert_eq!(
+        ask(&[said_minutes_ago(240_000, 90), aside]).len(),
+        1,
+        "a subagent keeps no cache but its own"
+    );
+    let mut unreadable = said_by_agent("done", 240_000);
+    unreadable["timestamp"] = "a while ago".into();
+    assert_eq!(ask(&[unreadable]), none);
+    assert_eq!(ask(&[said_by_agent("done", 240_000)]), none, "no time");
+    assert_eq!(ask(&[said_minutes_ago(240_000, -600)]), none, "the future");
+}
+
 #[test]
 fn a_quiet_voice_and_an_unreadable_transcript_say_nothing_of_size() {
     let (temp, mut store) = store();
-    let heavy = transcript(temp.path(), "t.jsonl", &[said_by_agent("done", 400_000)]);
+    let heavy = transcript(temp.path(), "t.jsonl", &[said_minutes_ago(400_000, 600)]);
     let garbage = temp.path().join("garbage.jsonl");
     std::fs::write(
         &garbage,

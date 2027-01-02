@@ -77,6 +77,7 @@ pub struct Lines {
     pub captured: Counted,
     pub nudge: &'static str,
     pub heavy: &'static str,
+    pub paused: &'static str,
     pub minutes: Counted,
     pub hours: Counted,
     pub days: Counted,
@@ -101,6 +102,7 @@ impl Lines {
             captured,
             nudge,
             heavy,
+            paused,
             minutes: _,
             hours: _,
             days: _,
@@ -115,6 +117,7 @@ impl Lines {
             *empty,
             *nudge,
             *heavy,
+            *paused,
         ];
         for counted in [adopted, remembers, due, restored, recalls, captured] {
             all.extend([counted.one, counted.few, counted.many]);
@@ -182,6 +185,9 @@ const ENGLISH: Lines = Lines {
     heavy: "This conversation is at {count}k tokens and every step reads all of it again. \
             If what comes next is another task, use /clear: {name} will open the new one \
             with how this one ended.",
+    paused: "Nothing has been said here in {span}, so all {count}k tokens are read again at \
+            full price. If this is another task, use /clear: {name} will open the new one \
+            with how this one ended.",
     minutes: Counted::same("a minute", "{count} minutes"),
     hours: Counted::same("an hour", "{count} hours"),
     days: Counted::same("a day", "{count} days"),
@@ -225,6 +231,9 @@ const SPANISH: Lines = Lines {
     heavy: "Esta conversación ya va por {count}k tokens y cada paso la relee entera. Si lo \
             que viene es otra tarea, usa /clear: {name} abrirá la nueva con cómo terminó \
             esta.",
+    paused: "Nadie ha escrito aquí en {span}, así que los {count}k tokens se vuelven a leer a \
+            precio completo. Si esto es otra tarea, usa /clear: {name} abrirá la nueva con \
+            cómo terminó esta.",
     minutes: Counted::same("un minuto", "{count} minutos"),
     hours: Counted::same("una hora", "{count} horas"),
     days: Counted::same("un día", "{count} días"),
@@ -268,6 +277,9 @@ const PORTUGUESE: Lines = Lines {
     heavy: "Esta conversa já vai em {count}k tokens e cada passo volta a lê-la inteira. Se \
             o que vem a seguir é outra tarefa, usa /clear: {name} abre a nova com a forma \
             como esta terminou.",
+    paused: "Ninguém escreve aqui há {span}, por isso os {count}k tokens voltam a ser lidos \
+            ao preço inteiro. Se isto é outra tarefa, usa /clear: {name} abre a nova com a \
+            forma como esta terminou.",
     minutes: Counted::same("um minuto", "{count} minutos"),
     hours: Counted::same("uma hora", "{count} horas"),
     days: Counted::same("um dia", "{count} dias"),
@@ -310,6 +322,9 @@ const FRENCH: Lines = Lines {
             mem_save maintenant.",
     heavy: "Cette conversation atteint {count}k tokens et chaque étape la relit en entier. \
             Si la suite est une autre tâche, utilise /clear : {name} ouvrira la nouvelle \
+            avec la fin de celle-ci.",
+    paused: "Rien n'a été écrit ici depuis {span}, donc les {count}k tokens sont relus au \
+            prix fort. Si c'est une autre tâche, utilise /clear : {name} ouvrira la nouvelle \
             avec la fin de celle-ci.",
     minutes: Counted::same("une minute", "{count} minutes"),
     hours: Counted::same("une heure", "{count} heures"),
@@ -354,6 +369,9 @@ const GERMAN: Lines = Lines {
     heavy: "Dieses Gespräch ist bei {count}k Tokens, und jeder Schritt liest es ganz neu. \
             Kommt jetzt eine andere Aufgabe, nimm /clear: {name} beginnt das neue mit dem \
             Ende von diesem.",
+    paused: "Hier wurde seit {span} nichts geschrieben, also werden alle {count}k Tokens zum \
+            vollen Preis neu gelesen. Ist das eine andere Aufgabe, nimm /clear: {name} \
+            beginnt das neue mit dem Ende von diesem.",
     minutes: Counted::same("einer Minute", "{count} Minuten"),
     hours: Counted::same("einer Stunde", "{count} Stunden"),
     days: Counted::same("einem Tag", "{count} Tagen"),
@@ -397,6 +415,9 @@ const ITALIAN: Lines = Lines {
     heavy: "Questa conversazione è a {count}k token e ogni passo la rilegge tutta. Se ora \
             viene un altro compito, usa /clear: {name} aprirà la nuova con la fine di \
             questa.",
+    paused: "Qui non si scrive da {span}, quindi tutti i {count}k token si rileggono a prezzo \
+            pieno. Se questo è un altro compito, usa /clear: {name} aprirà la nuova con la \
+            fine di questa.",
     minutes: Counted::same("un minuto", "{count} minuti"),
     hours: Counted::same("un'ora", "{count} ore"),
     days: Counted::same("un giorno", "{count} giorni"),
@@ -440,6 +461,9 @@ const ROMANIAN: Lines = Lines {
     heavy: "Conversația aceasta a ajuns la {count}k tokenuri și fiecare pas o recitește pe \
             toată. Dacă urmează altă sarcină, folosește /clear: {name} o va deschide pe \
             cea nouă cu finalul acesteia.",
+    paused: "Aici nu s-a scris nimic de {span}, așa că toate cele {count}k tokenuri se \
+            recitesc la preț întreg. Dacă asta e altă sarcină, folosește /clear: {name} o va \
+            deschide pe cea nouă cu finalul acesteia.",
     minutes: Counted::same("un minut", "{count} minute"),
     hours: Counted::same("o oră", "{count} ore"),
     days: Counted::same("o zi", "{count} zile"),
@@ -483,6 +507,9 @@ const CATALAN: Lines = Lines {
     heavy: "Aquesta conversa ja va per {count}k tokens i cada pas la rellegeix sencera. Si \
             el que ve és una altra tasca, fes servir /clear: {name} obrirà la nova amb com \
             ha acabat aquesta.",
+    paused: "Ningú no ha escrit aquí en {span}, així que els {count}k tokens es tornen a \
+            llegir a preu complet. Si això és una altra tasca, fes servir /clear: {name} \
+            obrirà la nova amb com ha acabat aquesta.",
     minutes: Counted::same("un minut", "{count} minuts"),
     hours: Counted::same("una hora", "{count} hores"),
     days: Counted::same("un dia", "{count} dies"),
@@ -526,6 +553,9 @@ const GALICIAN: Lines = Lines {
     heavy: "Esta conversa xa vai por {count}k tokens e cada paso vólvea ler enteira. Se o \
             que vén é outra tarefa, usa /clear: {name} abrirá a nova con como rematou \
             esta.",
+    paused: "Ninguén escribiu aquí en {span}, así que os {count}k tokens vólvense ler a prezo \
+            completo. Se isto é outra tarefa, usa /clear: {name} abrirá a nova con como \
+            rematou esta.",
     minutes: Counted::same("un minuto", "{count} minutos"),
     hours: Counted::same("unha hora", "{count} horas"),
     days: Counted::same("un día", "{count} días"),
@@ -569,6 +599,9 @@ const BASQUE: Lines = Lines {
     heavy: "Elkarrizketa honek {count}k token ditu jada, eta urrats bakoitzak osorik \
             irakurtzen du berriro. Hurrengoa beste zeregin bat bada, erabili /clear: \
             {name}k honen amaierarekin irekiko du berria.",
+    paused: "Hemen ez da ezer idatzi {span}, beraz {count}k tokenak prezio osoan irakurtzen \
+            dira berriro. Hau beste zeregin bat bada, erabili /clear: {name}k honen \
+            amaierarekin irekiko du berria.",
     minutes: Counted::same("minutu batean", "{count} minutuan"),
     hours: Counted::same("ordu batean", "{count} ordutan"),
     days: Counted::same("egun batean", "{count} egunetan"),
@@ -612,6 +645,9 @@ const DUTCH: Lines = Lines {
     heavy: "Dit gesprek zit op {count}k tokens en elke stap leest het helemaal opnieuw. Is \
             het volgende een andere taak, gebruik dan /clear: {name} opent het nieuwe met \
             hoe dit eindigde.",
+    paused: "Hier is in {span} niets geschreven, dus alle {count}k tokens worden opnieuw \
+            gelezen tegen de volle prijs. Is dit een andere taak, gebruik dan /clear: {name} \
+            opent het nieuwe met hoe dit eindigde.",
     minutes: Counted::same("een minuut", "{count} minuten"),
     hours: Counted::same("een uur", "{count} uur"),
     days: Counted::same("een dag", "{count} dagen"),
@@ -662,6 +698,9 @@ const POLISH: Lines = Lines {
             naprawiono błąd albo nauczono się czegoś nieoczywistego, wywołaj teraz mem_save.",
     heavy: "Ta rozmowa ma już {count}k tokenów, a każdy krok czyta ją od nowa w całości. \
             Jeśli teraz czas na inne zadanie, użyj /clear: {name} otworzy nową od tego, \
+            jak skończyła się ta.",
+    paused: "Nikt tu nie pisał od {span}, więc wszystkie {count}k tokenów czyta się od nowa \
+            za pełną cenę. Jeśli to inne zadanie, użyj /clear: {name} otworzy nową od tego, \
             jak skończyła się ta.",
     minutes: Counted {
         one: "minuty",
@@ -714,6 +753,9 @@ const SWEDISH: Lines = Lines {
     heavy: "Det här samtalet är uppe i {count}k token och varje steg läser om hela. Är \
             nästa sak en annan uppgift, använd /clear: {name} öppnar det nya med hur det \
             här slutade.",
+    paused: "Här har inget skrivits på {span}, så alla {count}k token läses om till fullt \
+            pris. Är det här en annan uppgift, använd /clear: {name} öppnar det nya med hur \
+            det här slutade.",
     minutes: Counted::same("en minut", "{count} minuter"),
     hours: Counted::same("en timme", "{count} timmar"),
     days: Counted::same("en dag", "{count} dagar"),

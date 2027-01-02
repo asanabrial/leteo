@@ -598,7 +598,18 @@ A request carries 231,000 tokens on average. What each idea for spending less wo
 
 **So compressing what a memory sends is not worth doing, and helping a conversation end is.** That is what the line past 200,000 tokens and the hand-over after `/clear` are for.
 
-Where this is weak. They are simulations over recorded sessions, not runs: nobody worked with the change on. The last row assumes that every such prompt could have started afresh, which is not true, so it is a ceiling and how much of it a person takes is unknown. The last two overlap and do not add up. Token counts of single results are estimated from their length; the shares of the first table are the client's own counts. And it is one person's use, mostly long sessions in one client.
+A second look, on 2027-01-02, was at the pauses: 62,272 requests of 21 days, and only main conversations past 100,000 tokens. By the time since the last answer, this is how often the cache was gone and the whole conversation was written again at full price:
+
+```
+  under 30 minutes      7 of 40,729
+  30 to 60 minutes      0 of 121
+  60 to 70 minutes      6 of 19
+  over 70 minutes      76 of 76
+```
+
+Starting again at each return after an hour would have saved 4.7% of everything, net. It is a ceiling like the one above and overlaps with it, and about one point of it is the rewrite itself, which a line shown with the prompt comes too late to avoid. The line after 70 minutes is for the rest.
+
+Where this is weak. They are simulations over recorded sessions, not runs: nobody worked with the change on. The last row of that table assumes that every such prompt could have started afresh, which is not true, so it is a ceiling and how much of it a person takes is unknown. The last two overlap and do not add up. Token counts of single results are estimated from their length; the shares of the first table are the client's own counts. And it is one person's use, mostly long sessions in one client.
 
 Starting again was cheaper than I assumed: of the files read before such a point, what was touched again after it came to 187 tokens at the median and 3,483 on average.
 

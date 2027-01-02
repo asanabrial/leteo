@@ -33,7 +33,8 @@ pub enum Voice {
     /// Everything: what the project holds, what might fit, what was captured,
     /// what survived a compaction, and the save reminder.
     All,
-    /// The reminders alone: to save, and that a conversation has grown heavy.
+    /// The reminders alone: to save, and that a conversation has grown heavy or
+    /// comes back from a long pause.
     #[default]
     Reminders,
     /// Nothing at all.

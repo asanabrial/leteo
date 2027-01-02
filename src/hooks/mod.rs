@@ -1334,17 +1334,23 @@ fn run_event(store: &mut Store, event: HookEvent, input: &HookInput) -> Result<H
 }
 
 /// The line that says this conversation has grown, the first time it is seen on
-/// each step.
+/// each step, or that it comes back from a pause its cache did not outlive.
+///
+/// One of the two and not both: they ask for the same thing, and the pause says
+/// the size as well.
 fn heavy_line(
     input: &HookInput,
     language: crate::settings::Interface,
     state: &mut SessionState,
 ) -> Option<String> {
-    let tokens = relay::context_tokens(input.transcript_path.as_deref()?)?;
-    let step = relay::heavy_step(tokens);
-    if step <= state.heavy_step {
-        return None;
+    let last = relay::last_request(input.transcript_path.as_deref()?)?;
+    let step = relay::heavy_step(last.tokens);
+    let grown = step > state.heavy_step;
+    if grown {
+        state.heavy_step = step;
     }
-    state.heavy_step = step;
-    Some(crate::sardi::heavy(language, tokens))
+    if let Some(minutes) = last.pause(chrono::Utc::now().naive_utc()) {
+        return Some(crate::sardi::paused(language, minutes, last.tokens));
+    }
+    grown.then(|| crate::sardi::heavy(language, last.tokens))
 }
